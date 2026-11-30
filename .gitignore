@@ -111,8 +111,7 @@ venv.bak/
 # Rope project settings
 .ropeproject
 
-# mkdocs documentation
-/site
+# site/ is the baristaos.com landing page, and it is tracked.
 
 # mypy
 .mypy_cache/

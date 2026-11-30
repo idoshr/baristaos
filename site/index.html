@@ -1,0 +1,110 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>BaristaOS · Every shot, on the record</title>
+<meta name="description" content="Open-source software for a Raspberry Pi 4 that monitors your espresso machine, saves every shot and never controls the machine.">
+<meta name="theme-color" content="#F2EBE1" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#1B1511" media="(prefers-color-scheme: dark)">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<a class="skip" href="#content">Skip to content</a>
+<main class="wrap" id="content">
+  <p class="wordmark">BaristaOS</p>
+  <h1>Every shot, on the record.</h1>
+  <p class="pitch">BaristaOS is the home for your espresso. A Raspberry Pi 4 monitors your machine and saves every shot, with its pressure curve on your phone. It never controls the machine.</p>
+  <div class="actions">
+    <a class="button primary" href="https://github.com/idoshr/baristaos">Get it on GitHub</a>
+    <a class="button" href="#try">Try it without a Pi</a>
+  </div>
+  <figure>
+    <div class="cards">
+      <img src="img/shot-card-light.png" width="1080" height="1440" alt="Two shot cards from BaristaOS, light and dark, each with a head pressure and flow curve, the shot time and volume. Demo data, not a real machine.">
+      <img src="img/shot-card-dark.png" width="1080" height="1440" alt="Shot card, dark. Demo data, not a real machine.">
+    </div>
+    <figcaption>Two shot cards from BaristaOS, light and dark, each with a head pressure and flow curve, the shot time and volume. Demo data, not a real machine.</figcaption>
+  </figure>
+
+  <section id="what">
+    <h2>What it does</h2>
+    <article class="feature">
+      <h3>Every shot is saved.</h3>
+      <p>Each one keeps its pressure and flow curves, time and volume. The history survives a reboot and keeps the last 200.</p>
+    </article>
+    <article class="feature">
+      <h3>Watch the shot as it runs.</h3>
+      <p>The pressure curve draws live next to a shot timer and the 25 to 30 s window. It knows when the machine is warming up, ready or steaming.</p>
+    </article>
+    <article class="feature">
+      <h3>Share a shot.</h3>
+      <p>Any saved shot becomes a clean image card you can send or keep.</p>
+    </article>
+    <article class="feature">
+      <h3>Knows when to refill.</h3>
+      <p>It counts the water each shot uses and tells you before the tank runs dry.</p>
+    </article>
+    <article class="feature">
+      <h3>Set it up for your machine.</h3>
+      <p>Pick your model for its tank size and pressure target, or enter your own tank size.</p>
+    </article>
+    <article class="feature">
+      <h3>Works with Home Assistant.</h3>
+      <p>Each sensor shows up as its own entity, ready for your automations.</p>
+    </article>
+    <figure class="shots">
+      <img class="phone" src="img/phone-light-captioned.png" width="1170" height="3460" alt="A shot running, with the curve drawing live. Demo data, not a real machine." loading="lazy">
+      <figcaption>A shot running, with the curve drawing live. Demo data, not a real machine.</figcaption>
+    </figure>
+    <figure class="shots">
+      <img src="img/desktop-captioned.png" width="2560" height="1600" alt="On a laptop: the live shot, meters, tank and recent shots. Demo data, not a real machine." loading="lazy">
+      <figcaption>On a laptop: the live shot, meters, tank and recent shots. Demo data, not a real machine.</figcaption>
+    </figure>
+    <figure class="shots">
+      <img class="phone" src="img/empty-tank-captioned.png" width="1170" height="3460" alt="Tank's empty, so it asks for a refill before the next shot. Demo data, not a real machine." loading="lazy">
+      <figcaption>Tank's empty, so it asks for a refill before the next shot. Demo data, not a real machine.</figcaption>
+    </figure>
+  </section>
+
+  <section id="reads">
+    <h2>It reads your machine. It never controls it.</h2>
+    <p>The sensors sit on the plumbing, and the machine's own controls stay as they are. BaristaOS watches and keeps the record. If you want pressure profiling, a control mod such as Gaggiuino or GaggiMate is the better fit.</p>
+  </section>
+
+  <section id="need">
+    <h2>What you need</h2>
+    <ul>
+      <li>A Raspberry Pi 4 (2 GB or more)</li>
+      <li>An ADC board: ADS1115 (the default) or MCP3008</li>
+      <li>Two pressure sensors, 3.3 V, G1/8 thread (0 to 0.5 MPa and 0 to 2 MPa)</li>
+      <li>Two 1/8" brass fittings and a small enclosure</li>
+      <li>Optional: a flow sensor for shot volume and flow, a DHT22 for room temperature and humidity, and a 1.3" SH1106 OLED display</li>
+      <li>Tools: soldering iron, multimeter, wrench, Teflon tape</li>
+    </ul>
+    <p>Fitting the sensors means working on your machine's plumbing. <!-- TODO: Ido's safety line --></p>
+    <p><a href="https://github.com/idoshr/baristaos#hardware">Full parts list and wiring on GitHub</a></p>
+  </section>
+
+  <section id="try">
+    <h2>Try it</h2>
+    <p>No Pi yet? Run the dashboard on simulated sensors:</p>
+    <pre><code>git clone https://github.com/idoshr/baristaos.git
+cd baristaos
+python3 -m venv .venv &amp;&amp; . .venv/bin/activate
+pip install -e .
+python main.py --sim</code></pre>
+    <p>Then open <a href="http://localhost:8080">http://localhost:8080</a>.</p>
+    <p>On a Pi, follow the install steps in the README. (When #21 lands, its one-command install replaces this line.)</p>
+    <p><a class="button primary" href="https://github.com/idoshr/baristaos">Get it on GitHub</a></p>
+  </section>
+
+  <footer>
+    <p>BaristaOS is open source under the <a href="https://github.com/idoshr/baristaos/blob/main/LICENSE">BSD 3-Clause license</a>. Built for your home network. Beta.</p>
+    <p>Not affiliated with any espresso machine maker.</p>
+    <p><a href="https://github.com/idoshr/baristaos">GitHub</a> · <a href="https://github.com/idoshr/baristaos/blob/main/LICENSE">License</a></p>
+  </footer>
+</main>
+</body>
+</html>

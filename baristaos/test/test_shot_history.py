@@ -558,5 +558,152 @@ class TestDemoShotLog(unittest.TestCase):
         )
 
 
+class TestShotNotes(unittest.TestCase):
+    def setUp(self):
+        self.directory = tempfile.TemporaryDirectory()
+        self.addCleanup(self.directory.cleanup)
+        self.path = os.path.join(self.directory.name, "shots.json")
+        self.history = ShotHistory(state_path=self.path, now=lambda: 1_700_000_000.0)
+        self.server = StatusServer(
+            port=8096,
+            tank=WaterTank(state_path=None),
+            shot_history=self.history,
+        )
+        self.client = self.server.app.test_client()
+
+    def record(self, seconds=26.0, ml=36.0):
+        self.history.open()
+        self.history.sample(0.0, 9.0, 1.2, 1.5)
+        self.history.sample(seconds, 9.0, 1.2, 1.4)
+        return self.history.commit(seconds, ml)
+
+    def post(self, shot_id, body, header=True):
+        headers = {"X-Espresso-Dashboard": "1"} if header else {}
+        return self.client.post(
+            "/api/shots/%s" % shot_id,
+            json=body,
+            headers=headers,
+        )
+
+    def test_an_old_file_loads_without_the_new_keys(self):
+        path = os.path.join(self.directory.name, "old.json")
+        raw = {
+            "version": 1,
+            "next_id": 2,
+            "shots": [
+                {
+                    "id": 1,
+                    "started_at": "2026-11-16T08:42:00+00:00",
+                    "seconds": 28.0,
+                    "ml": 36.0,
+                    "samples": [
+                        {"t": 0, "head_bar": 9, "boiler_bar": 1.2, "flow_mls": 1}
+                    ],
+                }
+            ],
+        }
+        with open(path, "w", encoding="utf-8") as handle:
+            json.dump(raw, handle)
+        before = open(path, encoding="utf-8").read()
+        restored = ShotHistory(state_path=path)
+        shot = restored.get(1)
+        self.assertEqual(shot["seconds"], 28.0)
+        for key in ("dose", "bean", "grind", "note", "rating"):
+            self.assertNotIn(key, shot)
+        self.assertNotIn("last_dose", restored.list_payload())
+        self.assertNotIn("last_bean", restored.list_payload())
+        self.assertEqual(open(path, encoding="utf-8").read(), before)
+
+    def test_round_trip_leaves_blank_notes_out_of_the_file(self):
+        shot = self.record()
+        saved = self.post(
+            shot["id"],
+            {
+                "dose": 18,
+                "bean": "Kenya",
+                "grind": "fine",
+                "note": "sweet",
+                "rating": 4,
+            },
+        )
+        self.assertEqual(saved.status_code, 200)
+        self.assertEqual(saved.get_json()["dose"], 18)
+        self.assertEqual(saved.get_json()["bean"], "Kenya")
+        self.assertEqual(saved.get_json()["rating"], 4)
+        cleared = self.post(shot["id"], {"grind": "  ", "note": None})
+        self.assertEqual(cleared.status_code, 200)
+        self.assertNotIn("grind", cleared.get_json())
+        self.assertNotIn("note", cleared.get_json())
+        self.assertEqual(cleared.get_json()["bean"], "Kenya")
+        with open(self.path, encoding="utf-8") as handle:
+            stored = json.load(handle)
+        disk_shot = stored["shots"][0]
+        self.assertNotIn("grind", disk_shot)
+        self.assertNotIn("note", disk_shot)
+        self.assertTrue(all(value not in (None, "") for value in disk_shot.values()))
+        again = ShotHistory(state_path=self.path)
+        loaded = again.get(shot["id"])
+        self.assertEqual(loaded["dose"], 18)
+        self.assertEqual(loaded["bean"], "Kenya")
+        self.assertEqual(loaded["rating"], 4)
+        self.assertNotIn("note", loaded)
+        self.assertEqual(again.list_payload()["last_dose"], 18)
+        self.assertEqual(again.list_payload()["last_bean"], "Kenya")
+
+    def test_notes_are_validated(self):
+        shot = self.record()
+        self.assertEqual(
+            self.post(shot["id"], {"dose": 18}, header=False).status_code, 403
+        )
+        for body in (
+            {"dose": 0},
+            {"dose": -1},
+            {"dose": True},
+            {"dose": "18"},
+            {"rating": 6},
+            {"rating": 0},
+            {"rating": True},
+            {"bean": "x" * 41},
+            {"note": "n" * 201},
+            {"grind": 3},
+            {"pull": "no"},
+        ):
+            self.assertEqual(self.post(shot["id"], body).status_code, 400, body)
+        broken = self.client.post(
+            "/api/shots/%s" % shot["id"],
+            data="nope",
+            headers={
+                "X-Espresso-Dashboard": "1",
+                "Content-Type": "application/json",
+            },
+        )
+        self.assertEqual(broken.status_code, 400)
+        ok = self.post(shot["id"], {"dose": 18.5, "rating": 5})
+        self.assertEqual(ok.status_code, 200)
+        self.assertEqual(ok.get_json()["dose"], 18.5)
+        self.assertEqual(ok.get_json()["rating"], 5)
+        self.assertEqual(self.post(99, {"dose": 18}).status_code, 404)
+
+    def test_the_last_dose_and_bean_are_remembered(self):
+        first = self.record()
+        self.post(first["id"], {"dose": 18, "bean": "Kenya"})
+        second = self.record(seconds=25, ml=32)
+        listing = self.client.get("/api/shots").get_json()
+        self.assertEqual(listing["last_dose"], 18)
+        self.assertEqual(listing["last_bean"], "Kenya")
+        newest = next(item for item in listing["shots"] if item["id"] == second["id"])
+        self.assertNotIn("dose", newest)
+        self.assertNotIn("bean", newest)
+        self.post(first["id"], {"dose": None, "bean": ""})
+        listing = self.client.get("/api/shots").get_json()
+        self.assertEqual(listing["last_dose"], 18)
+        self.assertEqual(listing["last_bean"], "Kenya")
+        status = self.client.get("/api/status").get_json()
+        self.assertEqual(status["shots"]["last_dose"], 18)
+        self.assertEqual(status["shots"]["last_bean"], "Kenya")
+        self.assertNotIn("dose", self.history.get(first["id"]))
+        self.assertNotIn("dose", self.history.get(second["id"]))
+
+
 if __name__ == "__main__":
     unittest.main()

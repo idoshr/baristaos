@@ -977,6 +977,66 @@
     return clipped;
   }
 
+  function shotAmount(value) {
+    if (typeof value !== "number" || !isFinite(value) || value <= 0) return "";
+    const text = (Math.round(value * 10) / 10).toFixed(1);
+    return text.slice(-2) === ".0" ? text.slice(0, -2) : text;
+  }
+
+  // Volume is measured in ml. The line says so, and it is not a weight ratio.
+  function shotRatio(dose, ml) {
+    const doseText = shotAmount(dose);
+    const volumeText = shotAmount(ml);
+    if (!doseText || !volumeText) return "";
+    return doseText + " g in : " + volumeText + " ml out";
+  }
+
+  function shotDetailLines(shot) {
+    const body = shot || {};
+    const lines = [];
+    const ratio = shotRatio(body.dose, body.ml);
+    if (ratio) lines.push({ text: ratio });
+    else {
+      const doseText = shotAmount(body.dose);
+      if (doseText) lines.push({ label: "Dose (g)", text: doseText });
+    }
+    [
+      ["bean", "Bean"],
+      ["grind", "Grind"],
+      ["note", "Note"],
+    ].forEach(function (pair) {
+      const value = body[pair[0]];
+      if (typeof value === "string" && value.trim()) {
+        lines.push({ label: pair[1], text: value.trim() });
+      }
+    });
+    if (typeof body.rating === "number" && body.rating >= 1 && body.rating <= 5) {
+      lines.push({ label: "Rating", text: String(body.rating) });
+    }
+    return lines;
+  }
+
+  function shotFormDefaults(shot, memory) {
+    const body = shot || {};
+    const remembered = memory || {};
+    const hasDose = typeof body.dose === "number" && isFinite(body.dose);
+    const rememberedDose =
+      typeof remembered.last_dose === "number" && isFinite(remembered.last_dose);
+    let dose = "";
+    if (hasDose) dose = body.dose;
+    else if (rememberedDose) dose = remembered.last_dose;
+    let bean = "";
+    if (typeof body.bean === "string" && body.bean.trim()) bean = body.bean;
+    else if (typeof remembered.last_bean === "string") bean = remembered.last_bean;
+    return {
+      dose: dose,
+      bean: bean,
+      grind: typeof body.grind === "string" ? body.grind : "",
+      note: typeof body.note === "string" ? body.note : "",
+      rating: typeof body.rating === "number" ? body.rating : null,
+    };
+  }
+
   function shotCardLayout(shot, theme, size) {
     const colors = CARD_THEMES[theme] || CARD_THEMES.light;
     const width = size && size.width ? size.width : 1080;
@@ -1147,5 +1207,8 @@
     shotCardFilename: shotCardFilename,
     shotCardLayout: shotCardLayout,
     clipShotSamples: clipShotSamples,
+    shotRatio: shotRatio,
+    shotDetailLines: shotDetailLines,
+    shotFormDefaults: shotFormDefaults,
   };
 });

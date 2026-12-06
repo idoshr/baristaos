@@ -1,0 +1,225 @@
+"""``import main`` builds nothing: no HA client, no web server, no state files.
+
+The HA client and the dashboard used to be built at import. A missing
+``HA_URL`` crashed ``--replay``, ``--sim`` opened the Pi's own profile, tank
+and shot history, and the HA client was built twice.
+"""
+
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+ROOT = Path(__file__).resolve().parents[2]
+REAL_FILES = ("shot_history.json", "water_tank.json", "machine_profile.json")
+# Cleared so settings in the caller's shell cannot steer the run.
+CLEARED = (
+    "ADC_TYPE",
+    "SIM_SEED",
+    "HA_URL",
+    "HA_TOKEN",
+    "HA_VERIFY_SSL",
+    "MACHINE_PROFILE",
+    "MACHINE_PROFILE_STATE",
+    "PRESSURE_OFFSET_DIR",
+    "SHOT_HISTORY_MAX",
+    "SHOT_HISTORY_STATE",
+    "WATER_TANK_ML",
+    "WATER_TANK_STATE",
+    "WEB_HOST",
+)
+
+# Hardware sensor builders that record the call instead of opening drivers.
+_NO_SENSORS = """
+import main
+
+built = []
+
+def _none(*args, **kwargs):
+    built.append("sensors")
+    return []
+
+main.build_analog_devices = _none
+main.build_digital_sensors = _none
+"""
+
+# Stop ``BaristaOS.run`` before it starts sensors or the web server.
+_NO_RUN = """
+from baristaos.app import BaristaOS
+
+def _stop(self, max_ticks=None, max_seconds=None):
+    for sensor in self.all_sensors:
+        stop = getattr(sensor, "stop", None)
+        if stop is not None:
+            stop()
+    return 0
+
+BaristaOS.run = _stop
+"""
+
+
+class TestMainImport(unittest.TestCase):
+    def setUp(self):
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        self.home = Path(scratch.name)
+        self.state = self.home / ".baristaos"
+
+    def _run(self, script, **env):
+        merged = {k: v for k, v in os.environ.items() if k not in CLEARED}
+        merged.update(
+            {
+                "HOME": str(self.home),
+                "HA_ENABLE": "false",
+                "DHT_ENABLE": "false",
+                "DISPLAY_ENABLE": "false",
+                "WEB_ENABLE": "true",
+                "WEB_PORT": "0",
+            }
+        )
+        merged.update(env)
+        result = subprocess.run(
+            [sys.executable, "-c", script],
+            cwd=ROOT,
+            env=merged,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+        return result
+
+    def _real_files(self):
+        return [name for name in REAL_FILES if (self.state / name).exists()]
+
+    def test_import_with_web_enabled_creates_no_state(self):
+        script = """
+import threading
+import main
+
+assert main.web_server is None, main.web_server
+assert main.client_ha is None, main.client_ha
+names = [thread.name for thread in threading.enumerate()]
+assert "shot-history" not in names, names
+assert "water-tank" not in names, names
+print("import-ok")
+"""
+        result = self._run(script)
+        self.assertIn("import-ok", result.stdout)
+        self.assertFalse(self.state.exists())
+
+    def test_import_and_replay_survive_incomplete_ha_settings(self):
+        script = (
+            _NO_RUN
+            + """
+import main
+
+assert main.client_ha is None
+assert main.main(["--replay", "baristaos/test/replay/session.csv"]) == 0
+print("replay-ok")
+"""
+        )
+        result = self._run(script, HA_ENABLE="true")
+        self.assertIn("replay-ok", result.stdout)
+        self.assertNotIn("Connecting to Home Assistant", result.stdout)
+
+    def test_sim_uses_sim_files_and_builds_ha_once(self):
+        script = (
+            _NO_RUN
+            + """
+import main
+
+assert main.main(["--sim"]) == 0
+assert main.client_ha is not None
+assert main.web_server is not None
+assert main.web_server.shot_history.simulated
+print("sim-ok")
+"""
+        )
+        result = self._run(
+            script, HA_ENABLE="true", HA_URL="http://ha.invalid", HA_TOKEN="t"
+        )
+        self.assertIn("sim-ok", result.stdout)
+        self.assertEqual(result.stdout.count("Connecting to Home Assistant"), 1)
+        self.assertEqual(self._real_files(), [])
+
+    def test_hardware_path_builds_one_server_on_the_real_files(self):
+        script = (
+            _NO_SENSORS
+            + """
+_, _, _, serve, _ = main.build_from_env(sim=False)
+_, _, _, again, _ = main.build_from_env(sim=False)
+assert again is serve, "a second build opened the state files again"
+assert not serve.shot_history.simulated
+for part in (serve.shot_history, serve.tank, serve.profiles):
+    print("PATH", part.state_path)
+print("hw-ok")
+"""
+        )
+        result = self._run(script)
+        self.assertIn("hw-ok", result.stdout)
+        paths = sorted(
+            Path(line.split(" ", 1)[1]).name
+            for line in result.stdout.splitlines()
+            if line.startswith("PATH ")
+        )
+        self.assertEqual(paths, sorted(REAL_FILES))
+        for line in result.stdout.splitlines():
+            if line.startswith("PATH "):
+                self.assertEqual(Path(line[5:]).parent, self.state)
+
+    def test_bad_web_setting_fails_before_the_sensors_are_built(self):
+        script = (
+            _NO_SENSORS
+            + """
+try:
+    main.build_from_env(sim=False)
+except ValueError:
+    pass
+else:
+    raise AssertionError("WEB_PORT=abc was accepted")
+assert built == [], built
+print("order-ok")
+"""
+        )
+        result = self._run(script, WEB_PORT="abc")
+        self.assertIn("order-ok", result.stdout)
+
+    def test_sim_dashboard_honours_shot_history_max(self):
+        script = """
+import main
+
+devices, _, _, serve, _ = main.build_from_env(sim=True)
+assert serve.shot_history.simulated
+assert serve.shot_history.max_shots == 5, serve.shot_history.max_shots
+for sensor in devices:
+    stop = getattr(sensor, "stop", None)
+    if stop is not None:
+        stop()
+print("sim-max-ok")
+"""
+        result = self._run(script, SHOT_HISTORY_MAX="5")
+        self.assertIn("sim-max-ok", result.stdout)
+        self.assertEqual(self._real_files(), [])
+
+
+class TestWebEnabled(unittest.TestCase):
+    def test_empty_or_unset_means_on(self):
+        import main
+
+        for value in (None, ""):
+            env = dict(os.environ)
+            env.pop("WEB_ENABLE", None)
+            if value is not None:
+                env["WEB_ENABLE"] = value
+            with mock.patch.dict(os.environ, env, clear=True):
+                self.assertTrue(main._web_enabled(), repr(value))
+        with mock.patch.dict(os.environ, {"WEB_ENABLE": "false"}):
+            self.assertFalse(main._web_enabled())
+
+
+if __name__ == "__main__":
+    unittest.main()

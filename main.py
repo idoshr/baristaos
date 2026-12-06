@@ -1,6 +1,7 @@
 import argparse
 import os
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
+from typing import TYPE_CHECKING, Dict, Optional, Tuple
 
 from baristaos.analog_sensor.analog_sensor import MedianFilterADC
 from baristaos.analog_sensor.pressure_analog_sensor import (
@@ -17,6 +18,9 @@ from baristaos.shot_history import ShotHistory
 from baristaos.utils import strtobool
 from baristaos.water_tank import DEFAULT_STATE_PATH, WaterTank
 from baristaos.web.status_server import StatusServer
+
+if TYPE_CHECKING:
+    from baristaos.home_assistant import Client
 
 
 def build_home_assistant_client(environ=None):
@@ -40,7 +44,9 @@ def build_home_assistant_client(environ=None):
     return Client(f"{url}/api", token, verify_ssl=verify, timeout=DEFAULT_TIMEOUT)
 
 
-client_ha = build_home_assistant_client()
+# Set by ``main()`` once the HA client is built. Nothing is built at import:
+# a missing HA_URL/HA_TOKEN must not break ``--replay`` or ``import main``.
+client_ha: Optional["Client"] = None
 
 
 # NB ssd1306 devices are monochromatic; a pixel is enabled with
@@ -81,24 +87,6 @@ def build_display(enabled=None, factory=None, sim=None):
         return None
 
 
-def build_machine_profile_store(environ=None, tank_state_path=None):
-    """Load the machine profile, migrating a pre-profile tank size once.
-
-    A saved profile wins. With none, ``MACHINE_PROFILE`` selects a model.
-    With neither, an existing tank capacity becomes a Custom profile and
-    a fresh install stays unset.
-    """
-    env = os.environ if environ is None else environ
-    if tank_state_path is None:
-        tank_state_path = env.get("WATER_TANK_STATE", DEFAULT_STATE_PATH)
-    return MachineProfileStore(
-        state_path=env.get("MACHINE_PROFILE_STATE", DEFAULT_MACHINE_PROFILE_PATH),
-        read_env=True,
-        environ=env,
-        tank_state_path=tank_state_path,
-    )
-
-
 def _profile_capacity(store):
     profile = store.active()
     if profile is None:
@@ -106,24 +94,85 @@ def _profile_capacity(store):
     return profile.tank_capacity_ml
 
 
-# Mobile status dashboard, served on the local network.
-WEB_ENABLE = strtobool(os.environ.get("WEB_ENABLE") or True)
-web_server = None
-if WEB_ENABLE:
-    _machine_profiles = build_machine_profile_store()
-    web_server = StatusServer(
-        host=os.environ.get("WEB_HOST", "0.0.0.0"),
-        port=int(os.environ.get("WEB_PORT", 8080)),
-        tank=WaterTank(
-            capacity_ml=_profile_capacity(_machine_profiles),
-            state_path=os.environ.get("WATER_TANK_STATE", DEFAULT_STATE_PATH),
-        ),
-        profiles=_machine_profiles,
-        shot_history=ShotHistory(
-            state_path=os.environ.get("SHOT_HISTORY_STATE", DEFAULT_SHOT_HISTORY_PATH),
-            max_shots=int(os.environ.get("SHOT_HISTORY_MAX", ShotHistory.MAX_SHOTS)),
-        ),
+# The simulator keeps its own files so it never touches the Pi's.
+_SIM_STATE_PATHS = (
+    "~/.baristaos/sim_machine_profile.json",
+    "~/.baristaos/sim_water_tank.json",
+    "~/.baristaos/sim_shot_history.json",
+)
+
+
+def _state_paths(sim):
+    """Return the (profile, tank, shot history) state files, sim or real."""
+    if sim:
+        profile, tank, shots = _SIM_STATE_PATHS
+    else:
+        profile = DEFAULT_MACHINE_PROFILE_PATH
+        tank = DEFAULT_STATE_PATH
+        shots = DEFAULT_SHOT_HISTORY_PATH
+    return (
+        os.environ.get("MACHINE_PROFILE_STATE", profile),
+        os.environ.get("WATER_TANK_STATE", tank),
+        os.environ.get("SHOT_HISTORY_STATE", shots),
     )
+
+
+def _shot_history_max():
+    return int(os.environ.get("SHOT_HISTORY_MAX", ShotHistory.MAX_SHOTS))
+
+
+_web_servers: Dict[Tuple[str, ...], StatusServer] = {}
+
+
+def build_web_server(sim=False):
+    """Build the mobile status dashboard on the sim's or the Pi's state files.
+
+    Called from ``build_from_env`` once ``--sim`` is known, so a simulator
+    run never opens the real profile, tank or shot history. A process gets
+    one server per set of state files: a second call returns the first, so
+    two tank or shot-history writers never share a file.
+    """
+    profile_path, tank_path, shot_path = _state_paths(sim)
+    key = tuple(
+        os.path.abspath(os.path.expanduser(path))
+        for path in (profile_path, tank_path, shot_path)
+    )
+    cached = _web_servers.get(key)
+    if cached is not None:
+        return cached
+    # Parse settings before anything opens a file or starts a writer.
+    host = os.environ.get("WEB_HOST", "0.0.0.0")
+    port = int(os.environ.get("WEB_PORT", 8080))
+    max_shots = _shot_history_max()
+    profiles = MachineProfileStore(
+        state_path=profile_path,
+        read_env=True,
+        environ=os.environ,
+        tank_state_path=tank_path,
+    )
+    # Stop the writers already started if a later step raises.
+    with ExitStack() as cleanup:
+        history = ShotHistory(state_path=shot_path, max_shots=max_shots, simulated=sim)
+        cleanup.callback(history.close)
+        tank = WaterTank(
+            capacity_ml=_profile_capacity(profiles),
+            state_path=tank_path,
+        )
+        cleanup.callback(tank.close)
+        server = StatusServer(
+            host=host,
+            port=port,
+            tank=tank,
+            profiles=profiles,
+            shot_history=history,
+        )
+        cleanup.pop_all()
+    _web_servers[key] = server
+    return server
+
+
+# Mobile status dashboard, served on the local network. Set by ``main()``.
+web_server: Optional[StatusServer] = None
 
 
 _UNSET = object()
@@ -246,10 +295,8 @@ def build_analog_devices(adc_type=None, flow_sample_interval=_UNSET, adc_builder
 
 
 def _web_enabled() -> bool:
-    raw = os.environ.get("WEB_ENABLE")
-    if raw is None:
-        return True
-    return bool(strtobool(raw))
+    # Unset or empty means on, like the other ``*_ENABLE`` settings.
+    return bool(strtobool(os.environ.get("WEB_ENABLE") or True))
 
 
 @contextmanager
@@ -284,6 +331,10 @@ def build_from_env(environ=None, sim=None, recorder=None):
         if sim:
             os.environ["ADC_TYPE"] = "SIM"
         ha = build_home_assistant_client()
+        # The dashboard comes before the sensors, so a bad WEB_PORT,
+        # SHOT_HISTORY_MAX or machine profile fails before any driver is
+        # opened or sampler thread started.
+        serve = build_web_server(sim=sim) if _web_enabled() else None
         if sim:
             from baristaos.sim.machine import SimulatedMachine
             from baristaos.sim.sensors import SimDHT
@@ -298,39 +349,10 @@ def build_from_env(environ=None, sim=None, recorder=None):
             )
             digital = [SimDHT(machine)]
             panel = build_display(sim=True)
-            serve = None
-            if _web_enabled():
-                shot_path = os.environ.get(
-                    "SHOT_HISTORY_STATE", "~/.baristaos/sim_shot_history.json"
-                )
-                tank_path = os.environ.get(
-                    "WATER_TANK_STATE", "~/.baristaos/sim_water_tank.json"
-                )
-                profile_path = os.environ.get(
-                    "MACHINE_PROFILE_STATE",
-                    "~/.baristaos/sim_machine_profile.json",
-                )
-                profiles = MachineProfileStore(
-                    state_path=profile_path,
-                    read_env=True,
-                    environ=os.environ,
-                    tank_state_path=tank_path,
-                )
-                serve = StatusServer(
-                    host=os.environ.get("WEB_HOST", "0.0.0.0"),
-                    port=int(os.environ.get("WEB_PORT", 8080)),
-                    tank=WaterTank(
-                        capacity_ml=_profile_capacity(profiles),
-                        state_path=tank_path,
-                    ),
-                    shot_history=ShotHistory(state_path=shot_path, simulated=True),
-                    profiles=profiles,
-                )
         else:
             devices = build_analog_devices()
             digital = build_digital_sensors()
             panel = build_display()
-            serve = web_server if _web_enabled() else None
         return devices, digital, panel, serve, ha
 
 
@@ -361,6 +383,7 @@ def parse_args(argv=None):
 
 
 def main(argv=None):
+    global client_ha, web_server
     from baristaos.state_home import state_dir
 
     state_dir()
@@ -388,29 +411,11 @@ def main(argv=None):
         # import tried the real DHT and ADC drivers before the flag was parsed
         # and printed a missing-driver warning for a simulator run.
         devices, digital, panel, serve, ha = build_from_env(sim=sim, recorder=recorder)
+        client_ha, web_server = ha, serve
         if serve is None:
             # The dashboard is off, but the machine, tank and shot log still
             # run. Sim uses its own files so it does not clobber the Pi's.
-            if sim:
-                tank_path = os.environ.get(
-                    "WATER_TANK_STATE", "~/.baristaos/sim_water_tank.json"
-                )
-                shot_path = os.environ.get(
-                    "SHOT_HISTORY_STATE",
-                    "~/.baristaos/sim_shot_history.json",
-                )
-                profile_path = os.environ.get(
-                    "MACHINE_PROFILE_STATE",
-                    "~/.baristaos/sim_machine_profile.json",
-                )
-            else:
-                tank_path = os.environ.get("WATER_TANK_STATE", DEFAULT_STATE_PATH)
-                shot_path = os.environ.get(
-                    "SHOT_HISTORY_STATE", DEFAULT_SHOT_HISTORY_PATH
-                )
-                profile_path = os.environ.get(
-                    "MACHINE_PROFILE_STATE", DEFAULT_MACHINE_PROFILE_PATH
-                )
+            profile_path, tank_path, shot_path = _state_paths(sim)
             profiles = MachineProfileStore(
                 state_path=profile_path,
                 read_env=True,
@@ -423,9 +428,7 @@ def main(argv=None):
             )
             history = ShotHistory(
                 state_path=shot_path,
-                max_shots=int(
-                    os.environ.get("SHOT_HISTORY_MAX", ShotHistory.MAX_SHOTS)
-                ),
+                max_shots=_shot_history_max(),
                 simulated=sim,
             )
             classifier = MachineStateClassifier(shot_history=history)

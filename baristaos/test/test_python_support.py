@@ -71,6 +71,7 @@ assert "homeassistant_api" not in sys.modules
 import main
 import sys
 assert main.client_ha is None
+assert main.build_home_assistant_client() is None
 assert "homeassistant_api" not in sys.modules
 print("started")
 """

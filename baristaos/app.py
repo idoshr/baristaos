@@ -284,9 +284,9 @@ class BaristaOS:
 
     def _observe_pressure_zeros(self) -> None:
         """Train a pressure zero only while that sensor is known to read zero."""
-        machine_state = None
-        if self.classifier is not None:
-            machine_state = self.classifier.snapshot()["state"]
+        # The published state only. A full snapshot() copies the recent-shot
+        # strip and checks the local date, which is waste ten times a second.
+        machine_state = getattr(self.classifier, "state", None)
         flow_mls = 0.0
         for sensor in self.analog_devices:
             rate = getattr(sensor, "flow_rate", None)

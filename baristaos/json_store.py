@@ -71,6 +71,13 @@ def load_with_backup(path: str, parse):
     return value
 
 
+def dumps_compact(payload) -> str:
+    """The JSON text ``atomic_write_json`` stores, without the newline."""
+    # ``json.dumps`` uses the C encoder. ``json.dump`` to a file always takes
+    # the pure-Python path and is several times slower on a large log.
+    return json.dumps(payload, separators=(",", ":"))
+
+
 def atomic_write_json(path: str, payload) -> None:
     """
     Replace ``path`` with ``payload``.
@@ -78,13 +85,23 @@ def atomic_write_json(path: str, payload) -> None:
     The previous file, when there is one, is linked to ``path.bak`` first.
     If the replace fails, ``path`` is left as it was.
     """
+    atomic_write_text(path, dumps_compact(payload))
+
+
+def atomic_write_text(path: str, text: str) -> None:
+    """
+    Replace ``path`` with ``text`` (already-encoded JSON) and a newline.
+
+    Same guarantees as :func:`atomic_write_json`. Callers that keep their
+    records encoded, such as the shot log, use this to skip re-encoding.
+    """
     directory = os.path.dirname(path) or "."
     os.makedirs(directory, exist_ok=True)
     temp_path: Optional[str]
     handle, temp_path = tempfile.mkstemp(dir=directory, prefix=".tmp-")
     try:
         with os.fdopen(handle, "w", encoding="utf-8") as file:
-            json.dump(payload, file, separators=(",", ":"))
+            file.write(text)
             file.write("\n")
             file.flush()
             os.fsync(file.fileno())

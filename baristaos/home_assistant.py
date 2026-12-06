@@ -81,7 +81,13 @@ def machine_states(machine, tank):
         ),
         State(
             entity_id="sensor.espresso_water_tank",
-            state=str(tank["remaining_ml"]),
+            # No tank size yet: Home Assistant's own "unknown", not the text
+            # "None", which breaks a numeric sensor's history and statistics.
+            state=(
+                "unknown"
+                if tank.get("remaining_ml") is None
+                else str(tank["remaining_ml"])
+            ),
             attributes={
                 "unit_of_measurement": "mL",
                 "friendly_name": "BaristaOS Water Tank",
@@ -98,12 +104,29 @@ class HomeAssistantPublisher:
     The slot holds one payload. A newer submit replaces anything not yet
     pushed, so a slow Home Assistant cannot build a backlog. Failures back
     off exponentially and the same thread retries when the client works again.
+
+    An entity whose state and attributes match what was last pushed is
+    skipped, so an idle machine is not one POST per entity every second.
+    Every entity is pushed again after ``refresh_interval`` so a restarted
+    Home Assistant gets its states back.
     """
 
-    def __init__(self, client, min_backoff=1.0, max_backoff=30.0):
+    REFRESH_INTERVAL = 60.0
+
+    def __init__(
+        self,
+        client,
+        min_backoff=1.0,
+        max_backoff=30.0,
+        refresh_interval=REFRESH_INTERVAL,
+    ):
         self.client = client
         self._min_backoff = min_backoff
         self._max_backoff = max_backoff
+        self._refresh_interval = refresh_interval
+        # entity_id -> (state, attributes) last accepted by Home Assistant.
+        self._sent = {}
+        self._last_refresh = None
         self._lock = threading.Lock()
         self._latest = None
         self._generation = 0
@@ -145,9 +168,20 @@ class HomeAssistantPublisher:
                 self._wake.wait(0.2)
                 self._wake.clear()
                 continue
+            now = monotonic()
+            if (
+                self._last_refresh is None
+                or now - self._last_refresh >= self._refresh_interval
+            ):
+                self._sent.clear()
+                self._last_refresh = now
             try:
                 for state in item[1]:
+                    key = (state.state, dict(state.attributes))
+                    if self._sent.get(state.entity_id) == key:
+                        continue
                     self.client.set_state(state)
+                    self._sent[state.entity_id] = key
             except Exception as error:
                 self._log_failure(error)
                 if self._stop.wait(backoff):

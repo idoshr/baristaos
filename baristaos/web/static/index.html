@@ -1690,13 +1690,33 @@
     color: var(--ink-soft);
   }
 
-  .shot-details { margin: 8px 2px 0; }
+  .shot-details {
+    display: grid;
+    gap: 8px;
+    margin: 8px 2px 0;
+  }
   .shot-detail {
-    margin: 0 0 4px;
-    font-size: 14px;
-    line-height: 1.4;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    margin: 0;
+    min-width: 0;
+  }
+  /* Same muted small-caps as the curve labels. No new colour. */
+  .shot-detail-label {
+    font-family: var(--mono);
+    font-size: 12px;
+    font-weight: 600;
+    letter-spacing: .08em;
+    text-transform: uppercase;
+    color: var(--ink-soft);
+  }
+  .shot-detail-value {
+    font-size: 15px;
+    line-height: 1.35;
     color: var(--ink);
   }
+  .shot-details .shot-edit { justify-self: start; }
   .shot-edit {
     display: inline-flex;
     align-items: center;
@@ -1753,6 +1773,26 @@
     .shot-form { grid-template-columns: 1fr 1fr; }
     .shot-field.wide,
     .shot-form-actions { grid-column: 1 / -1; }
+    .shot-details {
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 2px 10px;
+      margin: 2px 2px 0;
+    }
+    .shot-detail {
+      flex-direction: row;
+      align-items: baseline;
+      gap: 6px;
+    }
+    .shot-detail.ratio { order: 0; grid-column: 1 / -1; }
+    .shot-detail.rating { order: 1; }
+    .shot-detail.note { order: 2; grid-column: 1 / -1; }
+    .shot-details .shot-edit { order: 3; grid-column: 1 / -1; margin-top: 2px; }
+    .shot-detail-value { font-size: 14px; }
+    .shot-detail.note .shot-detail-value {
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
   }
 
   .curve-label {
@@ -2014,7 +2054,7 @@
 
 <div class="brewbar" id="brewbar" aria-hidden="true">
   <span class="lamp" id="bb-lamp"></span>
-  <span class="bb-label" id="bb-label">Pulling a shot</span>
+  <span class="bb-label" id="bb-label">Shot running</span>
   <b class="bb-time" id="bb-time">0 s</b>
   <span class="stale-tag" id="bb-stale" hidden>Last seen</span>
   <span class="bb-ml" id="bb-ml">0 ml</span>
@@ -2261,7 +2301,6 @@
 // around 1 bar, and a double landing in the 25-30 second window.
 const SHOT_WINDOW = [25, 30];   // seconds: a well-paced double
 const SHOT_SCALE = 40;          // seconds shown by the shot progress track
-const DOSE_G = 18;              // the double basket's dose; ratio is a guide, not a law
 
 // A small line icon per state, so heating and brewing are told apart by
 // shape as well as colour. Stroke inherits the state colour.
@@ -2292,13 +2331,6 @@ const escapeHtml = value => String(value).replace(
   /[&<>"']/g,
   c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]),
 );
-
-// Brew ratio against the basket's dose: 36 ml from 18 g reads as 1:2.
-// TODO(#26): show this once a real dose is stored. Hidden until then.
-function ratioText(ml) {
-  const ratio = ml / DOSE_G;
-  return `1:${ratio % 1 ? ratio.toFixed(1) : ratio.toFixed(0)}`;
-}
 
 // Where a pull of this length lands against the target window.
 function verdictOf(seconds) {
@@ -2703,9 +2735,16 @@ function paintHistoryList() {
     if (lines.length) {
       const extra = document.createElement('span');
       extra.className = 'shot-extra';
-      extra.textContent = lines.map(line => (
-        line.label ? `${line.label} ${line.text}` : line.text
-      )).join(' · ');
+      lines.forEach((line, index) => {
+        if (index) extra.append(document.createTextNode(' · '));
+        if (line.label) {
+          const label = document.createElement('span');
+          label.className = 'shot-detail-label';
+          label.textContent = line.label;
+          extra.append(label, document.createTextNode(' '));
+        }
+        extra.append(document.createTextNode(line.text));
+      });
       button.append(extra);
     }
     button.addEventListener('click', () => toggleShot(shot.id));
@@ -2873,8 +2912,18 @@ function paintShot(detail, shot) {
   details.className = 'shot-details';
   DashboardLogic.shotDetailLines(shot).forEach(line => {
     const row = document.createElement('p');
-    row.className = 'shot-detail';
-    row.textContent = line.label ? `${line.label} ${line.text}` : line.text;
+    const kind = !line.label ? ' ratio' : line.label === 'Note' ? ' note' : '';
+    row.className = 'shot-detail' + kind;
+    if (line.label) {
+      const label = document.createElement('span');
+      label.className = 'shot-detail-label';
+      label.textContent = line.label;
+      row.append(label);
+    }
+    const value = document.createElement('span');
+    value.className = 'shot-detail-value';
+    value.textContent = line.text;
+    row.append(value);
     details.append(row);
   });
   const edit = document.createElement('button');

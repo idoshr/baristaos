@@ -193,11 +193,11 @@
 
   function pillKind(label) {
     const text = pillLabel(label);
-    if (text === "Pulling a shot" || text === "Steaming milk" || text === "Water running") {
+    if (text === "Shot running" || text === "Steaming milk" || text === "Water running") {
       return "live";
     }
     if (text === "Pressure high") return "alert";
-    if (text === "Ready to pull") return "ready";
+    if (text === "Ready for a shot") return "ready";
     if (text === "No sensor reading") return "unknown";
     if (text === "Warming up") return "heating";
     if (text === "Off") return "off";

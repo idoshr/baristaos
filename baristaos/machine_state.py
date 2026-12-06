@@ -22,8 +22,8 @@ class MachineState:
     LABELS = {
         OFF: "Off",
         HEATING: "Warming up",
-        READY: "Ready to pull",
-        BREWING: "Pulling a shot",
+        READY: "Ready for a shot",
+        BREWING: "Shot running",
         STEAMING: "Steaming milk",
         OVERPRESSURE: "Pressure high. Check the pressurestat.",
         UNKNOWN: "No sensor reading",

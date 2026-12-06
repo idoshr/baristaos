@@ -133,8 +133,8 @@ class TestGlance:
     def test_each_state_has_its_own_pill_class(self):
         assert call("logic.pillKind('Off')") == "off"
         assert call("logic.pillKind('Warming up')") == "heating"
-        assert call("logic.pillKind('Ready to pull')") == "ready"
-        assert call("logic.pillKind('Pulling a shot')") == "live"
+        assert call("logic.pillKind('Ready for a shot')") == "ready"
+        assert call("logic.pillKind('Shot running')") == "live"
         assert call("logic.pillKind('Steaming milk')") == "live"
         assert call("logic.pillKind('Water running')") == "live"
         assert call("logic.pillKind('No sensor reading')") == "unknown"
@@ -223,7 +223,7 @@ class TestGlance:
     def test_a_flush_is_not_presented_as_a_shot(self):
         flushing = call(
             "logic.livePresentation("
-            "{state:'brewing', label:'Pulling a shot', shot:{seconds:4, ml:24}}, 0.4)"
+            "{state:'brewing', label:'Shot running', shot:{seconds:4, ml:24}}, 0.4)"
         )
         assert flushing == {
             "label": "Water running",
@@ -232,40 +232,40 @@ class TestGlance:
         }
         shot = call(
             "logic.livePresentation("
-            "{state:'brewing', label:'Pulling a shot', shot:{seconds:12, ml:18}}, 9)"
+            "{state:'brewing', label:'Shot running', shot:{seconds:12, ml:18}}, 9)"
         )
-        assert shot["label"] == "Pulling a shot"
+        assert shot["label"] == "Shot running"
         assert shot["showShot"] is True
         assert shot["showTarget"] is True
 
     def test_offline_hides_the_last_live_state(self):
         ready = call(
-            "logic.shownState({state:'ready', label:'Ready to pull', shot:null},"
+            "logic.shownState({state:'ready', label:'Ready for a shot', shot:null},"
             " 0, false, true, 1000, 41000)"
         )
         assert ready["replace"] is True
         assert ready["showShot"] is False
         assert ready["label"] == "Offline"
         assert ready["detail"] == "Readings below are from before it went offline."
-        assert "Ready to pull" not in ready["label"]
+        assert "Ready for a shot" not in ready["label"]
         assert "Can't reach" not in ready["detail"]
         assert "Same Wi-Fi" not in ready["detail"]
         banner = call("logic.offlineBanner(false, 3, 1000, 41000)")
         assert "Can't reach the machine. Last seen 40 s ago" in banner["title"]
         assert "Same Wi-Fi" in banner["title"]
         brewing = call(
-            "logic.shownState({state:'brewing', label:'Pulling a shot',"
+            "logic.shownState({state:'brewing', label:'Shot running',"
             " shot:{seconds:20, ml:30}}, 9, false, true, 1000, 41000)"
         )
         assert brewing["showShot"] is False
         assert brewing["label"] == "Offline"
-        assert "Pulling a shot" not in brewing["label"]
+        assert "Shot running" not in brewing["label"]
         live = call(
-            "logic.shownState({state:'ready', label:'Ready to pull', shot:null},"
+            "logic.shownState({state:'ready', label:'Ready for a shot', shot:null},"
             " 0, true, true, 1000, 41000)"
         )
         assert live["replace"] is False
-        assert live["label"] == "Ready to pull"
+        assert live["label"] == "Ready for a shot"
 
     def test_over_band_hides_until_the_reading_nears_it(self):
         assert call("logic.showOverBand(0, 8)") is False
@@ -314,7 +314,7 @@ class TestGlance:
         # Colour means live, not a band per state. The five glyphs still differ.
         assert "--state-off:" not in page
         assert "applyPill(card, presentation.label)" in page
-        assert call("logic.pillKind('Pulling a shot')") == "live"
+        assert call("logic.pillKind('Shot running')") == "live"
         assert call("logic.pillKind('Water running')") == "live"
         glyphs = re.findall(
             r"(off|heating|ready|brewing|steaming):\s+'([^']+)'",

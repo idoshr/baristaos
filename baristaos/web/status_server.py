@@ -13,7 +13,7 @@ from baristaos.analog_sensor.water_flow_sensor import WaterFlowAnalogSensor
 from baristaos.machine_profile import MachineProfileStore, ProfileError, global_settings
 from baristaos.machine_state import MachineStateClassifier
 from baristaos.shot_history import ShotHistory
-from baristaos.water_tank import WaterTank
+from baristaos.water_tank import TankSaveError, WaterTank
 
 PATH = os.path.dirname(os.path.abspath(__file__))
 STATIC_DIR = f"{PATH}/static"
@@ -201,21 +201,9 @@ class StatusServer:
             methods=["POST"],
         )
 
-        @self.app.route("/api/tank/reset", methods=["POST"])
-        def reset_tank():
-            """
-            Called by the dashboard's Tank filled button after a refill.
-
-            The dashboard sends X-Espresso-Dashboard; a form or image posted by
-            some other site a phone happens to be visiting cannot set a custom
-            header without a CORS preflight, which this server never grants.
-            That keeps a stray page on the network from zeroing the count.
-            """
-            if request.headers.get("X-Espresso-Dashboard") != "1":
-                return jsonify({"error": "missing dashboard header"}), 403
-
-            self.tank.reset()
-            return jsonify(self.tank.snapshot())
+        self.app.add_url_rule(
+            "/api/tank/reset", "reset_tank", self._reset_tank, methods=["POST"]
+        )
 
         self.app.add_url_rule(
             "/api/machine-profiles", "machine_profiles", self._machine_profiles
@@ -311,6 +299,26 @@ class StatusServer:
             self.profiles.apply(self.tank)
         return jsonify(state)
 
+    def _reset_tank(self):
+        """
+        Called by the dashboard's Tank filled button after a refill.
+
+        The dashboard sends X-Espresso-Dashboard; a form or image posted by
+        some other site a phone happens to be visiting cannot set a custom
+        header without a CORS preflight, which this server never grants.
+        That keeps a stray page on the network from zeroing the count.
+        """
+        if request.headers.get("X-Espresso-Dashboard") != "1":
+            return jsonify({"error": "missing dashboard header"}), 403
+
+        try:
+            self.tank.reset()
+        except TankSaveError as error:
+            # The dashboard shows "Couldn't save the refill" for this.
+            print(error)
+            return jsonify({"error": "refill not saved"}), 503
+        return jsonify(self.tank.snapshot())
+
     def _confirm_machine_refill(self):
         """The user filled the tank. Zero used water and clear the flag.
 
@@ -319,7 +327,12 @@ class StatusServer:
         """
         if request.headers.get("X-Espresso-Dashboard") != "1":
             return jsonify({"error": "missing dashboard header"}), 403
-        self.tank.reset()
+        try:
+            self.tank.reset()
+        except TankSaveError as error:
+            # Keep the refill flag set so the user can confirm again.
+            print(error)
+            return jsonify({"error": "refill not saved"}), 503
         state = self.profiles.clear_refill()
         self.profiles.apply(self.tank)
         return jsonify(state)

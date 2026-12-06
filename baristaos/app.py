@@ -253,12 +253,15 @@ class BaristaOS:
         if close is not None:
             self._quiet("Could not close the open pull", close)
         self._flush_history()
-        save = getattr(self.tank, "save", None)
-        if save is not None:
-            self._quiet("Could not save the water tank", save)
+        # close() does the final save and stops the writer under one
+        # deadline, so a stalled card costs one timeout, not two.
         close_tank = getattr(self.tank, "close", None)
         if close_tank is not None:
-            self._quiet("Could not close the water tank", close_tank)
+            self._quiet("Could not save and close the water tank", close_tank)
+        else:
+            save = getattr(self.tank, "save", None)
+            if save is not None:
+                self._quiet("Could not save the water tank", save)
         if self._publisher is not None:
             self._publisher.stop()
 

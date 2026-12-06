@@ -10,7 +10,7 @@ from unittest import mock
 
 from baristaos.machine_state import MachineStateClassifier
 from baristaos.shot_history import ShotHistory
-from baristaos.water_tank import WaterTank
+from baristaos.water_tank import TankSaveError, WaterTank
 
 
 class FakeClock:
@@ -225,8 +225,8 @@ class TestCorruptWaterTank(unittest.TestCase):
                 side_effect=OSError("killed mid-write"),
             ):
                 tank.update(80.0)
-                tank.flush()
-            tank.close()
+                with self.assertRaises(TankSaveError):
+                    tank.flush()
 
             with open(path, "rb") as handle:
                 self.assertEqual(handle.read(), good)
@@ -235,6 +235,9 @@ class TestCorruptWaterTank(unittest.TestCase):
             self.assertEqual(reloaded.used_ml, 50.0)
             temps = [name for name in os.listdir(directory) if name.startswith(".tmp-")]
             self.assertEqual(temps, [])
+            # The failed state was not marked saved: close() writes it.
+            tank.close()
+            self.assertEqual(WaterTank(state_path=path).used_ml, 80.0)
 
 
 class TestShotCommitLatency(unittest.TestCase):

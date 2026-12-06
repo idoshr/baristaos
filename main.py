@@ -1,6 +1,7 @@
 import argparse
 import os
 from contextlib import contextmanager
+from typing import Any, Optional
 
 from baristaos.analog_sensor.analog_sensor import MedianFilterADC
 from baristaos.analog_sensor.pressure_analog_sensor import (
@@ -40,7 +41,9 @@ def build_home_assistant_client(environ=None):
     return Client(f"{url}/api", token, verify_ssl=verify, timeout=DEFAULT_TIMEOUT)
 
 
-client_ha = build_home_assistant_client()
+# Set by ``main()`` once the HA client is built. Nothing is built at import:
+# a missing HA_URL/HA_TOKEN must not break ``--replay`` or ``import main``.
+client_ha: Optional[Any] = None
 
 
 # NB ssd1306 devices are monochromatic; a pixel is enabled with
@@ -106,24 +109,30 @@ def _profile_capacity(store):
     return profile.tank_capacity_ml
 
 
-# Mobile status dashboard, served on the local network.
-WEB_ENABLE = strtobool(os.environ.get("WEB_ENABLE") or True)
-web_server = None
-if WEB_ENABLE:
-    _machine_profiles = build_machine_profile_store()
-    web_server = StatusServer(
+def build_web_server():
+    """Build the mobile status dashboard against the Pi's own state files.
+
+    Called only on the hardware path, after ``--sim``/``--replay`` are
+    known, so neither ever opens the real profile, tank or shot history.
+    """
+    profiles = build_machine_profile_store()
+    return StatusServer(
         host=os.environ.get("WEB_HOST", "0.0.0.0"),
         port=int(os.environ.get("WEB_PORT", 8080)),
         tank=WaterTank(
-            capacity_ml=_profile_capacity(_machine_profiles),
+            capacity_ml=_profile_capacity(profiles),
             state_path=os.environ.get("WATER_TANK_STATE", DEFAULT_STATE_PATH),
         ),
-        profiles=_machine_profiles,
+        profiles=profiles,
         shot_history=ShotHistory(
             state_path=os.environ.get("SHOT_HISTORY_STATE", DEFAULT_SHOT_HISTORY_PATH),
             max_shots=int(os.environ.get("SHOT_HISTORY_MAX", ShotHistory.MAX_SHOTS)),
         ),
     )
+
+
+# Mobile status dashboard, served on the local network. Set by ``main()``.
+web_server: Optional[StatusServer] = None
 
 
 _UNSET = object()
@@ -330,7 +339,7 @@ def build_from_env(environ=None, sim=None, recorder=None):
             devices = build_analog_devices()
             digital = build_digital_sensors()
             panel = build_display()
-            serve = web_server if _web_enabled() else None
+            serve = build_web_server() if _web_enabled() else None
         return devices, digital, panel, serve, ha
 
 
@@ -361,6 +370,7 @@ def parse_args(argv=None):
 
 
 def main(argv=None):
+    global client_ha, web_server
     from baristaos.state_home import state_dir
 
     state_dir()
@@ -388,6 +398,7 @@ def main(argv=None):
         # import tried the real DHT and ADC drivers before the flag was parsed
         # and printed a missing-driver warning for a simulator run.
         devices, digital, panel, serve, ha = build_from_env(sim=sim, recorder=recorder)
+        client_ha, web_server = ha, serve
         if serve is None:
             # The dashboard is off, but the machine, tank and shot log still
             # run. Sim uses its own files so it does not clobber the Pi's.

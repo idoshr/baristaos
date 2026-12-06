@@ -1666,3 +1666,77 @@ class TestShotCard:
             abs(layout["head"][-1]["x"] - (layout["plot"]["x"] + layout["plot"]["w"]))
             < 1
         )
+
+    def test_ratio_is_dose_in_and_volume_out(self):
+        assert call("logic.shotRatio(18, 36)") == "18 g in : 36 ml out"
+        assert call("logic.shotRatio(18.5, 39.1)") == "18.5 g in : 39.1 ml out"
+        assert call("logic.shotRatio(18, null)") == ""
+        assert call("logic.shotRatio(null, 36)") == ""
+        assert call("logic.shotRatio(0, 36)") == ""
+
+    def test_empty_note_fields_are_left_off(self):
+        empty = call(
+            "logic.shotDetailLines(%s)" % json.dumps({"ml": 36, "seconds": 28})
+        )
+        assert empty == []
+        lines = call(
+            "logic.shotDetailLines(%s)"
+            % json.dumps(
+                {
+                    "dose": 18,
+                    "ml": 36,
+                    "bean": "Kenya",
+                    "grind": "",
+                    "rating": 4,
+                }
+            )
+        )
+        assert lines[0] == {"text": "18 g in : 36 ml out"}
+        assert [line.get("label") for line in lines] == [None, "Bean", "Rating"]
+        dumped = json.dumps(lines)
+        assert "Grind" not in dumped
+        assert "Note" not in dumped
+        assert "—" not in dumped
+        only_dose = call("logic.shotDetailLines(%s)" % json.dumps({"dose": 18}))
+        assert only_dose == [{"label": "Dose (g)", "text": "18"}]
+
+    def test_the_next_form_remembers_the_last_dose_and_bean(self):
+        remembered = call(
+            "logic.shotFormDefaults(%s, %s)"
+            % (
+                json.dumps({"ml": 36}),
+                json.dumps({"last_dose": 18, "last_bean": "Kenya"}),
+            )
+        )
+        assert remembered["dose"] == 18
+        assert remembered["bean"] == "Kenya"
+        assert remembered["grind"] == ""
+        assert remembered["rating"] is None
+        kept = call(
+            "logic.shotFormDefaults(%s, %s)"
+            % (
+                json.dumps({"dose": 15, "bean": "Blend"}),
+                json.dumps({"last_dose": 18, "last_bean": "Kenya"}),
+            )
+        )
+        assert kept["dose"] == 15
+        assert kept["bean"] == "Blend"
+
+    def test_the_share_card_ignores_dose_notes_and_rating(self):
+        plain = self._layout(self._shot())
+        marked = self._layout(
+            self._shot(
+                dose=18,
+                bean="Kenya",
+                grind="fine",
+                note="sweet",
+                rating=4,
+            )
+        )
+        assert marked == plain
+        assert "Kenya" not in json.dumps(marked)
+        page = (
+            Path(__file__).resolve().parents[1] / "web" / "static" / "index.html"
+        ).read_text(encoding="utf-8")
+        for label in ("Dose (g)", "Bean", "Grind", "Note", "Rating"):
+            assert label in page

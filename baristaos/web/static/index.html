@@ -1600,6 +1600,7 @@
   button.shot-row {
     display: flex;
     align-items: center;
+    flex-wrap: wrap;
     gap: 10px;
     width: 100%;
     min-height: 44px;
@@ -1680,6 +1681,78 @@
     line-height: 1.45;
     color: var(--ink-soft);
     margin: 8px 2px 2px;
+  }
+
+  .shot-extra {
+    flex: 1 0 100%;
+    font-size: 12.5px;
+    line-height: 1.4;
+    color: var(--ink-soft);
+  }
+
+  .shot-details { margin: 8px 2px 0; }
+  .shot-detail {
+    margin: 0 0 4px;
+    font-size: 14px;
+    line-height: 1.4;
+    color: var(--ink);
+  }
+  .shot-edit {
+    display: inline-flex;
+    align-items: center;
+    min-height: 32px;
+    margin: 6px 8px 0 0;
+    padding: 0 12px;
+    border-radius: 999px;
+    border: 1.5px solid var(--ink);
+    background: transparent;
+    color: var(--ink);
+    font: 700 12.5px var(--body);
+    cursor: pointer;
+  }
+  .shot-form {
+    display: grid;
+    gap: 8px;
+    margin: 10px 2px 0;
+  }
+  .shot-field {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    min-width: 0;
+    font-size: 12.5px;
+    font-weight: 600;
+    color: var(--ink-soft);
+  }
+  .shot-field input {
+    width: 100%;
+    min-height: 44px;
+    padding: 0 12px;
+    border-radius: 12px;
+    border: 1.5px solid var(--ink);
+    background: var(--card);
+    color: var(--ink);
+    font: 500 16px var(--body);
+  }
+  .shot-rating { display: flex; flex-wrap: wrap; gap: 6px; }
+  .shot-rate {
+    min-width: 44px;
+    min-height: 44px;
+    border-radius: 12px;
+    border: 1.5px solid var(--ink);
+    background: transparent;
+    color: var(--ink);
+    font: 700 15px var(--body);
+    cursor: pointer;
+  }
+  .shot-rate[aria-pressed="true"] {
+    background: var(--ink);
+    color: var(--card);
+  }
+  @media (min-width: 1000px) {
+    .shot-form { grid-template-columns: 1fr 1fr; }
+    .shot-field.wide,
+    .shot-form-actions { grid-column: 1 / -1; }
   }
 
   .curve-label {
@@ -2476,7 +2549,13 @@ function renderRecent(block) {
     paintRecentTiles(tiles);
   }
 
-  const historySigNext = recent.map(shot => `${shot.id}:${shot.seconds}:${shot.ml}`).join(',');
+  shotMemory = {
+    last_dose: block && typeof block.last_dose === 'number' ? block.last_dose : undefined,
+    last_bean: block && typeof block.last_bean === 'string' ? block.last_bean : '',
+  };
+  const historySigNext = recent.map(shot => [
+    shot.id, shot.seconds, shot.ml, shot.dose, shot.bean, shot.grind, shot.note, shot.rating,
+  ].join(':')).join(',');
   if (!recent.length) {
     historySig = '';
     historyShots = [];
@@ -2565,6 +2644,7 @@ const CURVE_FLOOR = { head_bar: 12, boiler_bar: 2, flow_mls: 3 };
 
 let historySig = '';
 let historyShots = [];
+let shotMemory = {};
 let selectedShotId = null;
 const shotCache = new Map();
 let shotLoadToken = 0;
@@ -2619,6 +2699,15 @@ function paintHistoryList() {
       `${Number(shot.seconds).toFixed(0)} s · ${Number(shot.ml).toFixed(0)} ml · ${verdict.label}`;
 
     button.append(mark, when, stats);
+    const lines = DashboardLogic.shotDetailLines(shot);
+    if (lines.length) {
+      const extra = document.createElement('span');
+      extra.className = 'shot-extra';
+      extra.textContent = lines.map(line => (
+        line.label ? `${line.label} ${line.text}` : line.text
+      )).join(' · ');
+      button.append(extra);
+    }
     button.addEventListener('click', () => toggleShot(shot.id));
     list.appendChild(button);
 
@@ -2780,7 +2869,143 @@ function paintShot(detail, shot) {
     charts = '<div class="history-meta">This shot was saved without a curve.</div>';
   }
   detail.innerHTML = `<div class="history-meta">${bits.map(escapeHtml).join(' · ')}</div>${charts}`;
+  const details = document.createElement('div');
+  details.className = 'shot-details';
+  DashboardLogic.shotDetailLines(shot).forEach(line => {
+    const row = document.createElement('p');
+    row.className = 'shot-detail';
+    row.textContent = line.label ? `${line.label} ${line.text}` : line.text;
+    details.append(row);
+  });
+  const edit = document.createElement('button');
+  edit.type = 'button';
+  edit.className = 'shot-edit';
+  edit.textContent = 'Edit';
+  edit.addEventListener('click', () => openShotForm(detail, shot));
+  details.append(edit);
+  detail.querySelector('.history-meta').insertAdjacentElement('afterend', details);
   bindShotShare(shot);
+}
+
+function shotField(labelText, name, type, value, attrs) {
+  const label = document.createElement('label');
+  label.className = 'shot-field' + (attrs.wide ? ' wide' : '');
+  const span = document.createElement('span');
+  span.textContent = labelText;
+  const input = document.createElement('input');
+  input.name = name;
+  input.type = type;
+  if (value !== '' && value != null) input.value = value;
+  Object.keys(attrs).forEach(key => {
+    if (key !== 'wide') input.setAttribute(key, attrs[key]);
+  });
+  label.append(span, input);
+  return label;
+}
+
+function openShotForm(detail, shot) {
+  const defaults = DashboardLogic.shotFormDefaults(shot, shotMemory);
+  const form = document.createElement('form');
+  form.className = 'shot-form';
+  form.addEventListener('submit', event => {
+    event.preventDefault();
+    saveShotDetails(detail, shot, form);
+  });
+  form.append(
+    shotField('Dose (g)', 'dose', 'number', defaults.dose, {
+      inputmode: 'decimal', step: '0.1', min: '0.1', max: '100',
+    }),
+    shotField('Bean', 'bean', 'text', defaults.bean, { maxlength: '40' }),
+    shotField('Grind', 'grind', 'text', defaults.grind, { maxlength: '40' }),
+    shotField('Note', 'note', 'text', defaults.note, { maxlength: '200', wide: true }),
+  );
+  const ratingWrap = document.createElement('div');
+  ratingWrap.className = 'shot-field wide';
+  const ratingLabel = document.createElement('span');
+  ratingLabel.textContent = 'Rating';
+  const rating = document.createElement('div');
+  rating.className = 'shot-rating';
+  rating.setAttribute('role', 'radiogroup');
+  rating.setAttribute('aria-label', 'Rating');
+  for (let score = 1; score <= 5; score += 1) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'shot-rate';
+    button.textContent = String(score);
+    button.setAttribute('aria-pressed', String(defaults.rating === score));
+    button.addEventListener('click', () => {
+      const pressed = button.getAttribute('aria-pressed') === 'true';
+      rating.querySelectorAll('.shot-rate').forEach(item => {
+        item.setAttribute('aria-pressed', 'false');
+      });
+      if (!pressed) {
+        button.setAttribute('aria-pressed', 'true');
+        rating.dataset.rating = String(score);
+      } else {
+        delete rating.dataset.rating;
+      }
+    });
+    rating.append(button);
+  }
+  if (defaults.rating) rating.dataset.rating = String(defaults.rating);
+  ratingWrap.append(ratingLabel, rating);
+  form.append(ratingWrap);
+  const actions = document.createElement('div');
+  actions.className = 'shot-form-actions';
+  const save = document.createElement('button');
+  save.type = 'submit';
+  save.className = 'shot-edit';
+  save.textContent = 'Save';
+  const cancel = document.createElement('button');
+  cancel.type = 'button';
+  cancel.className = 'shot-edit';
+  cancel.textContent = 'Cancel';
+  cancel.addEventListener('click', () => paintShot(detail, shot));
+  actions.append(save, cancel);
+  form.append(actions);
+  const existing = detail.querySelector('.shot-details');
+  if (existing) existing.replaceWith(form);
+}
+
+async function saveShotDetails(detail, shot, form) {
+  const doseRaw = form.elements.dose.value.trim();
+  const ratingRaw = form.querySelector('.shot-rating').dataset.rating;
+  const dose = doseRaw === '' ? null : Number(doseRaw);
+  if (dose !== null && !Number.isFinite(dose)) {
+    showToast('Dose (g) needs a number.');
+    return;
+  }
+  const body = {
+    dose: dose,
+    bean: form.elements.bean.value,
+    grind: form.elements.grind.value,
+    note: form.elements.note.value,
+    rating: ratingRaw ? Number(ratingRaw) : null,
+  };
+  try {
+    const res = await fetch(`/api/shots/${encodeURIComponent(shot.id)}`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Espresso-Dashboard': '1',
+      },
+      body: JSON.stringify(body),
+    });
+    if (!res.ok) {
+      showToast('Could not save this shot.');
+      return;
+    }
+    const saved = await res.json();
+    shotCache.set(saved.id, saved);
+    const index = historyShots.findIndex(item => item.id === saved.id);
+    if (index >= 0) historyShots[index] = Object.assign({}, historyShots[index], saved);
+    if (typeof saved.dose === 'number') shotMemory.last_dose = saved.dose;
+    if (typeof saved.bean === 'string' && saved.bean) shotMemory.last_bean = saved.bean;
+    paintHistoryList();
+    paintShot(detail, saved);
+  } catch (err) {
+    showToast('Could not save this shot.');
+  }
 }
 
 function bindShotShare(shot) {

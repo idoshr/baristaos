@@ -194,6 +194,13 @@ class StatusServer:
                 return jsonify({"error": "shot not found"}), 404
             return jsonify(shot)
 
+        self.app.add_url_rule(
+            "/api/shots/<int:shot_id>",
+            "update_shot",
+            self._update_shot,
+            methods=["POST"],
+        )
+
         @self.app.route("/api/tank/reset", methods=["POST"])
         def reset_tank():
             """
@@ -234,6 +241,21 @@ class StatusServer:
             self._confirm_machine_refill,
             methods=["POST"],
         )
+
+    def _update_shot(self, shot_id):
+        """Save dose, bean, grind, note and rating. All of them are optional."""
+        if request.headers.get("X-Espresso-Dashboard") != "1":
+            return jsonify({"error": "missing dashboard header"}), 403
+        body = request.get_json(silent=True)
+        if not isinstance(body, dict):
+            return jsonify({"error": "expected an object"}), 400
+        try:
+            shot = self.shot_history.update(shot_id, body)
+        except ValueError as error:
+            return jsonify({"error": str(error)}), 400
+        if shot is None:
+            return jsonify({"error": "shot not found"}), 404
+        return jsonify(shot)
 
     def _machine_profiles(self):
         """Built-in models plus the saved custom values."""

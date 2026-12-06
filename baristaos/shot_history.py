@@ -30,7 +30,14 @@ from baristaos.state_home import expand_state_path
 DEFAULT_STATE_PATH = "~/.baristaos/shot_history.json"
 
 # One file shape. Bump only when a reader would misread an older file.
+# Dose, bean, grind, note and rating are optional keys. An older file
+# has none of them, and a file that adds them still loads here.
 FILE_VERSION = 1
+BEAN_LIMIT = 40
+GRIND_LIMIT = 40
+NOTE_LIMIT = 200
+DOSE_MAX_G = 100.0
+_DETAIL_FIELDS = ("dose", "bean", "grind", "note", "rating")
 # A wall clock before 2020 is the epoch a Pi without an RTC boots at.
 _PLAUSIBLE_WALL = 1_577_836_800.0
 # Smaller steps are slews. A step this large is NTP setting the clock.
@@ -97,6 +104,91 @@ def _optional_round(value, places: int = 2) -> Optional[float]:
     if number is None:
         return None
     return round(number, places)
+
+
+def _clean_dose(value) -> Optional[float]:
+    """Grams, or None to clear the field. Zero and anything above 100 g are refused."""
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError("dose must be a number")
+    number = float(value)
+    if not math.isfinite(number) or number <= 0 or number > DOSE_MAX_G:
+        raise ValueError("dose must be greater than 0 and at most 100 g")
+    return round(number, 1)
+
+
+def _clean_text(value, name: str, limit: int) -> Optional[str]:
+    """Short text, or None to clear. Empty text clears rather than storing blanks."""
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise ValueError(f"{name} must be text")
+    text = " ".join(value.split())
+    if not text:
+        return None
+    if len(text) > limit:
+        raise ValueError(f"{name} is too long")
+    return text
+
+
+def _clean_rating(value) -> Optional[int]:
+    """An integer from 1 to 5, or None to clear."""
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, int) or not 1 <= value <= 5:
+        raise ValueError("rating must be an integer from 1 to 5")
+    return value
+
+
+def _details_from_disk(raw: dict) -> dict:
+    """Optional notes. A bad optional value is left off; the shot itself still loads."""
+    details: dict = {}
+    if "dose" in raw and raw.get("dose") is not None:
+        try:
+            dose = _clean_dose(raw.get("dose"))
+        except ValueError:
+            dose = None
+        if dose is not None:
+            details["dose"] = dose
+    for key, limit in (
+        ("bean", BEAN_LIMIT),
+        ("grind", GRIND_LIMIT),
+        ("note", NOTE_LIMIT),
+    ):
+        if key not in raw or raw.get(key) is None:
+            continue
+        try:
+            text = _clean_text(raw.get(key), key, limit)
+        except ValueError:
+            continue
+        if text:
+            details[key] = text
+    if "rating" in raw and raw.get("rating") is not None:
+        try:
+            rating = _clean_rating(raw.get("rating"))
+        except ValueError:
+            rating = None
+        if rating is not None:
+            details["rating"] = rating
+    return details
+
+
+def _memory_from_disk(payload: dict) -> tuple:
+    """Last dose and bean, when the file actually stored them."""
+    dose = None
+    bean = None
+    if payload.get("last_dose") is not None:
+        try:
+            dose = _clean_dose(payload.get("last_dose"))
+        except ValueError:
+            dose = None
+    if payload.get("last_bean") is not None:
+        try:
+            bean = _clean_text(payload.get("last_bean"), "bean", BEAN_LIMIT)
+        except ValueError:
+            bean = None
+    return dose, bean
 
 
 def _parse_sample(raw) -> Optional[dict]:
@@ -269,6 +361,8 @@ class ShotHistory:
         self._lock = threading.Lock()
         self._shots: list[dict] = []
         self._next_id = 1
+        self._last_dose: Optional[float] = None
+        self._last_bean: Optional[str] = None
         self._active: Optional[_OpenShot] = None
         self._cv = threading.Condition()
         self._pending: Optional[dict] = None
@@ -355,11 +449,7 @@ class ShotHistory:
             if len(self._shots) > self.max_shots:
                 del self._shots[: len(self._shots) - self.max_shots]
             stored = _public_shot(shot, with_samples=True)
-            payload = {
-                "version": FILE_VERSION,
-                "next_id": self._next_id,
-                "shots": list(self._shots),
-            }
+            payload = self._snapshot_locked()
         if self.state_path:
             self._enqueue(payload)
             if wait:
@@ -410,10 +500,14 @@ class ShotHistory:
         """
         with self._lock:
             chosen = _newest(self._shots, limit)
-            return {
-                "count": len(self._shots),
-                "shots": [_public_shot(shot, with_samples=False) for shot in chosen],
-            }
+            return self._with_memory(
+                {
+                    "count": len(self._shots),
+                    "shots": [
+                        _public_shot(shot, with_samples=False) for shot in chosen
+                    ],
+                }
+            )
 
     def totals_on_local_day(self, day_stamp) -> tuple[int, float]:
         """Shots and volume whose ``started_at`` falls on ``day_stamp``.
@@ -468,11 +562,7 @@ class ShotHistory:
                 changed = True
             payload = None
             if changed and self.state_path:
-                payload = {
-                    "version": FILE_VERSION,
-                    "next_id": self._next_id,
-                    "shots": list(self._shots),
-                }
+                payload = self._snapshot_locked()
         if payload is not None:
             self._enqueue(payload)
 
@@ -480,10 +570,14 @@ class ShotHistory:
         """Small newest-first summary embedded in ``GET /api/status``."""
         with self._lock:
             chosen = _newest(self._shots, limit)
-            return {
-                "count": len(self._shots),
-                "recent": [_public_shot(shot, with_samples=False) for shot in chosen],
-            }
+            return self._with_memory(
+                {
+                    "count": len(self._shots),
+                    "recent": [
+                        _public_shot(shot, with_samples=False) for shot in chosen
+                    ],
+                }
+            )
 
     def _stamp(self) -> str:
         moment = datetime.fromtimestamp(self._now(), tz=timezone.utc).astimezone()
@@ -559,12 +653,65 @@ class ShotHistory:
         loaded = load_with_backup(self.state_path, parse)
         if loaded is None:
             return
-        shots, next_id = loaded
+        shots, next_id, last_dose, last_bean = loaded
         self._shots = shots[-self.max_shots :]
         highest = max((shot["id"] for shot in self._shots), default=0)
         self._next_id = max(next_id, highest + 1)
+        self._last_dose = last_dose
+        self._last_bean = last_bean
 
-    def _parse_payload(self, payload) -> tuple[list[dict], int]:
+    def update(self, shot_id: int, fields: dict) -> Optional[dict]:
+        """Replace the optional notes on one saved shot.
+
+        A missing key is left as it is. ``None`` or blank text removes the
+        key, so the file never stores null or empty notes. A dose or bean
+        that is actually set becomes the prefill for the next shot.
+        """
+        unknown = sorted(set(fields) - set(_DETAIL_FIELDS))
+        if unknown:
+            raise ValueError("unknown fields: " + ", ".join(unknown))
+        cleaned = _clean_details(fields)
+        with self._lock:
+            shot = next((item for item in self._shots if item["id"] == shot_id), None)
+            if shot is None:
+                return None
+            for key, value in cleaned.items():
+                if value is None:
+                    shot.pop(key, None)
+                else:
+                    shot[key] = value
+            if cleaned.get("dose") is not None:
+                self._last_dose = cleaned["dose"]
+            if cleaned.get("bean"):
+                self._last_bean = cleaned["bean"]
+            stored = _public_shot(shot, with_samples=True)
+            payload = self._snapshot_locked()
+        if self.state_path:
+            self._enqueue(payload)
+            self.flush()
+        return stored
+
+    def _snapshot_locked(self) -> dict:
+        """The file body. Call with ``_lock`` held. Omits empty memory."""
+        payload = {
+            "version": FILE_VERSION,
+            "next_id": self._next_id,
+            "shots": list(self._shots),
+        }
+        if self._last_dose is not None:
+            payload["last_dose"] = self._last_dose
+        if self._last_bean:
+            payload["last_bean"] = self._last_bean
+        return payload
+
+    def _with_memory(self, payload: dict) -> dict:
+        if self._last_dose is not None:
+            payload["last_dose"] = self._last_dose
+        if self._last_bean:
+            payload["last_bean"] = self._last_bean
+        return payload
+
+    def _parse_payload(self, payload) -> tuple:
         if not isinstance(payload, dict):
             raise ValueError(f"expected an object, got {type(payload).__name__}")
         raw_shots = payload.get("shots", [])
@@ -583,7 +730,8 @@ class ShotHistory:
         next_id = payload.get("next_id", 1)
         if isinstance(next_id, bool) or not isinstance(next_id, int) or next_id < 1:
             next_id = 1
-        return shots, next_id
+        last_dose, last_bean = _memory_from_disk(payload)
+        return shots, next_id, last_dose, last_bean
 
     def _parse_shot(self, raw) -> Optional[dict]:
         try:
@@ -591,6 +739,22 @@ class ShotHistory:
         except (TypeError, ValueError) as error:
             print(f"Ignoring unreadable shot in {self.state_path}: {error}")
             return None
+
+
+def _clean_details(fields: dict) -> dict:
+    """Validate only the keys the caller sent."""
+    cleaned: dict = {}
+    if "dose" in fields:
+        cleaned["dose"] = _clean_dose(fields["dose"])
+    if "bean" in fields:
+        cleaned["bean"] = _clean_text(fields["bean"], "bean", BEAN_LIMIT)
+    if "grind" in fields:
+        cleaned["grind"] = _clean_text(fields["grind"], "grind", GRIND_LIMIT)
+    if "note" in fields:
+        cleaned["note"] = _clean_text(fields["note"], "note", NOTE_LIMIT)
+    if "rating" in fields:
+        cleaned["rating"] = _clean_rating(fields["rating"])
+    return cleaned
 
 
 def _wall_time() -> float:
@@ -627,7 +791,7 @@ def _shot_from_disk(raw) -> dict:
         if parsed is not None:
             samples.append(parsed)
 
-    return {
+    shot = {
         "id": shot_id,
         "started_at": started_at,
         "seconds": round(seconds, 1),
@@ -639,6 +803,8 @@ def _shot_from_disk(raw) -> dict:
         "clock_synced": raw.get("clock_synced", True) is True,
         "simulated": raw.get("simulated") is True,
     }
+    shot.update(_details_from_disk(raw))
+    return shot
 
 
 def _peak(raw: dict, key: str, sample_key: str, samples: list[dict]) -> Optional[float]:
@@ -666,6 +832,9 @@ def _public_shot(shot: dict, with_samples: bool) -> dict:
         "clock_synced": shot.get("clock_synced", True) is True,
         "simulated": shot.get("simulated") is True,
     }
+    for key in _DETAIL_FIELDS:
+        if key in shot:
+            summary[key] = shot[key]
     if with_samples:
         summary["samples"] = [dict(point) for point in shot["samples"]]
     return summary

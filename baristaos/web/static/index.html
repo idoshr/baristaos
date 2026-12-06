@@ -1789,10 +1789,16 @@
     .shot-details .shot-edit { order: 3; grid-column: 1 / -1; margin-top: 2px; }
     .shot-detail-value { font-size: 14px; }
     .shot-detail.note .shot-detail-value {
+      flex: 1 1 auto;
+      min-width: 0;
       white-space: nowrap;
       overflow: hidden;
       text-overflow: ellipsis;
     }
+    #shot-sheet { display: flex; flex-direction: column; }
+    #shot-sheet .history-meta { order: 0; }
+    #shot-sheet .shot-charts { order: 1; }
+    #shot-sheet .shot-details { order: 2; }
   }
 
   .curve-label {
@@ -2907,7 +2913,7 @@ function paintShot(detail, shot) {
   } else {
     charts = '<div class="history-meta">This shot was saved without a curve.</div>';
   }
-  detail.innerHTML = `<div class="history-meta">${bits.map(escapeHtml).join(' · ')}</div>${charts}`;
+  detail.innerHTML = `<div class="history-meta">${bits.map(escapeHtml).join(' · ')}</div><div class="shot-charts">${charts}</div>`;
   const details = document.createElement('div');
   details.className = 'shot-details';
   DashboardLogic.shotDetailLines(shot).forEach(line => {
@@ -2923,6 +2929,7 @@ function paintShot(detail, shot) {
     const value = document.createElement('span');
     value.className = 'shot-detail-value';
     value.textContent = line.text;
+    if (line.label === 'Note') value.title = line.text;
     row.append(value);
     details.append(row);
   });

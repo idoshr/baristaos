@@ -107,11 +107,15 @@ class HomeAssistantPublisher:
 
     An entity whose state and attributes match what was last pushed is
     skipped, so an idle machine is not one POST per entity every second.
-    Every entity is pushed again after ``refresh_interval`` so a restarted
-    Home Assistant gets its states back.
+    The ``heartbeat`` entity is always sent. Home Assistant answers 201
+    Created for an entity it does not have, so a 201 for one this publisher
+    already pushed means Home Assistant restarted and lost its states, and
+    everything is sent again at once. A failed push forgets what was sent,
+    and ``refresh_interval`` re-sends everything as a backstop.
     """
 
     REFRESH_INTERVAL = 60.0
+    HEARTBEAT_ENTITY = "sensor.espresso_machine_state"
 
     def __init__(
         self,
@@ -175,18 +179,32 @@ class HomeAssistantPublisher:
             ):
                 self._sent.clear()
                 self._last_refresh = now
+            lost = False
             try:
                 for state in item[1]:
                     key = (state.state, dict(state.attributes))
-                    if self._sent.get(state.entity_id) == key:
+                    known = state.entity_id in self._sent
+                    if (
+                        self._sent.get(state.entity_id) == key
+                        and state.entity_id != self.HEARTBEAT_ENTITY
+                    ):
                         continue
-                    self.client.set_state(state)
+                    response = self.client.set_state(state)
                     self._sent[state.entity_id] = key
+                    if known and getattr(response, "status_code", None) == 201:
+                        lost = True
             except Exception as error:
+                # What Home Assistant holds is unknown now. Send it all again.
+                self._sent.clear()
                 self._log_failure(error)
                 if self._stop.wait(backoff):
                     return
                 backoff = min(backoff * 2.0, self._max_backoff)
+                continue
+            if lost:
+                # Home Assistant restarted: the entities skipped above are
+                # gone too. Leave this snapshot unpushed and send it in full.
+                self._sent.clear()
                 continue
             self._pushed = item[0]
             backoff = self._min_backoff

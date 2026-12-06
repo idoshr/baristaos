@@ -420,5 +420,19 @@ class TestWriterSnapshotIsolation(unittest.TestCase):
                 _finish(history)
 
 
+class TestAtomicWriteCleansUp(unittest.TestCase):
+    def test_a_non_os_error_leaves_no_temp_file(self):
+        from baristaos.json_store import atomic_write_text
+
+        with tempfile.TemporaryDirectory() as directory:
+            path = os.path.join(directory, "shots.json")
+            with mock.patch(
+                "baristaos.json_store.os.fsync", side_effect=RuntimeError("boom")
+            ):
+                with self.assertRaises(RuntimeError):
+                    atomic_write_text(path, "{}")
+            self.assertEqual(os.listdir(directory), [])
+
+
 if __name__ == "__main__":
     unittest.main()

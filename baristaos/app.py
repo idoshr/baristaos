@@ -1,3 +1,4 @@
+import math
 import signal
 import threading
 from time import monotonic
@@ -290,8 +291,16 @@ class BaristaOS:
         flow_mls = 0.0
         for sensor in self.analog_devices:
             rate = getattr(sensor, "flow_rate", None)
-            if rate is not None:
-                flow_mls += float(rate) * 1000.0 / 60.0
+            if rate is None:
+                continue
+            health = self._health.get(sensor.name)
+            if health is not None and not health.ok:
+                # A faulty meter's rate is frozen. Unknown flow could be a
+                # pull, so the head must not train its zero on it. The
+                # boiler's rule does not use flow and is unaffected.
+                flow_mls = math.inf
+                break
+            flow_mls += float(rate) * 1000.0 / 60.0
         for sensor in self.analog_devices:
             observe = getattr(sensor, "observe_zero", None)
             tracks = getattr(sensor, "tracks_zero", None)

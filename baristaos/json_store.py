@@ -109,7 +109,9 @@ def atomic_write_text(path: str, text: str) -> None:
         os.replace(temp_path, path)
         temp_path = None
         _fsync_directory(directory)
-    except OSError:
+    except BaseException:
+        # Any failure, not only OSError: a caller that retries (the shot log
+        # writer) would otherwise leave a full-size temp file per attempt.
         if temp_path is not None:
             try:
                 os.unlink(temp_path)

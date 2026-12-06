@@ -94,8 +94,10 @@ class WaterFlowAnalogSensor(AnalogSensor):
     PULSE_HISTORY_SECONDS = 600.0
     # With a background sampler, ``read()`` raises once no sample has
     # succeeded for this long, so the render loop marks the sensor faulty
-    # instead of serving a frozen volume and flow rate.
+    # instead of serving a frozen volume and flow rate. A slow configured
+    # ``sample_interval`` stretches it to SAMPLER_STALE_PERIODS samples.
     SAMPLER_STALE_SECONDS = 1.0
+    SAMPLER_STALE_PERIODS = 3
 
     def __init__(
         self,
@@ -157,9 +159,10 @@ class WaterFlowAnalogSensor(AnalogSensor):
 
         self._stop_event = Event()
         self._thread = None
-        # Background sampler health, read by ``read()`` on the render loop.
-        self._sampler_ok_at: Optional[float] = None
-        self._sampler_error: Optional[BaseException] = None
+        # Background sampler health as ``(last good sample time, last error)``.
+        # One tuple, replaced whole, so the render loop never pairs a new
+        # time with a stale error or the other way round.
+        self._sampler_status: tuple = (None, None)
         self._sampler_started = monotonic()
         if sample_interval is not None:
             # Warm the cache so the first read() returns a float; a
@@ -167,9 +170,9 @@ class WaterFlowAnalogSensor(AnalogSensor):
             # sampler thread keeps retrying and reports failures itself.
             try:
                 self._sample()
-                self._sampler_ok_at = monotonic()
+                self._sampler_status = (monotonic(), None)
             except Exception as error:
-                self._sampler_error = error
+                self._sampler_status = (None, error)
             self._thread = Thread(target=self._sample_loop, daemon=True)
             self._thread.start()
 
@@ -347,7 +350,7 @@ class WaterFlowAnalogSensor(AnalogSensor):
             try:
                 self._sample()
             except Exception as error:
-                self._sampler_error = error
+                self._sampler_status = (self._sampler_status[0], error)
                 # Sample errors must not kill the thread; log them, throttled,
                 # so a broken bus stays visible without flooding the console.
                 now = monotonic()
@@ -355,8 +358,7 @@ class WaterFlowAnalogSensor(AnalogSensor):
                     last_error_log = now
                     print(f"{self.name} flow sensor sampling failed: {error}")
             else:
-                self._sampler_ok_at = monotonic()
-                self._sampler_error = None
+                self._sampler_status = (monotonic(), None)
             interval = self.sample_interval
             if interval is None:
                 return
@@ -386,17 +388,27 @@ class WaterFlowAnalogSensor(AnalogSensor):
         healthy forever, with the last volume and flow rate frozen on the
         dashboard and in Home Assistant.
         """
+        last_ok, error = self._sampler_status
         now = monotonic()
-        last_ok = self._sampler_ok_at
         reference = self._sampler_started if last_ok is None else last_ok
-        error = self._sampler_error
         if last_ok is None and error is not None:
             raise RuntimeError(f"flow sampling failed: {error}")
-        if now - reference <= self.SAMPLER_STALE_SECONDS:
+        if now - reference <= self._sampler_stale_seconds():
             return
         if error is not None:
             raise RuntimeError(f"flow sampling failed: {error}")
         raise RuntimeError("flow sampler stalled")
+
+    def _sampler_stale_seconds(self) -> float:
+        interval = self.sample_interval or 0.0
+        return max(self.SAMPLER_STALE_SECONDS, self.SAMPLER_STALE_PERIODS * interval)
+
+    @property
+    def value(self):
+        """The last sample, without the sampler health check ``read()`` does."""
+        if self._thread is not None:
+            return self._value
+        return super().value
 
     def stop(self) -> None:
         """Stop the background sampling thread."""

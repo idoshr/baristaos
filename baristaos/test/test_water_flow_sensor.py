@@ -232,5 +232,43 @@ class TestPulseScans(unittest.TestCase):
             self.assertAlmostEqual(sensor.flowing_seconds(start, end, 1.0), expected)
 
 
+class TestSamplerStaleLimit(unittest.TestCase):
+    def _stopped(self, interval, broken=False):
+        """A threaded sensor whose sampler is stopped, so the test owns its status."""
+        adc = FlakyADC()
+        adc.broken = broken
+        sensor = WaterFlowAnalogSensor(adc=adc, name="Brew", sample_interval=interval)
+        sensor.stop()
+        return sensor
+
+    def test_a_slow_configured_interval_is_not_a_stall(self):
+        sensor = self._stopped(1.5)
+        # Two seconds since the last good sample: normal at 1.5 s per sample.
+        sensor._sampler_status = (time.monotonic() - 2.0, None)
+        sensor.read()
+        sensor._sampler_status = (time.monotonic() - 5.0, None)
+        with self.assertRaisesRegex(RuntimeError, "stalled"):
+            sensor.read()
+
+    def test_the_default_interval_keeps_the_one_second_limit(self):
+        sensor = self._stopped(0.005)
+        sensor._sampler_status = (time.monotonic() - 2.0, None)
+        with self.assertRaisesRegex(RuntimeError, "stalled"):
+            sensor.read()
+
+    def test_a_recovered_sampler_reads_clean_after_a_late_start(self):
+        # Warm sample failed and the render loop started well after that.
+        sensor = self._stopped(0.005, broken=True)
+        sensor._sampler_started = time.monotonic() - 5.0
+        sensor._sampler_status = (time.monotonic(), None)  # then it recovered
+        sensor.read()
+
+    def test_value_returns_the_cached_sample_without_raising(self):
+        sensor = self._stopped(0.005, broken=True)
+        self.assertIsNone(sensor.value)
+        with self.assertRaises(RuntimeError):
+            sensor.read()
+
+
 if __name__ == "__main__":
     unittest.main()

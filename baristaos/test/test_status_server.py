@@ -250,6 +250,20 @@ class TestStatusServer(unittest.TestCase):
         self.assertEqual(response.get_json()["refills"], 1)
         self.assertEqual(self.server.status_payload()["tank"]["used_ml"], 0.0)
 
+    def test_tank_reset_that_cannot_be_saved_returns_an_error(self):
+        from baristaos.water_tank import TankSaveError
+
+        client = self.server.app.test_client()
+        with mock.patch.object(
+            self.server.tank, "reset", side_effect=TankSaveError("disk full")
+        ):
+            response = client.post(
+                "/api/tank/reset", headers={"X-Espresso-Dashboard": "1"}
+            )
+        # The dashboard shows "Couldn't save the refill" for any non-OK reply.
+        self.assertEqual(response.status_code, 503)
+        self.assertEqual(response.get_json()["error"], "refill not saved")
+
     def test_http_routes_serve_page_and_json(self):
         self.tick()
         client = self.server.app.test_client()

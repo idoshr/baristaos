@@ -10,7 +10,7 @@ from unittest import mock
 
 from baristaos.machine_state import MachineStateClassifier
 from baristaos.shot_history import ShotHistory
-from baristaos.water_tank import WaterTank
+from baristaos.water_tank import TankSaveError, WaterTank
 
 
 class FakeClock:
@@ -183,9 +183,14 @@ class TestCorruptWaterTank(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             path = os.path.join(directory, "tank.json")
             tank = WaterTank(state_path=path, save_interval=0.0)
+            # Flush each step: the writer coalesces queued payloads, and this
+            # test needs 40 on disk as the backup of 80.
             tank.update(0.0)
+            tank.flush()
             tank.update(40.0)
+            tank.flush()
             tank.update(80.0)
+            tank.close()
             with open(path, "rb") as handle:
                 good = handle.read()
             damaged = spoil(good)
@@ -201,6 +206,7 @@ class TestCorruptWaterTank(unittest.TestCase):
                 self.assertEqual(handle.read(), damaged)
 
             restored.update(90.0)
+            restored.close()
             with open(corrupt_path, "rb") as handle:
                 self.assertEqual(handle.read(), damaged)
 
@@ -210,6 +216,7 @@ class TestCorruptWaterTank(unittest.TestCase):
             tank = WaterTank(state_path=path, save_interval=0.0)
             tank.update(0.0)
             tank.update(50.0)
+            tank.flush()
             with open(path, "rb") as handle:
                 good = handle.read()
 
@@ -218,13 +225,19 @@ class TestCorruptWaterTank(unittest.TestCase):
                 side_effect=OSError("killed mid-write"),
             ):
                 tank.update(80.0)
+                with self.assertRaises(TankSaveError):
+                    tank.flush()
 
             with open(path, "rb") as handle:
                 self.assertEqual(handle.read(), good)
             reloaded = WaterTank(state_path=path)
+            reloaded.close()
             self.assertEqual(reloaded.used_ml, 50.0)
             temps = [name for name in os.listdir(directory) if name.startswith(".tmp-")]
             self.assertEqual(temps, [])
+            # The failed state was not marked saved: close() writes it.
+            tank.close()
+            self.assertEqual(WaterTank(state_path=path).used_ml, 80.0)
 
 
 class TestShotCommitLatency(unittest.TestCase):

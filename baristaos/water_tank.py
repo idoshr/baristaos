@@ -1,4 +1,6 @@
 """Track how much water was drawn from the tank since it was last filled."""
+import atexit
+import contextlib
 import math
 import os
 import threading
@@ -9,6 +11,10 @@ from baristaos.json_store import atomic_write_json, load_with_backup
 from baristaos.state_home import expand_state_path
 
 DEFAULT_STATE_PATH = "~/.baristaos/water_tank.json"
+
+
+class TankSaveError(RuntimeError):
+    """The newest tank state could not be written. It is still in memory."""
 
 
 class WaterTank:
@@ -31,8 +37,20 @@ class WaterTank:
 
     The render loop feeds this from its own thread while Flask worker threads
     read snapshots and reset it, so all state changes are guarded by a lock.
-    Disk writes happen outside that lock: a slow SD card must not stall a
-    dashboard request.
+
+    Disk writes happen on a background writer thread, never on the caller's:
+    an fsync on an SD card can take hundreds of milliseconds, and the render
+    loop saves exactly while water is flowing. Savers put the newest payload
+    in a single pending slot; the payload is read and given its generation
+    number under the state lock, so a newer payload can never be replaced by
+    an older one and the writer always lands the newest state last. The
+    thread starts with the first write, so a tank that never saves has none.
+
+    :meth:`reset` and :meth:`save` wait for their payload to be written before
+    returning, and raise :class:`TankSaveError` if it could not be, so a
+    refill or a shutdown is on disk when they return normally. :meth:`close`
+    does the final save and stops the writer. After that, saves are written on
+    the caller's thread, so a late refill is still stored.
     """
 
     # Typical espresso volume, used for the "shots left" estimate.
@@ -71,17 +89,29 @@ class WaterTank:
         self.save_interval = save_interval
 
         self._lock = threading.Lock()
-        # Held for a whole save (read state, write file, mark it saved) so two
-        # savers cannot interleave and let a stale payload land last.
-        self._write_lock = threading.Lock()
         self._used_ml = 0.0
         self._baseline_ml: Optional[float] = None
         self._last_total_ml = 0.0
         self._refills = 0
         self._last_save = monotonic()
-        # What is currently on disk, so an unchanged counter is not rewritten.
-        self._saved_used_ml: Optional[float] = None
-        self._saved_refills: Optional[int] = None
+        # (used_ml, refills, capacity_ml) last handed to the writer, so an
+        # unchanged counter is not queued again. It does not mean the state is
+        # on disk: _saved_generation says that. A failed write clears it so
+        # the next save retries.
+        self._queued: Optional[tuple] = None
+
+        # Background writer. Lock order is _lock, then _cv; the writer never
+        # holds _cv while it takes _lock.
+        self._cv = threading.Condition()
+        # (payload, key) of the newest unwritten state.
+        self._pending: Optional[tuple] = None
+        self._generation = 0  # last generation queued
+        self._written = 0  # last generation the writer finished with
+        self._saved_generation = 0  # last generation that reached the disk
+        self._write_error: Optional[BaseException] = None
+        self._stop = False
+        self._writer: Optional[threading.Thread] = None
+        self._writer_done = False
 
         self._load()
 
@@ -152,7 +182,14 @@ class WaterTank:
             self._baseline_ml = self._last_total_ml
             self._used_ml = 0.0
             self._refills += 1
-        self._save()
+            self._enqueue_locked()
+        try:
+            self.flush()
+        except TimeoutError as error:
+            # The refill stands in memory and the writer still lands it; the
+            # dashboard request should not fail because the card is slow. A
+            # write that fails outright raises TankSaveError instead.
+            print(f"Water tank refill is not on disk yet: {error}")
 
     def _remaining_ml(self, used: float) -> Optional[float]:
         capacity = self.capacity_ml
@@ -267,64 +304,188 @@ class WaterTank:
             "status": status,
         }
 
-    def save(self) -> None:
-        """Write the counter immediately, ignoring ``save_interval``.
+    def save(self, timeout: float = 5.0) -> None:
+        """Write the counter now, ignoring ``save_interval``, and wait for it.
+
+        An unchanged counter is not rewritten, but a write of it that is
+        still queued or in flight is waited for. Raises ``TimeoutError`` if
+        the write does not finish in time and :class:`TankSaveError` if it
+        failed.
+        """
+        with self._lock:
+            if not self._unchanged_locked():
+                self._enqueue_locked()
+        self.flush(timeout)
+
+    def flush(self, timeout: float = 5.0) -> None:
+        """
+        Block until the newest queued payload has been written.
+
+        Raises ``TimeoutError`` if the writer has not finished with it in
+        time, and :class:`TankSaveError` if that payload could not be written.
+        """
+        deadline = monotonic() + timeout
+        with self._cv:
+            target = self._generation
+            while self._written < target:
+                remaining = deadline - monotonic()
+                if remaining <= 0:
+                    raise TimeoutError("water tank write did not finish")
+                self._cv.wait(remaining)
+            if self._saved_generation < target:
+                raise TankSaveError(
+                    f"water tank state was not saved: {self._write_error}"
+                ) from self._write_error
+
+    def close(self, timeout: float = 5.0) -> None:
+        """
+        Save the counter and stop the writer, all within ``timeout``.
 
         Shutdown calls this so the last seconds of a pour are not left only
-        in memory. An unchanged counter is not rewritten.
+        in memory. Saves after this are written on the caller's thread.
+        If the writer is still busy when time runs out, the exit-time flush
+        stays registered so the interpreter still waits for it, and
+        ``TimeoutError`` is raised.
         """
+        deadline = monotonic() + timeout
         with self._lock:
-            unchanged = (
-                self._used_ml == self._saved_used_ml
-                and self._refills == self._saved_refills
-            )
-        if unchanged:
-            return
-        self._save()
+            if not self._unchanged_locked():
+                self._enqueue_locked()
+            with self._cv:
+                self._stop = True
+                self._cv.notify_all()
+            writer = self._writer
+        if writer is not None:
+            # The writer drains the pending payload before it exits.
+            writer.join(max(deadline - monotonic(), 0.0))
+            if writer.is_alive():
+                raise TimeoutError("water tank writer did not finish")
+            atexit.unregister(self._flush_on_exit)
+        self.flush(0.0)
+
+    def _flush_on_exit(self) -> None:
+        """Best-effort flush when the process exits. Never raises."""
+        try:
+            self.flush()
+        except Exception as error:
+            print(f"Water tank was not flushed on exit: {error}")
 
     def _maybe_save(self) -> None:
-        """Persist at most every save_interval, and only when something moved."""
+        """Queue a save at most every save_interval, and only when it moved.
+
+        Runs on the render loop, so it only hands the payload to the writer.
+        """
         with self._lock:
-            unchanged = (
-                self._used_ml == self._saved_used_ml
-                and self._refills == self._saved_refills
-            )
-            if unchanged or monotonic() - self._last_save < self.save_interval:
+            if self._unchanged_locked():
                 return
-        self._save()
-
-    def _save(self) -> None:
-        """
-        Persist the counter, writing atomically so a power cut can't corrupt it.
-
-        Savers queue on ``_write_lock`` rather than racing: without it the
-        render loop and a refill on a Flask thread can interleave so the older
-        payload lands last, and a later power cut restores a count from before
-        the refill. The file write still happens outside ``_lock``, so SD card
-        latency cannot stall the render loop or a dashboard request.
-        """
-        with self._write_lock:
-            with self._lock:
-                self._last_save = monotonic()
-                if not self.state_path:
-                    return
-                used, refills = self._used_ml, self._refills
-
-            payload = {
-                "used_ml": round(used, 3),
-                "refills": refills,
-                "capacity_ml": self.capacity_ml,
-            }
-
+            if monotonic() - self._last_save < self.save_interval:
+                return
             try:
-                atomic_write_json(self.state_path, payload)
-            except OSError as error:
-                print(f"Could not save water tank state to {self.state_path}: {error}")
-                return
+                self._enqueue_locked()
+            except TankSaveError as error:
+                # Only after close(), when saves are written here. The next
+                # save retries.
+                print(error)
 
+    def _state_key_locked(self) -> tuple:
+        return (self._used_ml, self._refills, self.capacity_ml)
+
+    def _unchanged_locked(self) -> bool:
+        return self._state_key_locked() == self._queued
+
+    def _enqueue_locked(self) -> None:
+        """
+        Hand the current state to the writer. Caller holds ``_lock``.
+
+        The payload is read and numbered under the same lock that guards every
+        state change, so generations follow the order of the state they carry.
+        The single pending slot only ever holds the newest payload. Once the
+        writer has exited (after :meth:`close`), the payload is written here,
+        still under ``_lock`` so these late writes stay in order; a failure
+        raises :class:`TankSaveError`.
+        """
+        self._last_save = monotonic()
+        if not self.state_path:
+            return
+        key = self._state_key_locked()
+        used, refills, capacity = key
+        payload = {
+            "used_ml": round(used, 3),
+            "refills": refills,
+            "capacity_ml": capacity,
+        }
+        self._queued = key
+        with self._cv:
+            if self._writer is None and not self._stop:
+                self._writer = threading.Thread(
+                    target=self._write_loop,
+                    name="water-tank",
+                    daemon=True,
+                )
+                self._writer.start()
+                atexit.register(self._flush_on_exit)
+            if self._writer is not None and not self._writer_done:
+                self._generation += 1
+                self._pending = (payload, key)
+                self._cv.notify_all()
+                return
+        try:
+            atomic_write_json(self.state_path, payload)
+        except Exception as error:
+            self._queued = None
+            raise TankSaveError(
+                f"Could not save water tank state to {self.state_path}: {error}"
+            ) from error
+        with self._cv:
+            # The newest state is on disk, whatever the writer's last
+            # attempt did, so flush() must not report that older failure.
+            self._saved_generation = self._generation
+
+    def _write_loop(self) -> None:
+        """Write the newest pending payload atomically, one at a time."""
+        try:
+            while True:
+                with self._cv:
+                    while self._pending is None and not self._stop:
+                        self._cv.wait()
+                    if self._pending is None:
+                        # Decided under the same lock enqueuers check, so
+                        # nothing can land in the slot after this.
+                        self._writer_done = True
+                        return
+                    payload, key = self._pending
+                    generation = self._generation
+                    self._pending = None
+                self._write_one(payload, key, generation)
+        finally:
+            # Also on an unexpected crash, so later saves are written inline.
+            with self._cv:
+                self._writer_done = True
+                self._cv.notify_all()
+
+    def _write_one(self, payload: dict, key: tuple, generation: int) -> None:
+        error: Optional[Exception] = None
+        try:
+            atomic_write_json(self.state_path, payload)
+        except Exception as caught:
+            error = caught
+        if error is not None:
+            # The previous file is still in place. Forget that this state
+            # was queued, unless something newer has been since, so the next
+            # save retries it.
             with self._lock:
-                self._saved_used_ml = used
-                self._saved_refills = refills
+                if self._queued == key:
+                    self._queued = None
+        with self._cv:
+            self._written = generation
+            if error is None:
+                self._saved_generation = generation
+            else:
+                self._write_error = error
+            self._cv.notify_all()
+        if error is not None:
+            with contextlib.suppress(Exception):  # e.g. stdout closed at exit
+                print(f"Could not save water tank state to {self.state_path}: {error}")
 
     def _load(self) -> None:
         """Restore the used volume. A bad file is kept aside; ``.bak`` is next."""
@@ -339,17 +500,17 @@ class WaterTank:
             # calculation, so treat them like any other unreadable file.
             if not math.isfinite(used):
                 raise ValueError(f"used_ml is not a finite number: {used}")
-            return used, int(payload.get("refills", 0))
+            return used, int(payload.get("refills", 0)), payload.get("capacity_ml")
 
         loaded = load_with_backup(self.state_path, parse)
         if loaded is None:
             return
-        self._used_ml, self._refills = loaded
+        self._used_ml, self._refills, saved_capacity = loaded
         # A value restored only from the backup is not in the main file yet,
-        # so the next change has to write it.
+        # so the next save has to write it. A capacity that differs from this
+        # tank's is written on the next save too.
         if os.path.exists(self.state_path):
-            self._saved_used_ml = self._used_ml
-            self._saved_refills = self._refills
+            self._queued = (self._used_ml, self._refills, saved_capacity)
 
         # The flow sensor restarts at zero, so the restored volume becomes the
         # starting offset rather than a baseline against a lifetime total.

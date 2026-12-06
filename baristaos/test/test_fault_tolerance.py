@@ -171,3 +171,59 @@ class TestMissingDevices(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestPressureZeroWithFaultyFlow(unittest.TestCase):
+    """A frozen flow rate from a faulty meter must not let the head train."""
+
+    class _Head:
+        name = "Head"
+
+        def __init__(self):
+            self.flows = []
+            self.trusted = []
+
+        def read(self):
+            return 0.0
+
+        def tracks_zero(self, machine_state, flow_mls):
+            from types import SimpleNamespace
+
+            from baristaos.analog_sensor.pressure_analog_sensor import (
+                PressureAnalogSensor,
+            )
+
+            self.flows.append(flow_mls)
+            return PressureAnalogSensor.tracks_zero(
+                SimpleNamespace(_disconnected=False, name="Head", bar=0.1),
+                machine_state,
+                flow_mls,
+            )
+
+        def observe_zero(self, trusted):
+            self.trusted.append(trusted)
+
+    class _Flow:
+        name = "Brew"
+        flow_rate = 0.0  # frozen at idle
+
+        def read(self):
+            return 0.0
+
+    def _app(self):
+        from baristaos.app import BaristaOS
+
+        head, flow = self._Head(), self._Flow()
+        app = BaristaOS(analog_devices=[head, flow])
+        return app, head
+
+    def test_a_healthy_idle_meter_lets_the_head_train(self):
+        app, head = self._app()
+        app._observe_pressure_zeros()
+        self.assertEqual(head.trusted, [True])
+
+    def test_a_faulty_meter_stops_the_head_training(self):
+        app, head = self._app()
+        app._health["Brew"].record_failure(RuntimeError("bus"), 0.0)
+        app._observe_pressure_zeros()
+        self.assertEqual(head.trusted, [False])

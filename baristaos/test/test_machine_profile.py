@@ -127,6 +127,7 @@ class TestMigration(unittest.TestCase):
         self.assertEqual(state["pressure_target_bar"], DEFAULT_PRESSURE_TARGET_BAR)
 
         tank = WaterTank(capacity_ml=None, state_path=self.tank_path)
+        self.addCleanup(tank.close)
         store.apply(tank)
         self.assertEqual(tank.used_ml, 400.0)
         self.assertEqual(tank.capacity_ml, 1600.0)

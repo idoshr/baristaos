@@ -213,3 +213,127 @@ class TestRenderLoop(unittest.TestCase):
         source = (ROOT / "baristaos" / "app.py").read_text(encoding="utf-8")
         self.assertNotIn("can't stall sensor sampling", source)
         self.assertIn("cannot stall", source)
+
+
+class TestPublisherSkipsUnchangedStates(unittest.TestCase):
+    def _run_until(self, publisher, client, count):
+        deadline = time.monotonic() + 2.0
+        while time.monotonic() < deadline and len(client.states) < count:
+            time.sleep(0.01)
+
+    def test_an_unchanged_entity_is_not_posted_again(self):
+        client = RecoveringClient()
+        client.fail = False
+        publisher = HomeAssistantPublisher(client, refresh_interval=3600)
+        publisher.start()
+        try:
+            publisher.submit([State("sensor.a", "1"), State("sensor.b", "x")])
+            self._run_until(publisher, client, 2)
+            publisher.submit([State("sensor.a", "1"), State("sensor.b", "y")])
+            self._run_until(publisher, client, 3)
+            time.sleep(0.3)
+        finally:
+            publisher.stop()
+        self.assertEqual(client.entities, ["sensor.a", "sensor.b", "sensor.b"])
+
+    def test_every_entity_is_refreshed_after_the_interval(self):
+        client = RecoveringClient()
+        client.fail = False
+        publisher = HomeAssistantPublisher(client, refresh_interval=0.0)
+        publisher.start()
+        try:
+            publisher.submit([State("sensor.a", "1")])
+            self._run_until(publisher, client, 1)
+            publisher.submit([State("sensor.a", "1")])
+            self._run_until(publisher, client, 2)
+        finally:
+            publisher.stop()
+        self.assertEqual(client.states, ["1", "1"])
+
+
+class TestTankStateWithoutCapacity(unittest.TestCase):
+    def test_an_unset_tank_is_unknown_not_none(self):
+        from baristaos.home_assistant import machine_states
+
+        tank = WaterTank(capacity_ml=None, state_path=None)
+        machine = {"state": "ready", "label": "Ready", "severity": "good"}
+        states = {
+            s.entity_id: s.state for s in machine_states(machine, tank.snapshot())
+        }
+        self.assertEqual(states["sensor.espresso_water_tank"], "unknown")
+
+
+class _Response:
+    def __init__(self, status_code):
+        self.status_code = status_code
+
+
+class RestartingClient:
+    """Answers 201 for an entity it does not hold, like Home Assistant."""
+
+    def __init__(self):
+        self.held = set()
+        self.posts = []
+        self.fail = False
+
+    def set_state(self, state):
+        if self.fail:
+            raise ConnectionError("restarting")
+        self.posts.append(state.entity_id)
+        created = state.entity_id not in self.held
+        self.held.add(state.entity_id)
+        return _Response(201 if created else 200)
+
+
+class TestPublisherNoticesARestart(unittest.TestCase):
+    MACHINE = "sensor.espresso_machine_state"
+
+    def _snapshot(self):
+        return [State(self.MACHINE, "ready"), State("sensor.tank", "900")]
+
+    def _settle(self, publisher, client, predicate):
+        deadline = time.monotonic() + 2.0
+        while time.monotonic() < deadline and not predicate():
+            time.sleep(0.01)
+        time.sleep(0.05)
+
+    def test_a_restart_on_an_idle_machine_resends_everything(self):
+        client = RestartingClient()
+        publisher = HomeAssistantPublisher(client, refresh_interval=3600)
+        publisher.start()
+        try:
+            publisher.submit(self._snapshot())
+            self._settle(publisher, client, lambda: len(client.posts) >= 2)
+            # Idle: the tank is unchanged, only the heartbeat is sent.
+            publisher.submit(self._snapshot())
+            self._settle(publisher, client, lambda: len(client.posts) >= 3)
+            self.assertEqual(client.posts[2:], [self.MACHINE])
+            client.held.clear()  # Home Assistant restarts
+            client.posts.clear()
+            publisher.submit(self._snapshot())
+            self._settle(publisher, client, lambda: "sensor.tank" in client.posts)
+        finally:
+            publisher.stop()
+        self.assertIn("sensor.tank", client.posts)
+        self.assertEqual(client.held, {self.MACHINE, "sensor.tank"})
+
+    def test_a_failed_push_forgets_what_was_sent(self):
+        client = RestartingClient()
+        publisher = HomeAssistantPublisher(
+            client, min_backoff=0.01, max_backoff=0.02, refresh_interval=3600
+        )
+        publisher.start()
+        try:
+            publisher.submit(self._snapshot())
+            self._settle(publisher, client, lambda: len(client.posts) >= 2)
+            client.fail = True
+            publisher.submit(
+                [State(self.MACHINE, "brewing"), State("sensor.tank", "900")]
+            )
+            time.sleep(0.1)
+            client.posts.clear()
+            client.fail = False
+            self._settle(publisher, client, lambda: "sensor.tank" in client.posts)
+        finally:
+            publisher.stop()
+        self.assertIn("sensor.tank", client.posts)

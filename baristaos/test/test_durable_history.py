@@ -1,4 +1,5 @@
 """Corrupt shot and tank files are kept, and a shot commit does not stall."""
+
 import json
 import math
 import os
@@ -295,6 +296,142 @@ class TestShotCommitLatency(unittest.TestCase):
                 self.assertEqual(payload["shots"][0]["ml"], 6.0)
             finally:
                 _finish(restored)
+
+
+class TestWriterSnapshotIsolation(unittest.TestCase):
+    """The writer serialises text that later edits cannot change under it."""
+
+    def _history(self, directory, clock=None):
+        return ShotHistory(
+            state_path=os.path.join(directory, "shots.json"),
+            now=clock or FakeClock(1_700_000_000.0),
+        )
+
+    @staticmethod
+    def _pull(history, ml=40.0, wait=True):
+        history.open()
+        for step in range(8):
+            history.sample(step * 0.25, 9.0, 1.2, 2.0)
+        history.commit(30.0, ml, wait=wait)
+
+    def test_note_edit_during_a_write_does_not_kill_the_writer(self):
+        import threading
+
+        import baristaos.shot_history as module
+
+        with tempfile.TemporaryDirectory() as directory:
+            history = self._history(directory)
+            try:
+                self._pull(history)
+                mid_write = threading.Event()
+                release = threading.Event()
+                real_write = module.atomic_write_text
+
+                def paused_write(path, text):
+                    # The old writer iterated live shot dicts here.
+                    mid_write.set()
+                    release.wait(5)
+                    real_write(path, text)
+
+                with mock.patch.object(module, "atomic_write_text", paused_write):
+                    # As the render loop commits: without waiting.
+                    self._pull(history, ml=41.0, wait=False)
+                    self.assertTrue(mid_write.wait(5))
+                    editor = threading.Thread(
+                        target=history.update,
+                        args=(1, {"note": "edited while writing", "bean": "x"}),
+                    )
+                    editor.start()
+                    release.set()
+                    editor.join(10)
+                self.assertTrue(history._writer.is_alive())
+                history.update(2, {"rating": 4})
+                with open(os.path.join(directory, "shots.json")) as handle:
+                    saved = json.load(handle)
+                self.assertEqual(saved["shots"][0]["note"], "edited while writing")
+                self.assertEqual(saved["shots"][1]["rating"], 4)
+            finally:
+                _finish(history)
+
+    def test_writer_survives_an_unexpected_error(self):
+        import baristaos.shot_history as module
+
+        with tempfile.TemporaryDirectory() as directory:
+            history = self._history(directory)
+            try:
+                with mock.patch.object(
+                    module, "atomic_write_text", side_effect=RuntimeError("boom")
+                ):
+                    self._pull(history)
+                self.assertTrue(history._writer.is_alive())
+                self._pull(history)
+                with open(os.path.join(directory, "shots.json")) as handle:
+                    self.assertEqual(len(json.load(handle)["shots"]), 2)
+            finally:
+                _finish(history)
+
+    def test_file_matches_encoding_the_whole_log_at_once(self):
+        with tempfile.TemporaryDirectory() as directory:
+            history = ShotHistory(
+                state_path=os.path.join(directory, "shots.json"),
+                max_shots=3,
+                now=FakeClock(1_700_000_000.0),
+            )
+            try:
+                for ml in (30.0, 31.0, 32.0, 33.0):  # the first falls off
+                    self._pull(history, ml=ml)
+                history.update(3, {"dose": 18.5, "bean": "Ethiopia"})
+                history.update(3, {"bean": None})
+                with history._lock:
+                    text = history._snapshot_locked()
+                    expected = json.dumps(
+                        {
+                            "version": 1,
+                            "next_id": history._next_id,
+                            "shots": history._shots,
+                            "last_dose": 18.5,
+                            "last_bean": "Ethiopia",
+                        },
+                        separators=(",", ":"),
+                    )
+                    self.assertEqual(sorted(history._encoded), [2, 3, 4])
+                self.assertEqual(text, expected)
+                history.flush()
+                with open(os.path.join(directory, "shots.json")) as handle:
+                    self.assertEqual(handle.read(), expected + "\n")
+            finally:
+                _finish(history)
+
+    def test_restamped_shots_are_written_with_the_new_time(self):
+        with tempfile.TemporaryDirectory() as directory:
+            clock = FakeClock(1_000.0)  # a Pi that booted at the epoch
+            history = self._history(directory, clock)
+            try:
+                self._pull(history)
+                before = history.get(1)["started_at"]
+                clock.advance(1_700_000_000.0)
+                self.assertTrue(history.observe_clock())
+                history.flush()
+                with open(os.path.join(directory, "shots.json")) as handle:
+                    saved = json.load(handle)["shots"][0]
+                self.assertNotEqual(saved["started_at"], before)
+                self.assertTrue(saved["clock_synced"])
+            finally:
+                _finish(history)
+
+
+class TestAtomicWriteCleansUp(unittest.TestCase):
+    def test_a_non_os_error_leaves_no_temp_file(self):
+        from baristaos.json_store import atomic_write_text
+
+        with tempfile.TemporaryDirectory() as directory:
+            path = os.path.join(directory, "shots.json")
+            with mock.patch(
+                "baristaos.json_store.os.fsync", side_effect=RuntimeError("boom")
+            ):
+                with self.assertRaises(RuntimeError):
+                    atomic_write_text(path, "{}")
+            self.assertEqual(os.listdir(directory), [])
 
 
 if __name__ == "__main__":

@@ -92,6 +92,12 @@ class WaterFlowAnalogSensor(AnalogSensor):
     # Pulse timestamps kept for the shot timer. The 1 s block average above
     # stays what the chart and Home Assistant show; the shot uses the edges.
     PULSE_HISTORY_SECONDS = 600.0
+    # With a background sampler, ``read()`` raises once no sample has
+    # succeeded for this long, so the render loop marks the sensor faulty
+    # instead of serving a frozen volume and flow rate. A slow configured
+    # ``sample_interval`` stretches it to SAMPLER_STALE_PERIODS samples.
+    SAMPLER_STALE_SECONDS = 1.0
+    SAMPLER_STALE_PERIODS = 3
 
     def __init__(
         self,
@@ -153,14 +159,20 @@ class WaterFlowAnalogSensor(AnalogSensor):
 
         self._stop_event = Event()
         self._thread = None
+        # Background sampler health as ``(last good sample time, last error)``.
+        # One tuple, replaced whole, so the render loop never pairs a new
+        # time with a stale error or the other way round.
+        self._sampler_status: tuple = (None, None)
+        self._sampler_started = monotonic()
         if sample_interval is not None:
             # Warm the cache so the first read() returns a float; a
             # disconnected harness must not break construction — the
             # sampler thread keeps retrying and reports failures itself.
             try:
                 self._sample()
-            except Exception:
-                pass
+                self._sampler_status = (monotonic(), None)
+            except Exception as error:
+                self._sampler_status = (None, error)
             self._thread = Thread(target=self._sample_loop, daemon=True)
             self._thread.start()
 
@@ -215,10 +227,14 @@ class WaterFlowAnalogSensor(AnalogSensor):
     def count_before(self, instant: float) -> int:
         """Lifetime pulses strictly earlier than ``instant``."""
         with self._pulse_lock:
+            # Newest first: the shot timer asks about the last few seconds,
+            # so this stops after the shot's pulses instead of walking ten
+            # minutes of history on every tick.
             after = 0
-            for ts in self._pulse_times:
-                if ts >= instant:
-                    after += 1
+            for ts in reversed(self._pulse_times):
+                if ts < instant:
+                    break
+                after += 1
             return self._pulses - after
 
     def flowing_seconds(self, start: float, end: float, gap: float) -> float:
@@ -228,7 +244,13 @@ class WaterFlowAnalogSensor(AnalogSensor):
         window is not involved.
         """
         with self._pulse_lock:
-            times = [ts for ts in self._pulse_times if start <= ts <= end]
+            times = []
+            for ts in reversed(self._pulse_times):
+                if ts < start:
+                    break
+                if ts <= end:
+                    times.append(ts)
+        times.reverse()
         if len(times) < 2:
             return 0.0
         total = 0.0
@@ -328,12 +350,15 @@ class WaterFlowAnalogSensor(AnalogSensor):
             try:
                 self._sample()
             except Exception as error:
+                self._sampler_status = (self._sampler_status[0], error)
                 # Sample errors must not kill the thread; log them, throttled,
                 # so a broken bus stays visible without flooding the console.
                 now = monotonic()
                 if now - last_error_log >= 30.0:
                     last_error_log = now
                     print(f"{self.name} flow sensor sampling failed: {error}")
+            else:
+                self._sampler_status = (monotonic(), None)
             interval = self.sample_interval
             if interval is None:
                 return
@@ -352,7 +377,38 @@ class WaterFlowAnalogSensor(AnalogSensor):
         """
         if self._thread is None:
             self._sample()
+        else:
+            self._raise_if_sampler_failing()
         return self._value
+
+    def _raise_if_sampler_failing(self) -> None:
+        """Raise when the background sampler has had no good sample lately.
+
+        Without this a disconnected ADC on the threaded path read as
+        healthy forever, with the last volume and flow rate frozen on the
+        dashboard and in Home Assistant.
+        """
+        last_ok, error = self._sampler_status
+        now = monotonic()
+        reference = self._sampler_started if last_ok is None else last_ok
+        if last_ok is None and error is not None:
+            raise RuntimeError(f"flow sampling failed: {error}")
+        if now - reference <= self._sampler_stale_seconds():
+            return
+        if error is not None:
+            raise RuntimeError(f"flow sampling failed: {error}")
+        raise RuntimeError("flow sampler stalled")
+
+    def _sampler_stale_seconds(self) -> float:
+        interval = self.sample_interval or 0.0
+        return max(self.SAMPLER_STALE_SECONDS, self.SAMPLER_STALE_PERIODS * interval)
+
+    @property
+    def value(self):
+        """The last sample, without the sampler health check ``read()`` does."""
+        if self._thread is not None:
+            return self._value
+        return super().value
 
     def stop(self) -> None:
         """Stop the background sampling thread."""

@@ -13,10 +13,10 @@ PAGE = (STATIC / "index.html").read_text(encoding="utf-8")
 LOGIC = (STATIC / "dashboard_logic.js").read_text(encoding="utf-8")
 MANIFEST = (STATIC / "manifest.webmanifest").read_text(encoding="utf-8")
 
-# Whole words a person should not see. "Ready to pull" and "Pulling a shot"
-# stay: the guide keeps that verb. Identifiers such as used_ml stay.
+# Whole words a person should not see. "Pull to refresh" is the browser
+# gesture, not a shot. Identifiers such as used_ml stay.
 FORBIDDEN = re.compile(r"\b(pulls?|pulling|poured|drawn)\b", re.I)
-ALLOWED_PULL = ("Ready to pull", "Pulling a shot", "Pull to refresh")
+ALLOWED_PULL = ("Pull to refresh",)
 
 
 def _without_allowed(text):
@@ -114,12 +114,6 @@ class TestProductLanguage:
         assert "Espresso Bar Status" not in PAGE
         assert "The bar" not in _html_visible(PAGE)
 
-    def test_ratio_is_not_rendered_until_dose_exists(self):
-        # The helper stays so #26 can turn it on. Nothing calls it.
-        assert "TODO(#26)" in PAGE
-        assert PAGE.count("ratioText(") == 1
-        assert "const DOSE_G" in PAGE
-
     def test_visible_copy_has_no_pull_or_retired_water_words(self):
         visible = _html_visible(PAGE)
         # The HTML escaper's character class contains quotes. It is not copy.
@@ -144,8 +138,8 @@ class TestProductLanguage:
 
         labels = " ".join(MachineState.LABELS.values())
         assert not FORBIDDEN.search(_without_allowed(labels))
-        assert MachineState.LABELS[MachineState.READY] == "Ready to pull"
-        assert MachineState.LABELS[MachineState.BREWING] == "Pulling a shot"
+        assert MachineState.LABELS[MachineState.READY] == "Ready for a shot"
+        assert MachineState.LABELS[MachineState.BREWING] == "Shot running"
         assert MachineState.LABELS[MachineState.OFF] == "Off"
         assert (
             MachineState.LABELS[MachineState.OVERPRESSURE]

@@ -142,7 +142,7 @@ class TestDashboardContrast:
         assert "color: var(--card)" in live
         assert "classList.remove(kind)" in self.css
         logic = (PAGE.parent / "dashboard_logic.js").read_text(encoding="utf-8")
-        assert "Pulling a shot" in logic
+        assert "Shot running" in logic
         assert "Steaming milk" in logic
         assert "Water running" in logic
         assert "repeating-linear-gradient" not in self.css
@@ -158,7 +158,7 @@ class TestDashboardContrast:
         assert "fonts.googleapis.com" not in self.worker
         assert "fonts.gstatic.com" not in self.worker
         assert "/fonts/manrope.woff2" in self.worker
-        assert "espresso-shell-v99" in self.worker
+        assert "espresso-shell-v100" in self.worker
         font = PAGE.parent / "fonts" / "manrope.woff2"
         assert font.is_file()
         assert font.read_bytes()[:4] == b"wOF2"

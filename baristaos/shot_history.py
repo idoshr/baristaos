@@ -637,16 +637,18 @@ class ShotHistory:
             with self._cv:
                 while self._pending is None and not self._stop:
                     self._cv.wait()
-                if self._pending is None and self._stop:
+                # None here means stop: the wait loop only leaves a pending
+                # value, or a stop with nothing left to write.
+                pending = self._pending
+                if pending is None:
                     return
-                payload = self._pending
                 generation = self._generation
                 self._pending = None
             path = self.state_path
             if path is None:
                 return
             try:
-                atomic_write_text(path, payload)
+                atomic_write_text(path, pending)
             except Exception as error:
                 # The previous file is still in place. A later commit retries.
                 # Anything, not only OSError: a dead writer would leave every

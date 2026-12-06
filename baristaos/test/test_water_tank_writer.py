@@ -239,6 +239,13 @@ class TestWaterTankWriter(unittest.TestCase):
             restored.flush()
         write.assert_not_called()
 
+    def test_write_one_with_no_path_records_the_generation(self):
+        tank = WaterTank(state_path=None, save_interval=0.0)
+        tank._write_one({"used_ml": 1.0}, (1.0, 0, None), 3)
+        self.assertEqual(tank._written, 3)
+        self.assertEqual(tank._saved_generation, 3)
+        self.assertIsNone(tank._write_error)
+
     def test_no_state_path_starts_no_thread(self):
         before = len(writer_threads())
         tank = WaterTank(state_path=None, save_interval=0.0)

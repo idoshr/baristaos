@@ -11,19 +11,40 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[2]
 REAL_FILES = ("shot_history.json", "water_tank.json", "machine_profile.json")
-# Cleared so the caller's shell cannot point the run at other files.
+# Cleared so settings in the caller's shell cannot steer the run.
 CLEARED = (
     "ADC_TYPE",
     "SIM_SEED",
     "HA_URL",
     "HA_TOKEN",
-    "SHOT_HISTORY_STATE",
-    "WATER_TANK_STATE",
+    "HA_VERIFY_SSL",
+    "MACHINE_PROFILE",
     "MACHINE_PROFILE_STATE",
+    "PRESSURE_OFFSET_DIR",
+    "SHOT_HISTORY_MAX",
+    "SHOT_HISTORY_STATE",
+    "WATER_TANK_ML",
+    "WATER_TANK_STATE",
+    "WEB_HOST",
 )
+
+# Hardware sensor builders that record the call instead of opening drivers.
+_NO_SENSORS = """
+import main
+
+built = []
+
+def _none(*args, **kwargs):
+    built.append("sensors")
+    return []
+
+main.build_analog_devices = _none
+main.build_digital_sensors = _none
+"""
 
 # Stop ``BaristaOS.run`` before it starts sensors or the web server.
 _NO_RUN = """
@@ -103,7 +124,7 @@ print("replay-ok")
         )
         result = self._run(script, HA_ENABLE="true")
         self.assertIn("replay-ok", result.stdout)
-        self.assertEqual(self._real_files(), [])
+        self.assertNotIn("Connecting to Home Assistant", result.stdout)
 
     def test_sim_uses_sim_files_and_builds_ha_once(self):
         script = (
@@ -125,22 +146,79 @@ print("sim-ok")
         self.assertEqual(result.stdout.count("Connecting to Home Assistant"), 1)
         self.assertEqual(self._real_files(), [])
 
-    def test_hardware_path_builds_the_web_server_on_demand(self):
+    def test_hardware_path_builds_one_server_on_the_real_files(self):
+        script = (
+            _NO_SENSORS
+            + """
+_, _, _, serve, _ = main.build_from_env(sim=False)
+_, _, _, again, _ = main.build_from_env(sim=False)
+assert again is serve, "a second build opened the state files again"
+assert not serve.shot_history.simulated
+for part in (serve.shot_history, serve.tank, serve.profiles):
+    print("PATH", part.state_path)
+print("hw-ok")
+"""
+        )
+        result = self._run(script)
+        self.assertIn("hw-ok", result.stdout)
+        paths = sorted(
+            Path(line.split(" ", 1)[1]).name
+            for line in result.stdout.splitlines()
+            if line.startswith("PATH ")
+        )
+        self.assertEqual(paths, sorted(REAL_FILES))
+        for line in result.stdout.splitlines():
+            if line.startswith("PATH "):
+                self.assertEqual(Path(line[5:]).parent, self.state)
+
+    def test_bad_web_setting_fails_before_the_sensors_are_built(self):
+        script = (
+            _NO_SENSORS
+            + """
+try:
+    main.build_from_env(sim=False)
+except ValueError:
+    pass
+else:
+    raise AssertionError("WEB_PORT=abc was accepted")
+assert built == [], built
+print("order-ok")
+"""
+        )
+        result = self._run(script, WEB_PORT="abc")
+        self.assertIn("order-ok", result.stdout)
+
+    def test_sim_dashboard_honours_shot_history_max(self):
         script = """
 import main
 
-def _none(*args, **kwargs):
-    return []
-
-main.build_analog_devices = _none
-main.build_digital_sensors = _none
-_, _, _, serve, _ = main.build_from_env(sim=False)
-assert serve is not None
-assert not serve.shot_history.simulated
-print("hw-ok")
+devices, _, _, serve, _ = main.build_from_env(sim=True)
+assert serve.shot_history.simulated
+assert serve.shot_history.max_shots == 5, serve.shot_history.max_shots
+for sensor in devices:
+    stop = getattr(sensor, "stop", None)
+    if stop is not None:
+        stop()
+print("sim-max-ok")
 """
-        result = self._run(script)
-        self.assertIn("hw-ok", result.stdout)
+        result = self._run(script, SHOT_HISTORY_MAX="5")
+        self.assertIn("sim-max-ok", result.stdout)
+        self.assertEqual(self._real_files(), [])
+
+
+class TestWebEnabled(unittest.TestCase):
+    def test_empty_or_unset_means_on(self):
+        import main
+
+        for value in (None, ""):
+            env = dict(os.environ)
+            env.pop("WEB_ENABLE", None)
+            if value is not None:
+                env["WEB_ENABLE"] = value
+            with mock.patch.dict(os.environ, env, clear=True):
+                self.assertTrue(main._web_enabled(), repr(value))
+        with mock.patch.dict(os.environ, {"WEB_ENABLE": "false"}):
+            self.assertFalse(main._web_enabled())
 
 
 if __name__ == "__main__":

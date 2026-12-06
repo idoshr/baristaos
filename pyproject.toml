@@ -82,6 +82,7 @@ platforms = ["any"]
 packages=[
   "baristaos",
   "baristaos.analog_sensor",
+  "baristaos.sim",
   "baristaos.web",
 ]
 

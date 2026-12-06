@@ -13,9 +13,13 @@ unreadable file is renamed to ``.corrupt-<time>`` and is not overwritten.
 The log is capped (the oldest shots fall off) and restored on boot.
 
 The render loop records from its own thread while Flask workers read
-summaries, so mutations and reads share a lock. The disk writer takes its
-own snapshot and does not hold that lock across the card.
+summaries, so mutations and reads share a lock. Each saved shot is kept
+JSON-encoded beside its record and re-encoded only when that shot changes,
+so a commit encodes one shot rather than the whole log. The disk writer is
+handed the finished text: nothing it touches can change while it writes,
+and it does not hold the lock across the card.
 """
+
 import atexit
 import math
 import os
@@ -24,7 +28,7 @@ import time
 from datetime import datetime, timedelta, timezone
 from typing import Callable, Optional
 
-from baristaos.json_store import atomic_write_json, load_with_backup
+from baristaos.json_store import atomic_write_text, dumps_compact, load_with_backup
 from baristaos.state_home import expand_state_path
 
 DEFAULT_STATE_PATH = "~/.baristaos/shot_history.json"
@@ -364,8 +368,11 @@ class ShotHistory:
         self._last_dose: Optional[float] = None
         self._last_bean: Optional[str] = None
         self._active: Optional[_OpenShot] = None
+        # shot id -> that record as JSON text. A missing entry is re-encoded
+        # on the next snapshot, so every change to a saved shot drops its key.
+        self._encoded: dict[int, str] = {}
         self._cv = threading.Condition()
-        self._pending: Optional[dict] = None
+        self._pending: Optional[str] = None
         self._generation = 0
         self._written = 0
         self._stop = False
@@ -538,7 +545,11 @@ class ShotHistory:
         jump = wall - (self._clock_wall + elapsed)
         self._clock_mono = mono
         self._clock_wall = wall
-        if jump >= _CLOCK_STEP_SECONDS and not self._clock_synced:
+        if self._clock_synced:
+            # Runs every render tick. Once synced there is nothing to
+            # re-stamp, and no need to stat the timesync flag file again.
+            return False
+        if jump >= _CLOCK_STEP_SECONDS:
             self._shift_unsynced(jump)
             self._clock_synced = True
             return True
@@ -554,6 +565,7 @@ class ShotHistory:
                     continue
                 shot["started_at"] = _shift_stamp(shot["started_at"], seconds)
                 shot["clock_synced"] = True
+                self._encoded.pop(shot["id"], None)
                 changed = True
             active = self._active
             if active is not None and not active.clock_synced:
@@ -614,7 +626,7 @@ class ShotHistory:
         self._writer.join(timeout=2.0)
         self._writer = None
 
-    def _enqueue(self, payload: dict) -> None:
+    def _enqueue(self, payload: str) -> None:
         with self._cv:
             self._generation += 1
             self._pending = payload
@@ -634,9 +646,11 @@ class ShotHistory:
             if path is None:
                 return
             try:
-                atomic_write_json(path, payload)
-            except OSError as error:
+                atomic_write_text(path, payload)
+            except Exception as error:
                 # The previous file is still in place. A later commit retries.
+                # Anything, not only OSError: a dead writer would leave every
+                # later commit unsaved and every flush() timing out.
                 print(f"Could not save shot history to {self.state_path}: {error}")
             with self._cv:
                 self._written = generation
@@ -659,6 +673,9 @@ class ShotHistory:
         self._next_id = max(next_id, highest + 1)
         self._last_dose = last_dose
         self._last_bean = last_bean
+        # Encode the restored log now, before any thread runs, so the first
+        # commit after boot does not encode every shot under the lock.
+        self._encoded = {shot["id"]: dumps_compact(shot) for shot in self._shots}
 
     def update(self, shot_id: int, fields: dict) -> Optional[dict]:
         """Replace the optional notes on one saved shot.
@@ -680,6 +697,7 @@ class ShotHistory:
                     shot.pop(key, None)
                 else:
                     shot[key] = value
+            self._encoded.pop(shot_id, None)
             if cleaned.get("dose") is not None:
                 self._last_dose = cleaned["dose"]
             if cleaned.get("bean"):
@@ -691,18 +709,35 @@ class ShotHistory:
             self.flush()
         return stored
 
-    def _snapshot_locked(self) -> dict:
-        """The file body. Call with ``_lock`` held. Omits empty memory."""
-        payload = {
-            "version": FILE_VERSION,
-            "next_id": self._next_id,
-            "shots": list(self._shots),
-        }
+    def _snapshot_locked(self) -> str:
+        """The file body as JSON text. Call with ``_lock`` held.
+
+        Same bytes as encoding ``{"version", "next_id", "shots", "last_dose",
+        "last_bean"}`` in one go, with empty memory omitted. Only shots
+        without a cached encoding (new or changed) are encoded here.
+        """
+        parts = []
+        for shot in self._shots:
+            text = self._encoded.get(shot["id"])
+            if text is None:
+                text = dumps_compact(shot)
+                self._encoded[shot["id"]] = text
+            parts.append(text)
+        if len(self._encoded) > len(self._shots):
+            kept = {shot["id"] for shot in self._shots}
+            self._encoded = {
+                key: text for key, text in self._encoded.items() if key in kept
+            }
+        header = dumps_compact({"version": FILE_VERSION, "next_id": self._next_id})
+        body = header[:-1] + ',"shots":[' + ",".join(parts) + "]"
+        memory: dict = {}
         if self._last_dose is not None:
-            payload["last_dose"] = self._last_dose
+            memory["last_dose"] = self._last_dose
         if self._last_bean:
-            payload["last_bean"] = self._last_bean
-        return payload
+            memory["last_bean"] = self._last_bean
+        if memory:
+            body += "," + dumps_compact(memory)[1:-1]
+        return body + "}"
 
     def _with_memory(self, payload: dict) -> dict:
         if self._last_dose is not None:

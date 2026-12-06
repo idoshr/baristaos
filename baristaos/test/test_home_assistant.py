@@ -213,3 +213,51 @@ class TestRenderLoop(unittest.TestCase):
         source = (ROOT / "baristaos" / "app.py").read_text(encoding="utf-8")
         self.assertNotIn("can't stall sensor sampling", source)
         self.assertIn("cannot stall", source)
+
+
+class TestPublisherSkipsUnchangedStates(unittest.TestCase):
+    def _run_until(self, publisher, client, count):
+        deadline = time.monotonic() + 2.0
+        while time.monotonic() < deadline and len(client.states) < count:
+            time.sleep(0.01)
+
+    def test_an_unchanged_entity_is_not_posted_again(self):
+        client = RecoveringClient()
+        client.fail = False
+        publisher = HomeAssistantPublisher(client, refresh_interval=3600)
+        publisher.start()
+        try:
+            publisher.submit([State("sensor.a", "1"), State("sensor.b", "x")])
+            self._run_until(publisher, client, 2)
+            publisher.submit([State("sensor.a", "1"), State("sensor.b", "y")])
+            self._run_until(publisher, client, 3)
+            time.sleep(0.3)
+        finally:
+            publisher.stop()
+        self.assertEqual(client.entities, ["sensor.a", "sensor.b", "sensor.b"])
+
+    def test_every_entity_is_refreshed_after_the_interval(self):
+        client = RecoveringClient()
+        client.fail = False
+        publisher = HomeAssistantPublisher(client, refresh_interval=0.0)
+        publisher.start()
+        try:
+            publisher.submit([State("sensor.a", "1")])
+            self._run_until(publisher, client, 1)
+            publisher.submit([State("sensor.a", "1")])
+            self._run_until(publisher, client, 2)
+        finally:
+            publisher.stop()
+        self.assertEqual(client.states, ["1", "1"])
+
+
+class TestTankStateWithoutCapacity(unittest.TestCase):
+    def test_an_unset_tank_is_unknown_not_none(self):
+        from baristaos.home_assistant import machine_states
+
+        tank = WaterTank(capacity_ml=None, state_path=None)
+        machine = {"state": "ready", "label": "Ready", "severity": "good"}
+        states = {
+            s.entity_id: s.state for s in machine_states(machine, tank.snapshot())
+        }
+        self.assertEqual(states["sensor.espresso_water_tank"], "unknown")

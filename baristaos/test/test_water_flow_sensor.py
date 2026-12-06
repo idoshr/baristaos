@@ -141,5 +141,96 @@ class TestWaterFlowAnalogSensor(unittest.TestCase):
             )
 
 
+class FlakyADC(ADCInterface):
+    """Reads fine until ``broken`` is set, then raises like a dropped bus."""
+
+    def __init__(self):
+        self.broken = False
+        self._voltage = 0.0
+
+    def read(self):
+        if self.broken:
+            raise OSError("I2C remote I/O error")
+        return 0.0
+
+    @property
+    def voltage(self):
+        return self._voltage
+
+
+def _wait_for(predicate, timeout=3.0):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if predicate():
+            return True
+        time.sleep(0.01)
+    return predicate()
+
+
+class TestBackgroundSamplerFaults(unittest.TestCase):
+    def _raises(self, sensor):
+        try:
+            sensor.read()
+        except RuntimeError:
+            return True
+        return False
+
+    def test_a_failing_sampler_is_reported_by_read(self):
+        adc = FlakyADC()
+        sensor = WaterFlowAnalogSensor(adc=adc, name="Brew", sample_interval=0.005)
+        sensor.SAMPLER_STALE_SECONDS = 0.1
+        try:
+            sensor.read()  # healthy
+            adc.broken = True
+            self.assertTrue(_wait_for(lambda: self._raises(sensor)))
+            with self.assertRaisesRegex(RuntimeError, "I2C remote I/O error"):
+                sensor.read()
+            adc.broken = False
+            self.assertTrue(_wait_for(lambda: not self._raises(sensor)))
+        finally:
+            sensor.stop()
+
+    def test_a_sensor_that_never_read_is_a_fault_at_once(self):
+        adc = FlakyADC()
+        adc.broken = True
+        sensor = WaterFlowAnalogSensor(adc=adc, name="Brew", sample_interval=0.005)
+        try:
+            with self.assertRaises(RuntimeError):
+                sensor.read()
+        finally:
+            sensor.stop()
+
+    def test_the_render_loop_marks_the_sensor_unhealthy(self):
+        from baristaos.app import BaristaOS
+
+        adc = FlakyADC()
+        sensor = WaterFlowAnalogSensor(adc=adc, name="Brew", sample_interval=0.005)
+        sensor.SAMPLER_STALE_SECONDS = 0.1
+        app = BaristaOS(analog_devices=[sensor], render_interval=0.01)
+        try:
+            adc.broken = True
+            time.sleep(0.3)
+            app._record_read(sensor, time.monotonic())
+            self.assertFalse(app._health["Brew"].ok)
+        finally:
+            app.shutdown()
+
+
+class TestPulseScans(unittest.TestCase):
+    def test_newest_first_scans_match_a_full_scan(self):
+        sensor = WaterFlowAnalogSensor(
+            adc=FakeADC([0.0]), name="Brew", pulses_per_liter=100
+        )
+        times = [10.0 + i * 0.07 for i in range(400)] + [60.0, 60.5, 63.0, 63.2]
+        for ts in times:
+            sensor._note_pulse(ts)
+        for start, end in ((0.0, 100.0), (20.0, 40.0), (59.0, 64.0), (63.1, 63.2)):
+            expected_before = sum(1 for ts in times if ts < start)
+            self.assertEqual(sensor.count_before(start), expected_before)
+            window = [ts for ts in times if start <= ts <= end]
+            expected = sum(b - a for a, b in zip(window, window[1:]) if b - a <= 1.0)
+            self.assertAlmostEqual(sensor.flowing_seconds(start, end, 1.0), expected)
+
+
 if __name__ == "__main__":
     unittest.main()

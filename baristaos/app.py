@@ -255,6 +255,9 @@ class BaristaOS:
         save = getattr(self.tank, "save", None)
         if save is not None:
             self._quiet("Could not save the water tank", save)
+        close_tank = getattr(self.tank, "close", None)
+        if close_tank is not None:
+            self._quiet("Could not close the water tank", close_tank)
         if self._publisher is not None:
             self._publisher.stop()
 

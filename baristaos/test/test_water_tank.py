@@ -82,8 +82,10 @@ class TestWaterTank(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             path = os.path.join(directory, "nested", "tank.json")
             tank = WaterTank(state_path=path, save_interval=0.0)
+            self.addCleanup(tank.close)
             tank.update(0.0)
             tank.update(600.0)
+            tank.flush()
 
             with open(path) as file:
                 self.assertAlmostEqual(json.load(file)["used_ml"], 600.0)
@@ -94,6 +96,8 @@ class TestWaterTank(unittest.TestCase):
             restored.update(0.0)
             restored.update(50.0)
             self.assertAlmostEqual(restored.used_ml, 650.0)
+            restored.close()
+            tank.close()
 
     def test_unreadable_state_file_starts_fresh(self):
         # Both a file that is not JSON at all and one holding valid JSON of the
@@ -115,19 +119,23 @@ class TestWaterTank(unittest.TestCase):
                     tank = WaterTank(state_path=path)
                     self.assertEqual(tank.used_ml, 0.0)
                     self.assertEqual(tank.refills, 0)
+                    tank.close()
 
     def test_unchanged_counter_is_not_rewritten(self):
         with tempfile.TemporaryDirectory() as directory:
             path = os.path.join(directory, "tank.json")
             tank = WaterTank(state_path=path, save_interval=0.0)
             tank.update(0.0)
+            tank.flush()
             tank.update(120.0)
+            tank.flush()
 
             # Pin the timestamp: file mtimes are too coarse to tell two
             # writes microseconds apart from one another.
             os.utime(path, (0, 0))
             for _ in range(50):  # an idle machine: same total, every tick
                 tank.update(120.0)
+            tank.flush()
 
             self.assertEqual(os.stat(path).st_mtime_ns, 0)
             # The previous good file is kept as tank.json.bak. Nothing else
@@ -135,7 +143,9 @@ class TestWaterTank(unittest.TestCase):
             self.assertEqual(set(os.listdir(directory)), {"tank.json", "tank.json.bak"})
 
             tank.update(130.0)
+            tank.flush()
             self.assertNotEqual(os.stat(path).st_mtime_ns, 0)
+            tank.close()
 
     def test_concurrent_reset_and_updates_stay_consistent(self):
         import threading

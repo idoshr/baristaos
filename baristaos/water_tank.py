@@ -1,4 +1,6 @@
 """Track how much water was drawn from the tank since it was last filled."""
+import atexit
+import contextlib
 import math
 import os
 import threading
@@ -31,8 +33,15 @@ class WaterTank:
 
     The render loop feeds this from its own thread while Flask worker threads
     read snapshots and reset it, so all state changes are guarded by a lock.
-    Disk writes happen outside that lock: a slow SD card must not stall a
-    dashboard request.
+
+    Disk writes happen on a background writer thread, never on the caller's:
+    an fsync on an SD card can take hundreds of milliseconds, and the render
+    loop saves exactly while water is flowing. Savers put the newest payload
+    in a single pending slot; the payload is read and given its generation
+    number under the state lock, so a newer payload can never be replaced by
+    an older one and the writer always lands the newest state last.
+    :meth:`reset` and :meth:`save` wait for their payload to be written before
+    returning, so a refill or a shutdown is on disk when they return.
     """
 
     # Typical espresso volume, used for the "shots left" estimate.
@@ -71,19 +80,35 @@ class WaterTank:
         self.save_interval = save_interval
 
         self._lock = threading.Lock()
-        # Held for a whole save (read state, write file, mark it saved) so two
-        # savers cannot interleave and let a stale payload land last.
-        self._write_lock = threading.Lock()
         self._used_ml = 0.0
         self._baseline_ml: Optional[float] = None
         self._last_total_ml = 0.0
         self._refills = 0
         self._last_save = monotonic()
-        # What is currently on disk, so an unchanged counter is not rewritten.
+        # What is on disk or queued for the writer, so an unchanged counter is
+        # not rewritten. A failed write clears it so the next save retries.
         self._saved_used_ml: Optional[float] = None
         self._saved_refills: Optional[int] = None
 
+        # Background writer. Lock order is _lock, then _cv; the writer never
+        # holds _cv while it takes _lock.
+        self._cv = threading.Condition()
+        # (payload, used_ml, refills) of the newest unwritten state.
+        self._pending: Optional[tuple] = None
+        self._generation = 0
+        self._written = 0
+        self._stop = False
+        self._writer: Optional[threading.Thread] = None
+
         self._load()
+        if self.state_path:
+            self._writer = threading.Thread(
+                target=self._write_loop,
+                name="water-tank",
+                daemon=True,
+            )
+            self._writer.start()
+            atexit.register(self._flush_on_exit)
 
     def set_capacity(
         self, capacity_ml: Optional[float], status: Optional[str] = None
@@ -152,7 +177,13 @@ class WaterTank:
             self._baseline_ml = self._last_total_ml
             self._used_ml = 0.0
             self._refills += 1
-        self._save()
+            self._enqueue_locked()
+        try:
+            self.flush()
+        except TimeoutError as error:
+            # The refill stands in memory and the writer still lands it; the
+            # dashboard request should not fail because the card is slow.
+            print(f"Water tank refill is not on disk yet: {error}")
 
     def _remaining_ml(self, used: float) -> Optional[float]:
         capacity = self.capacity_ml
@@ -268,63 +299,130 @@ class WaterTank:
         }
 
     def save(self) -> None:
-        """Write the counter immediately, ignoring ``save_interval``.
+        """Write the counter now, ignoring ``save_interval``, and wait for it.
 
         Shutdown calls this so the last seconds of a pour are not left only
-        in memory. An unchanged counter is not rewritten.
+        in memory. An unchanged counter is not rewritten. Raises
+        ``TimeoutError`` if the write does not finish in time.
         """
         with self._lock:
-            unchanged = (
-                self._used_ml == self._saved_used_ml
-                and self._refills == self._saved_refills
-            )
-        if unchanged:
+            if self._unchanged_locked():
+                return
+            self._enqueue_locked()
+        self.flush()
+
+    def flush(self, timeout: float = 5.0) -> None:
+        """Block until the newest queued payload has been written (or failed)."""
+        if self._writer is None:
             return
-        self._save()
+        deadline = monotonic() + timeout
+        with self._cv:
+            target = self._generation
+            while self._written < target:
+                remaining = deadline - monotonic()
+                if remaining <= 0:
+                    raise TimeoutError("water tank write did not finish")
+                self._cv.wait(remaining)
+
+    def close(self) -> None:
+        """Flush and stop the writer. Later changes stay in memory only."""
+        writer = self._writer
+        if writer is None:
+            return
+        try:
+            self.flush()
+        finally:
+            with self._cv:
+                self._stop = True
+                self._cv.notify_all()
+            writer.join(timeout=2.0)
+            self._writer = None
+            atexit.unregister(self._flush_on_exit)
+
+    def _flush_on_exit(self) -> None:
+        """Best-effort flush when the process exits. Never raises."""
+        try:
+            self.flush()
+        except Exception as error:
+            print(f"Water tank was not flushed on exit: {error}")
 
     def _maybe_save(self) -> None:
-        """Persist at most every save_interval, and only when something moved."""
+        """Queue a save at most every save_interval, and only when it moved.
+
+        Runs on the render loop, so it only hands the payload to the writer.
+        """
         with self._lock:
-            unchanged = (
-                self._used_ml == self._saved_used_ml
-                and self._refills == self._saved_refills
-            )
-            if unchanged or monotonic() - self._last_save < self.save_interval:
+            if self._unchanged_locked():
                 return
-        self._save()
+            if monotonic() - self._last_save < self.save_interval:
+                return
+            self._enqueue_locked()
 
-    def _save(self) -> None:
-        """
-        Persist the counter, writing atomically so a power cut can't corrupt it.
+    def _unchanged_locked(self) -> bool:
+        return (
+            self._used_ml == self._saved_used_ml
+            and self._refills == self._saved_refills
+        )
 
-        Savers queue on ``_write_lock`` rather than racing: without it the
-        render loop and a refill on a Flask thread can interleave so the older
-        payload lands last, and a later power cut restores a count from before
-        the refill. The file write still happens outside ``_lock``, so SD card
-        latency cannot stall the render loop or a dashboard request.
+    def _enqueue_locked(self) -> None:
         """
-        with self._write_lock:
-            with self._lock:
-                self._last_save = monotonic()
-                if not self.state_path:
+        Hand the current state to the writer. Caller holds ``_lock``.
+
+        The payload is read and numbered under the same lock that guards every
+        state change, so generations follow the order of the state they carry.
+        The single pending slot only ever holds the newest payload.
+        """
+        self._last_save = monotonic()
+        if self._writer is None:
+            return
+        used, refills = self._used_ml, self._refills
+        payload = {
+            "used_ml": round(used, 3),
+            "refills": refills,
+            "capacity_ml": self.capacity_ml,
+        }
+        self._saved_used_ml = used
+        self._saved_refills = refills
+        with self._cv:
+            if self._stop:
+                return
+            self._generation += 1
+            self._pending = (payload, used, refills)
+            self._cv.notify_all()
+
+    def _write_loop(self) -> None:
+        """Write the newest pending payload atomically, one at a time."""
+        while True:
+            with self._cv:
+                while self._pending is None and not self._stop:
+                    self._cv.wait()
+                if self._pending is None and self._stop:
                     return
-                used, refills = self._used_ml, self._refills
-
-            payload = {
-                "used_ml": round(used, 3),
-                "refills": refills,
-                "capacity_ml": self.capacity_ml,
-            }
-
+                payload, used, refills = self._pending
+                generation = self._generation
+                self._pending = None
+            error: Optional[Exception] = None
             try:
                 atomic_write_json(self.state_path, payload)
-            except OSError as error:
-                print(f"Could not save water tank state to {self.state_path}: {error}")
-                return
-
-            with self._lock:
-                self._saved_used_ml = used
-                self._saved_refills = refills
+            except Exception as caught:
+                error = caught
+            if error is not None:
+                # The previous file is still in place. Forget that this state
+                # was saved, unless something newer has been queued since, so
+                # the next save retries it.
+                with self._lock:
+                    if self._saved_used_ml == used and self._saved_refills == refills:
+                        self._saved_used_ml = None
+                        self._saved_refills = None
+            with self._cv:
+                self._written = generation
+                self._cv.notify_all()
+            if error is not None:
+                with contextlib.suppress(Exception):  # e.g. stdout closed at exit
+                    print(
+                        f"Could not save water tank state to {self.state_path}: "
+                        f"{error}"
+                    )
 
     def _load(self) -> None:
         """Restore the used volume. A bad file is kept aside; ``.bak`` is next."""

@@ -83,6 +83,7 @@ assert main.web_server is None, main.web_server
 assert main.client_ha is None, main.client_ha
 names = [thread.name for thread in threading.enumerate()]
 assert "shot-history" not in names, names
+assert "water-tank" not in names, names
 print("import-ok")
 """
         result = self._run(script)

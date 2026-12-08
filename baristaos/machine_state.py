@@ -49,9 +49,10 @@ class MachineStateClassifier:
 
     * a shot (``brewing``) needs brew-band head pressure and flow that has
       stayed above ``brew_flow_mls`` for ``flow_brew_debounce_seconds``, and
-      the boiler already in the ready band. Head pressure with no flow is
-      never a shot: on a heat exchanger that pressure climbs on its own
-      while the machine heats;
+      the boiler already in the ready band when it opens (a running shot is
+      not stopped by the boiler sagging under the draw). Head pressure with
+      no flow is never a shot: on a heat exchanger that pressure climbs on
+      its own while the machine heats;
     * flow while the boiler is still below ``ready_min_bar`` is the power-on
       fill. The state stays heating and no shot is opened. The water still
       counts in the tank, because the tank follows the flow meter, not the
@@ -301,6 +302,10 @@ class MachineStateClassifier:
                 self._shots_today = shots
                 self._ml_today = ml
         reported_flow = flow_mls
+        # Pulses only count on a sample that carries the meter. A failed flow
+        # read passes none, and a flag left over from the last good sample
+        # would keep static head pressure reading as a shot for good.
+        self._flow_from_pulses = False
         if flow_sensor is not None:
             self._flow_sensor = flow_sensor
             flow_mls = self._gate_flow(now, flow_mls)
@@ -464,8 +469,13 @@ class MachineStateClassifier:
         head_brewing = head_bar is not None and head_bar >= self.brew_head_bar
         # A boiler that is not fitted does not block a shot. A boiler that
         # is fitted and still below ready pressure does: that is warm-up
-        # or the power-on fill, not a shot.
-        boiler_ready = boiler_bar is None or boiler_bar >= self.ready_min_bar
+        # or the power-on fill, not a shot. Only for opening one: a shot
+        # already running keeps going while the boiler sags under the draw.
+        boiler_ready = (
+            boiler_bar is None
+            or boiler_bar >= self.ready_min_bar
+            or self.state == MachineState.BREWING
+        )
         # Head pressure on its own is never a shot. The power-on fill has
         # real flow and a few bar at the head, but the boiler is still cold.
         if sustained and head_brewing and boiler_ready:

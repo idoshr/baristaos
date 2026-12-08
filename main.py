@@ -9,8 +9,8 @@ from baristaos.analog_sensor.pressure_analog_sensor import (
     pressure_voltages_from_env,
 )
 from baristaos.analog_sensor.water_flow_sensor import WaterFlowAnalogSensor
-from baristaos.flow_calibration import load_pulses_per_liter
 from baristaos.app import BaristaOS
+from baristaos.flow_calibration import load_pulses_per_liter
 from baristaos.machine_profile import DEFAULT_STATE_PATH as DEFAULT_MACHINE_PROFILE_PATH
 from baristaos.machine_profile import MachineProfileStore
 from baristaos.machine_state import MachineStateClassifier

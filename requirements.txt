@@ -4,6 +4,8 @@
 gpiozero==1.6.2
 luma.core==2.4.1
 luma.oled==3.13.0
+# luma.core depends on cbor2. 6.x has no armv7 wheel and needs Rust.
+cbor2<6
 requests==2.32.5
 Pillow==13.0.0
 adafruit-circuitpython-ads1x15==2.2.24

@@ -143,10 +143,7 @@ git clone https://github.com/idoshr/baristaos.git
 cd baristaos
 
 # Pi and DHT drivers. `pip install .` and `pip install -e .` both work.
-# On armv7, cbor2 6.x has no wheel and its build needs Rust. The [pi]
-# extra pins cbor2<6. If pip still compiles the extension, force the
-# pure-Python build:
-#   CBOR2_BUILD_C_EXTENSION=0 pip3 install -e ".[pi,dht]"
+# On 32-bit Raspberry Pi OS, see the cbor2 note below.
 pip3 install -e ".[pi,dht]"
 
 # Same pins, including DHT: pip3 install -r requirements.txt
@@ -155,11 +152,17 @@ pip3 install -e ".[pi,dht]"
 pip3 install -e .
 ```
 
-On armv7 (Pi 2, Pi Zero, and the original Pi 3), cbor2 6.x has no wheel
-and the source build needs Rust. The `[pi]` extra and
-`requirements.txt` pin `cbor2<6`. If pip still tries to compile the
-extension, install with `CBOR2_BUILD_C_EXTENSION=0` so cbor2 stays on
-the pure-Python build.
+On 32-bit Raspberry Pi OS (armv7l, including a Pi 4; check with
+`uname -m`), cbor2 6.x, which luma.core pulls in, has no wheel, and
+building it from source needs a Rust toolchain. The `[pi]` extra and
+`requirements.txt` pin `cbor2<6`, which ships a pure-Python wheel, so
+nothing is compiled. If pip builds cbor2 from source anyway (for example
+with `--no-binary`), add `CBOR2_BUILD_C_EXTENSION=0` to keep it
+pure Python:
+
+```bash
+CBOR2_BUILD_C_EXTENSION=0 pip3 install -e ".[pi,dht]"
+```
 
 ## Running on boot
 

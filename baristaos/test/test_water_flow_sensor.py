@@ -1,3 +1,4 @@
+import threading
 import time
 import unittest
 
@@ -158,6 +159,25 @@ class FlakyADC(ADCInterface):
         return self._voltage
 
 
+class BlockingADC(ADCInterface):
+    """Reads at once until ``blocking`` is set, then waits for ``release``."""
+
+    def __init__(self):
+        self.blocking = threading.Event()
+        self.entered = threading.Event()
+        self.release = threading.Event()
+
+    def read(self):
+        if self.blocking.is_set():
+            self.entered.set()
+            self.release.wait(timeout=10)
+        return 0.0
+
+    @property
+    def voltage(self):
+        return 0.0
+
+
 def _wait_for(predicate, timeout=3.0):
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
@@ -262,6 +282,28 @@ class TestSamplerStaleLimit(unittest.TestCase):
         sensor._sampler_started = time.monotonic() - 5.0
         sensor._sampler_status = (time.monotonic(), None)  # then it recovered
         sensor.read()
+
+    def test_a_slow_live_sampler_is_not_a_fault_until_it_hangs(self):
+        adc = BlockingADC()
+        sensor = WaterFlowAnalogSensor(adc=adc, name="Brew", sample_interval=0.005)
+        try:
+            # The warm sample went through; the next conversion is stuck
+            # behind the bus, with no error, and the thread is alive.
+            adc.blocking.set()
+            self.assertTrue(adc.entered.wait(timeout=2))
+            sensor._sampler_status = (time.monotonic() - 2.0, None)
+            sensor.read()
+            sensor._sampler_status = (time.monotonic() - 6.0, None)
+            with self.assertRaisesRegex(RuntimeError, "stalled"):
+                sensor.read()
+            # A failing bus is still reported after the short limit.
+            sensor._sampler_status = (time.monotonic() - 2.0, OSError("I2C"))
+            with self.assertRaisesRegex(RuntimeError, "flow sampling failed"):
+                sensor.read()
+        finally:
+            adc.blocking.clear()
+            adc.release.set()
+            sensor.stop()
 
     def test_value_returns_the_cached_sample_without_raising(self):
         sensor = self._stopped(0.005, broken=True)

@@ -171,6 +171,40 @@ print("hw-ok")
             if line.startswith("PATH "):
                 self.assertEqual(Path(line[5:]).parent, self.state)
 
+    def test_a_cached_server_is_not_reused_closed_or_with_other_settings(self):
+        script = (
+            _NO_SENSORS
+            + """
+_, _, _, serve, _ = main.build_from_env(sim=False)
+try:
+    main.build_from_env(sim=False, environ={"WEB_PORT": "9000"})
+except ValueError as error:
+    assert "already open" in str(error), error
+else:
+    raise AssertionError("a second port got the first server back")
+try:
+    main.build_from_env(sim=False, environ={"SHOT_HISTORY_MAX": "7"})
+except ValueError:
+    pass
+else:
+    raise AssertionError("a second SHOT_HISTORY_MAX got the first server back")
+
+# The app shut down: its writers are stopped, so a new build opens anew.
+serve.shot_history.close()
+serve.tank.close()
+_, _, _, fresh, _ = main.build_from_env(sim=False, environ={"WEB_PORT": "9000"})
+assert fresh is not serve, "a closed server was handed out again"
+assert fresh.port == 9000
+fresh.tank.update(0.0)
+fresh.tank.save(timeout=2.0)
+fresh.shot_history.close()
+fresh.tank.close()
+print("cache-ok")
+"""
+        )
+        result = self._run(script)
+        self.assertIn("cache-ok", result.stdout)
+
     def test_bad_web_setting_fails_before_the_sensors_are_built(self):
         script = (
             _NO_SENSORS

@@ -1250,6 +1250,34 @@ class TestDesktopGrid:
         assert "syncDeskRecent" in self.page
         assert "#history-card { grid-column" not in block
 
+    def test_rating_row_gets_the_class_its_desktop_order_uses(self):
+        assert ".shot-detail.rating { order: 1; }" in self.page
+        paint = self.page[self.page.find("function paintShot(") :]
+        paint = paint[: paint.find("\nfunction ")]
+        assert "line.label === 'Rating' ? ' rating'" in paint
+
+    def test_a_failed_refill_confirm_says_the_refill_was_not_saved(self):
+        handler = self.page.split("refillNow.addEventListener", 1)[1]
+        handler = handler.split("\n});", 1)[0]
+        assert "/api/machine-profile/refilled" in handler
+        assert "switch machines" not in handler
+        assert "DashboardLogic.resetFailureToast(res.status, error)" in handler
+        assert "DashboardLogic.resetFailureToast(null, null)" in handler
+
+    def test_shot_sheet_keeps_details_and_edit_form_under_the_charts(self):
+        # Edit swaps .shot-details for .shot-form. Both must sit under the
+        # charts on desktop, or the form jumps above them, out of view.
+        assert '<div class="shot-charts">${charts}</div>' in self.page
+        sheet = self.page[self.page.find("#shot-sheet { display: flex;") :]
+        sheet = sheet[: sheet.find("\n  }")]
+        charts = re.search(r"#shot-sheet \.shot-charts \{ order: (\d+); \}", sheet)
+        below = re.search(
+            r"#shot-sheet \.shot-details,\s*#shot-sheet \.shot-form \{ order: (\d+); \}",
+            sheet,
+        )
+        assert charts and below
+        assert int(below.group(1)) > int(charts.group(1))
+
 
 class TestTokens:
     """Look C spacing: tighter cards, heavier labels, a closer unit."""

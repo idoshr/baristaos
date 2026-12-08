@@ -1798,7 +1798,8 @@
     #shot-sheet { display: flex; flex-direction: column; }
     #shot-sheet .history-meta { order: 0; }
     #shot-sheet .shot-charts { order: 1; }
-    #shot-sheet .shot-details { order: 2; }
+    #shot-sheet .shot-details,
+    #shot-sheet .shot-form { order: 2; }
   }
 
   .curve-label {
@@ -2918,7 +2919,10 @@ function paintShot(detail, shot) {
   details.className = 'shot-details';
   DashboardLogic.shotDetailLines(shot).forEach(line => {
     const row = document.createElement('p');
-    const kind = !line.label ? ' ratio' : line.label === 'Note' ? ' note' : '';
+    const kind = !line.label ? ' ratio'
+      : line.label === 'Note' ? ' note'
+      : line.label === 'Rating' ? ' rating'
+      : '';
     row.className = 'shot-detail' + kind;
     if (line.label) {
       const label = document.createElement('span');
@@ -3552,18 +3556,35 @@ function disarmReset() {
 const refillNow = document.getElementById('refill-now');
 refillNow.addEventListener('click', async () => {
   if (!DashboardLogic.tankPostAllowed(connected)) {
-    showToast('Couldn\u2019t switch machines. Check the connection and try again.');
+    showToast(DashboardLogic.resetFailureToast(null, null));
     return;
   }
+  let res;
   try {
-    const res = await fetch('/api/machine-profile/refilled', {
+    res = await fetch('/api/machine-profile/refilled', {
       method: 'POST',
       headers: { 'X-Espresso-Dashboard': '1' },
     });
-    if (!res.ok) throw new Error('refill');
+  } catch (err) {
+    showToast(DashboardLogic.resetFailureToast(null, null));
+    return;
+  }
+  if (!res.ok) {
+    // Same toast as Tank filled: this is a refill, not a machine switch.
+    let error = null;
+    try {
+      const body = await res.json();
+      if (body && body.error) error = String(body.error);
+    } catch (parseErr) {
+      error = null;
+    }
+    showToast(DashboardLogic.resetFailureToast(res.status, error));
+    return;
+  }
+  try {
     await refreshStatus();
   } catch (err) {
-    showToast('Couldn\u2019t switch machines. Check the connection and try again.');
+    // The refill is saved; the next poll shows it.
   }
 });
 

@@ -129,21 +129,35 @@ def build_web_server(sim=False):
 
     Called from ``build_from_env`` once ``--sim`` is known, so a simulator
     run never opens the real profile, tank or shot history. A process gets
-    one server per set of state files: a second call returns the first, so
-    two tank or shot-history writers never share a file.
+    one open server per set of state files: a second call returns the first,
+    so two tank or shot-history writers never share a file. A second call
+    with a different WEB_HOST, WEB_PORT or SHOT_HISTORY_MAX raises
+    ``ValueError`` rather than quietly returning a server without them. Once
+    that server's stores are closed (the app shut down), a call builds a new
+    one.
     """
+    # Parse settings before anything opens a file or starts a writer.
+    host = os.environ.get("WEB_HOST", "0.0.0.0")
+    port = int(os.environ.get("WEB_PORT", 8080))
+    max_shots = _shot_history_max()
     profile_path, tank_path, shot_path = _state_paths(sim)
     key = tuple(
         os.path.abspath(os.path.expanduser(path))
         for path in (profile_path, tank_path, shot_path)
     )
     cached = _web_servers.get(key)
+    if cached is not None and _web_server_is_closed(cached):
+        del _web_servers[key]
+        cached = None
     if cached is not None:
+        wanted = (host, port, max_shots)
+        held = (cached.host, cached.port, _server_max_shots(cached))
+        if wanted != held:
+            raise ValueError(
+                "a dashboard on these state files is already open with "
+                f"WEB_HOST, WEB_PORT, SHOT_HISTORY_MAX = {held}, not {wanted}"
+            )
         return cached
-    # Parse settings before anything opens a file or starts a writer.
-    host = os.environ.get("WEB_HOST", "0.0.0.0")
-    port = int(os.environ.get("WEB_PORT", 8080))
-    max_shots = _shot_history_max()
     profiles = MachineProfileStore(
         state_path=profile_path,
         read_env=True,
@@ -169,6 +183,16 @@ def build_web_server(sim=False):
         cleanup.pop_all()
     _web_servers[key] = server
     return server
+
+
+def _web_server_is_closed(server: StatusServer) -> bool:
+    stores = (server.tank, server.shot_history)
+    return any(getattr(store, "closed", False) for store in stores)
+
+
+def _server_max_shots(server: StatusServer) -> Optional[int]:
+    history = server.shot_history
+    return None if history is None else history.max_shots
 
 
 # Mobile status dashboard, served on the local network. Set by ``main()``.

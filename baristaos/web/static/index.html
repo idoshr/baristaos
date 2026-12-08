@@ -882,6 +882,17 @@
     text-align: left;    white-space: pre-line;
   }
 
+  .calibration-hint {
+    margin: 8px 0 0;
+    padding: 8px 10px;
+    border-radius: 10px;
+    background: var(--alert);
+    color: var(--alert-ink);
+    font-size: 13px;
+    font-weight: 600;
+    line-height: 1.35;
+  }
+
   .state.offline .state-detail {
     color: var(--mute, var(--ink-faint));
   }
@@ -2121,6 +2132,7 @@
       <span class="stale-tag" id="stale-tag" hidden>Last seen</span>
     </div>
     <div class="state-body">
+      <p class="calibration-hint" id="calibration-hint" hidden></p>
       <div class="state-detail" id="state-detail">waiting for the machine</div>
       <div class="warm" id="warm" hidden>
         <div class="warm-track" aria-hidden="true"><i id="warm-fill"></i></div>
@@ -2385,7 +2397,7 @@ function setStateLabel(text) {
   if (el.textContent !== text) el.textContent = text;
 }
 
-function renderState(machine, pressure) {
+function renderState(machine, pressure, recent) {
   lastMachine = machine;
   const presentation = DashboardLogic.livePresentation(machine, headBar(pressure));
   flushDisplay = presentation.label === 'Water running';
@@ -2453,6 +2465,11 @@ function renderState(machine, pressure) {
     shotSeconds.className = '';
     document.getElementById('bb-time').className = 'bb-time';
   }
+
+  const hint = DashboardLogic.nowCalibrationHint(machine, recent);
+  const hintEl = document.getElementById('calibration-hint');
+  hintEl.hidden = !hint;
+  hintEl.textContent = hint || '';
 
   const boilerBar = DashboardLogic.boilerReading(pressure);
   const detailMachine = flushDisplay
@@ -2914,7 +2931,11 @@ function paintShot(detail, shot) {
   } else {
     charts = '<div class="history-meta">This shot was saved without a curve.</div>';
   }
-  detail.innerHTML = `<div class="history-meta">${bits.map(escapeHtml).join(' · ')}</div><div class="shot-charts">${charts}</div>`;
+  const calibration = DashboardLogic.shotCalibrationHint(shot);
+  const calibrationHtml = calibration
+    ? `<p class="calibration-hint">${escapeHtml(calibration)}</p>`
+    : '';
+  detail.innerHTML = `${calibrationHtml}<div class="history-meta">${bits.map(escapeHtml).join(' · ')}</div><div class="shot-charts">${charts}</div>`;
   const details = document.createElement('div');
   details.className = 'shot-details';
   DashboardLogic.shotDetailLines(shot).forEach(line => {
@@ -3388,7 +3409,7 @@ function renderToday(machine) {
 function render(data) {
   machineState = data.machine;
   applyMachineChrome(data.machine_profile, data.globals);
-  renderState(data.machine, data.pressure);
+  renderState(data.machine, data.pressure, data.shots && data.shots.recent);
   renderMeters(data.pressure);
   renderRecent(data.shots);
   renderToday(data.machine);
@@ -3465,6 +3486,7 @@ function paintOfflineChrome() {
     detailEl.hidden = false;
     document.getElementById('shot').hidden = true;
     document.getElementById('warm').hidden = true;
+    document.getElementById('calibration-hint').hidden = true;
     document.getElementById('brewbar').classList.remove('show');
   }
   document.getElementById('stale-tag').hidden = !stale || offline.replace;

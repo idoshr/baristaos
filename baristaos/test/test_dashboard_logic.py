@@ -1768,3 +1768,32 @@ class TestShotCard:
         ).read_text(encoding="utf-8")
         for label in ("Dose (g)", "Bean", "Grind", "Note", "Rating"):
             assert label in page
+
+
+class TestCalibrationHint:
+    def test_now_and_shot_views_name_the_bad_scale(self):
+        shot = call(
+            "logic.shotCalibrationHint(%s)"
+            % json.dumps({"volume_suspect": True, "ml": 710.9})
+        )
+        assert shot == "Flow calibration looks off. This shot volume is not reliable."
+        assert "pull" not in shot.lower()
+        idle = call(
+            "logic.nowCalibrationHint(%s, %s)"
+            % (
+                json.dumps({"volume_suspect": False, "shot": None}),
+                json.dumps([{"volume_suspect": True, "ml": 328.1}]),
+            )
+        )
+        assert idle == (
+            "Flow calibration looks off. The latest shot volume is not reliable."
+        )
+        assert "pull" not in idle.lower()
+        quiet = call(
+            "logic.nowCalibrationHint(%s, %s)"
+            % (
+                json.dumps({"volume_suspect": False}),
+                json.dumps([{"volume_suspect": False, "ml": 17.5}]),
+            )
+        )
+        assert quiet == ""

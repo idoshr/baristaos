@@ -30,6 +30,7 @@ from typing import Callable, Optional
 
 from baristaos.json_store import atomic_write_text, dumps_compact, load_with_backup
 from baristaos.state_home import expand_state_path
+from baristaos.volume_guard import shot_volume_suspect
 
 DEFAULT_STATE_PATH = "~/.baristaos/shot_history.json"
 
@@ -875,6 +876,9 @@ def _public_shot(shot: dict, with_samples: bool) -> dict:
         "peak_flow_mls": shot["peak_flow_mls"],
         "clock_synced": shot.get("clock_synced", True) is True,
         "simulated": shot.get("simulated") is True,
+        # Derived for the API. Not stored on the record, so loading a shot
+        # and saving a later one does not rewrite the older file entry.
+        "volume_suspect": shot_volume_suspect(shot.get("ml"), shot.get("samples")),
     }
     for key in _DETAIL_FIELDS:
         if key in shot:

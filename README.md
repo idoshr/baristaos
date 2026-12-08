@@ -152,6 +152,13 @@ pip3 install -e ".[pi,dht]"
 pip3 install -e .
 ```
 
+The first start writes `~/.baristaos/flow.json` with `pulses_per_liter`
+when that file is missing. The path is the home directory of the user
+the service runs as (`/home/keily/.baristaos/flow.json` on the current
+Pi). An existing file is kept, including across a reinstall of
+`/opt/baristaos`. Issue #21's installer is not in this repo yet. When
+it is built, it must write that file and must not replace it.
+
 On 32-bit Raspberry Pi OS (armv7l, including a Pi 4; check with
 `uname -m`), cbor2 6.x, which luma.core pulls in, has no wheel, and
 building it from source needs a Rust toolchain. The `[pi]` extra and
@@ -281,6 +288,11 @@ export DHT_ENABLE="True"          # Ambient DHT22/AM2302 sensor (GPIO)
 export DHT_PIN="4"                # BCM pin number for the DHT22
 
 export FLOW_SAMPLE_INTERVAL="0.005"  # Flow pulse sampling period, seconds
+# Pulses per litre. Unset uses ~/.baristaos/flow.json, then 5880.
+# A set value overrides the file for this process and does not replace it.
+export FLOW_PULSES_PER_LITER=""
+# Optional path. Unset is ~/.baristaos/flow.json for the service user.
+export FLOW_CALIBRATION_PATH=""
 
 # Pressure transducer output at 0 pressure and at full scale.
 # Defaults match a 5 V, 0.5–4.5 V sensor.
@@ -343,6 +355,15 @@ filter: a 3-sample median deletes pulses that are only one sample wide,
 and the shot volume under-reads. The render loop's 10 Hz alone would
 undersample an espresso shot. `/api/status` reports the measured
 `sample_hz`.
+
+The brew meter is the mini DC3-24V pulse sensor in the parts table.
+Its listing does not publish a pulses-per-litre figure. The code and
+the example below use 5880, which is one pulse per 0.170 ml. The
+dashboard flow rate uses a 1 second window, so the trace steps by
+0.17 ml/s. `hardware.yml` does not list this meter. Counts come from
+sampling ADS1115 channel A2 on a background thread. A pulse is one
+crossing of 2.5 V and 1.0 V. Further samples in the same high or low
+phase are not extra pulses.
 
 Home Assistant publishes run on a background thread with a 2 s connect
 timeout and a 3 s read timeout. A slow or unreachable server backs off

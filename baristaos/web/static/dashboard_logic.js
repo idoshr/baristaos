@@ -206,6 +206,27 @@
 
   // The chip already names the state, so this line does not repeat it.
   // During a shot the aim stays put; the live verdict is a separate line.
+  // Shown with the numbers, so a bad scale is not a quiet reading.
+  // "shot" is the product word. Two sentences, one for the open shot
+  // and one for the latest saved shot on the Now view.
+  function shotCalibrationHint(shot) {
+    if (!shot || shot.volume_suspect !== true) return "";
+    return "Flow calibration looks off. This shot volume is not reliable.";
+  }
+
+  function nowCalibrationHint(machine, recent) {
+    if (machine && machine.shot && machine.volume_suspect === true) {
+      return "Flow calibration looks off. This shot volume is not reliable.";
+    }
+    const latest = recent && recent.length ? recent[0] : null;
+    const saved = latest && latest.volume_suspect === true;
+    const idle = machine && machine.volume_suspect === true && !machine.shot;
+    if (saved || idle) {
+      return "Flow calibration looks off. The latest shot volume is not reliable.";
+    }
+    return "";
+  }
+
   function heroDetail(machine, boilerBar) {
     if (machine.shot) return "Aiming for 25 to 30 s";
     if (machine.state === "heating" && typeof boilerBar === "number") {
@@ -1210,5 +1231,7 @@
     shotRatio: shotRatio,
     shotDetailLines: shotDetailLines,
     shotFormDefaults: shotFormDefaults,
+    shotCalibrationHint: shotCalibrationHint,
+    nowCalibrationHint: nowCalibrationHint,
   };
 });

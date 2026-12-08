@@ -4,6 +4,11 @@ from time import localtime, monotonic
 from typing import Any, Callable, Optional
 
 from baristaos.shot_history import ShotHistory
+from baristaos.volume_guard import (
+    SUSPECT_HOLD_SECONDS,
+    SUSPECT_VOLUME_ML,
+    reading_is_high,
+)
 
 
 class MachineState:
@@ -261,6 +266,10 @@ class MachineStateClassifier:
         self._flow_sensor: Any = None
         self._shot_pulse_from: Optional[float] = None
         self._last_shot: Optional[dict] = None
+        # Live "this volume cannot be an espresso" flag. Cleared when the
+        # open pour and the previous saved volume are both plausible.
+        self._high_flow_since: Optional[float] = None
+        self._volume_suspect = False
         # Newest last; a short memory of recent pulls so the dashboard can
         # show whether the machine (or the grinder) is drifting.
         self._shot_history: list[dict] = []
@@ -396,6 +405,7 @@ class MachineStateClassifier:
 
             if self._shot_pulse_from is not None:
                 self._shot_seconds, self._shot_ml = self._measure_pulses(now)
+            self._note_volume_suspect(now, head_bar, reported_flow)
 
             state = self.state
 
@@ -643,6 +653,27 @@ class MachineStateClassifier:
         seconds = sensor.flowing_seconds(start, now, self.flow_gap_seconds)
         return seconds, ml
 
+    def _note_volume_suspect(self, now: float, head_bar, flow_mls) -> None:
+        """Latch the live flag from a sustained pour or an implausible volume."""
+        if reading_is_high(flow_mls, head_bar):
+            if self._high_flow_since is None:
+                self._high_flow_since = now
+            held = now - self._high_flow_since >= SUSPECT_HOLD_SECONDS
+        else:
+            self._high_flow_since = None
+            held = False
+        open_ml = self._shot_ml if self._shot_start is not None else 0.0
+        last_ml = 0.0
+        if self._last_shot is not None:
+            last_value = self._last_shot.get("ml")
+            if isinstance(last_value, (int, float)) and not isinstance(
+                last_value, bool
+            ):
+                last_ml = float(last_value)
+        self._volume_suspect = bool(
+            held or open_ml > SUSPECT_VOLUME_ML or last_ml > SUSPECT_VOLUME_ML
+        )
+
     def _take_shot_outcome(self, now: float) -> tuple:
         """Decide whether the open pull is a shot. Does not clear it."""
         if self._shot_pulse_from is not None:
@@ -799,4 +830,5 @@ class MachineStateClassifier:
                     "shots": self._shots_today,
                     "ml": round(self._ml_today, 1),
                 },
+                "volume_suspect": self._volume_suspect,
             }

@@ -92,12 +92,19 @@ class WaterFlowAnalogSensor(AnalogSensor):
     # Pulse timestamps kept for the shot timer. The 1 s block average above
     # stays what the chart and Home Assistant show; the shot uses the edges.
     PULSE_HISTORY_SECONDS = 600.0
-    # With a background sampler, ``read()`` raises once no sample has
-    # succeeded for this long, so the render loop marks the sensor faulty
-    # instead of serving a frozen volume and flow rate. A slow configured
-    # ``sample_interval`` stretches it to SAMPLER_STALE_PERIODS samples.
+    # With a background sampler, ``read()`` raises once the ADC has been
+    # failing and no sample has succeeded for this long, so the render loop
+    # marks the sensor faulty instead of serving a frozen volume and flow
+    # rate. The same limit applies once the sampler thread has died. A slow
+    # configured ``sample_interval`` stretches it to SAMPLER_STALE_PERIODS
+    # samples.
     SAMPLER_STALE_SECONDS = 1.0
     SAMPLER_STALE_PERIODS = 3
+    # A live sampler with no error is only slow: a conversion queued behind
+    # another reader on the I2C bus, or a busy Pi. It counts as stalled only
+    # after this long, so a healthy meter does not flap between ok and
+    # faulty, while a bus that hangs for good is still reported.
+    SAMPLER_STALL_SECONDS = 5.0
 
     def __init__(
         self,
@@ -393,15 +400,23 @@ class WaterFlowAnalogSensor(AnalogSensor):
         reference = self._sampler_started if last_ok is None else last_ok
         if last_ok is None and error is not None:
             raise RuntimeError(f"flow sampling failed: {error}")
-        if now - reference <= self._sampler_stale_seconds():
+        age = now - reference
+        if age <= self._sampler_stale_seconds():
             return
         if error is not None:
             raise RuntimeError(f"flow sampling failed: {error}")
+        thread = self._thread
+        alive = thread is not None and thread.is_alive()
+        if alive and age <= self._sampler_stall_seconds():
+            return
         raise RuntimeError("flow sampler stalled")
 
     def _sampler_stale_seconds(self) -> float:
         interval = self.sample_interval or 0.0
         return max(self.SAMPLER_STALE_SECONDS, self.SAMPLER_STALE_PERIODS * interval)
+
+    def _sampler_stall_seconds(self) -> float:
+        return max(self.SAMPLER_STALL_SECONDS, self._sampler_stale_seconds())
 
     @property
     def value(self):

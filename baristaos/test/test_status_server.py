@@ -1,3 +1,5 @@
+import os
+import tempfile
 import unittest
 from unittest import mock
 
@@ -263,6 +265,32 @@ class TestStatusServer(unittest.TestCase):
         # The dashboard shows "Couldn't save the refill" for any non-OK reply.
         self.assertEqual(response.status_code, 503)
         self.assertEqual(response.get_json()["error"], "refill not saved")
+
+    def test_a_refill_retried_after_a_failed_save_counts_once(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        tank = WaterTank(
+            state_path=os.path.join(directory.name, "tank.json"), save_interval=0.0
+        )
+        self.addCleanup(tank.close)
+        self.server.tank = tank
+        client = self.server.app.test_client()
+        headers = {"X-Espresso-Dashboard": "1"}
+        tank.update(0.0)
+        tank.update(250.0)
+        tank.save()
+        before = tank.refills
+        with mock.patch(
+            "baristaos.water_tank.atomic_write_json",
+            side_effect=OSError("I/O error"),
+        ):
+            failed = client.post("/api/tank/reset", headers=headers)
+        self.assertEqual(failed.status_code, 503)
+        self.assertEqual(tank.refills, before)
+        self.assertEqual(tank.used_ml, 250.0)
+        retried = client.post("/api/tank/reset", headers=headers)
+        self.assertEqual(retried.status_code, 200)
+        self.assertEqual(retried.get_json()["refills"], before + 1)
 
     def test_http_routes_serve_page_and_json(self):
         self.tick()

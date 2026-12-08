@@ -144,13 +144,75 @@ class TestWaterTankWriter(unittest.TestCase):
             with self.assertRaises(TankSaveError):
                 tank.reset()
 
-        # The refill stands in memory and the file still has the old count.
-        self.assertEqual(tank.used_ml, 0.0)
+        # The refill was undone, in memory and on disk alike.
+        self.assertEqual(tank.used_ml, 300.0)
+        self.assertEqual(tank.refills, 0)
         self.assertEqual(read(self.path)["used_ml"], 300.0)
 
-        # It was not marked as saved, so the next save writes it.
-        tank.save()
+        # The dashboard says "Try again". The retry counts one refill.
+        tank.reset()
+        saved = read(self.path)
+        self.assertEqual(saved["refills"], 1)
+        self.assertEqual(saved["used_ml"], 0.0)
+
+    def test_a_failed_refill_keeps_the_water_drawn_since(self):
+        tank = self.tank()
+        tank.update(0.0)
+        tank.update(300.0)
+        tank.flush()
+        started = threading.Event()
+        release = threading.Event()
+
+        def refills_fail(path, payload):
+            # Every payload that carries the refill fails; the undone state
+            # is written.
+            if payload["refills"]:
+                started.set()
+                release.wait(timeout=10)
+                raise OSError("card went away")
+            REAL_WRITE(path, payload)
+
+        with mock.patch("baristaos.water_tank.atomic_write_json", refills_fail):
+            thread, done, errors = run_in_thread(tank.reset)
+            self.assertTrue(started.wait(timeout=2))
+            # The render loop queues a newer state, which still carries the
+            # refill, while the refill's own write is on the card.
+            tank.update(320.0)
+            release.set()
+            thread.join(timeout=5)
+            tank.flush()
+        self.assertEqual(len(errors), 1)
+        self.assertIsInstance(errors[0], TankSaveError)
+        self.assertEqual(tank.refills, 0)
+        self.assertAlmostEqual(tank.used_ml, 320.0)
+        # The undone state is the last one queued, so it is what lands.
+        saved = read(self.path)
+        self.assertEqual(saved["refills"], 0)
+        self.assertAlmostEqual(saved["used_ml"], 320.0)
+
+    def test_reset_is_not_failed_by_a_newer_write(self):
+        tank = self.tank()
+        tank.update(0.0)
+        tank.flush()
+        calls = []
+
+        def newer_write_fails(path, payload):
+            calls.append(payload)
+            if payload["refills"] == 1 and payload["used_ml"] == 0.0:
+                # The render loop queues a newer state while the refill's
+                # own write is on the card. That newer write fails.
+                tank.update(50.0)
+                REAL_WRITE(path, payload)
+                return
+            raise OSError("card went away")
+
+        with mock.patch("baristaos.water_tank.atomic_write_json", newer_write_fails):
+            tank.reset()  # its own write landed: no error
+            with self.assertRaises(TankSaveError):
+                tank.flush()
+        self.assertEqual(tank.refills, 1)
         self.assertEqual(read(self.path)["refills"], 1)
+        self.assertEqual(len(calls), 2)
 
     def test_save_writes_now_and_skips_an_unchanged_counter(self):
         tank = self.tank(save_interval=3600.0)
@@ -324,8 +386,26 @@ class TestWaterTankWriter(unittest.TestCase):
         ):
             with self.assertRaises(TankSaveError):
                 tank.reset()
-        # A later save retries it.
-        tank.save()
+        # Undone, so the retry counts one refill.
+        self.assertEqual(tank.refills, 0)
+        tank.reset()
+        self.assertEqual(read(self.path)["refills"], 1)
+
+    def test_a_dead_writer_does_not_leave_saves_waiting(self):
+        tank = self.tank()
+        with mock.patch.object(tank, "_write_one", side_effect=RuntimeError("bug")):
+            with mock.patch("threading.excepthook"):
+                tank.update(0.0)
+                tank._writer.join(timeout=5)
+        self.assertFalse(tank._writer.is_alive())
+        # The lost write is reported, not waited on.
+        with self.assertRaises(TankSaveError):
+            tank.flush(timeout=1.0)
+        # Later saves are written inline and are seen as done.
+        tank.update(40.0)
+        tank.save(timeout=1.0)
+        self.assertEqual(read(self.path)["used_ml"], 40.0)
+        tank.reset(timeout=1.0)
         self.assertEqual(read(self.path)["refills"], 1)
 
 

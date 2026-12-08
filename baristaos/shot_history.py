@@ -376,6 +376,7 @@ class ShotHistory:
         self._generation = 0
         self._written = 0
         self._stop = False
+        self._closed = False
         self._writer = None
 
         self._load()
@@ -615,8 +616,14 @@ class ShotHistory:
                     raise TimeoutError("shot history write did not finish")
                 self._cv.wait(remaining)
 
+    @property
+    def closed(self) -> bool:
+        """True once :meth:`close` was called. Commits are not saved after."""
+        return self._closed
+
     def close(self) -> None:
         """Flush and stop the writer. Used by tests that delete the directory."""
+        self._closed = True
         self.flush()
         if self._writer is None:
             return

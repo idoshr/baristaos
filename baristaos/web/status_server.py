@@ -314,7 +314,8 @@ class StatusServer:
         try:
             self.tank.reset()
         except TankSaveError as error:
-            # The dashboard shows "Couldn't save the refill" for this.
+            # The dashboard shows "Couldn't save the refill. Try again" for
+            # this. reset() undid the refill, so the retry counts it once.
             print(error)
             return jsonify({"error": "refill not saved"}), 503
         return jsonify(self.tank.snapshot())
@@ -330,7 +331,8 @@ class StatusServer:
         try:
             self.tank.reset()
         except TankSaveError as error:
-            # Keep the refill flag set so the user can confirm again.
+            # Keep the refill flag set so the user can confirm again;
+            # reset() undid the refill, so that counts it once.
             print(error)
             return jsonify({"error": "refill not saved"}), 503
         state = self.profiles.clear_refill()

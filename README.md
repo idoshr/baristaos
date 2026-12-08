@@ -356,6 +356,8 @@ and the shot volume under-reads. The render loop's 10 Hz alone would
 undersample an espresso shot. `/api/status` reports the measured
 `sample_hz`.
 
+### Flow calibration
+
 The brew meter is the mini DC3-24V pulse sensor in the parts table.
 Its listing does not publish a pulses-per-litre figure. The code and
 the example below use 5880, which is one pulse per 0.170 ml. The

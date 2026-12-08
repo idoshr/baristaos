@@ -280,6 +280,7 @@ class MachineStateClassifier:
         self._today_stamp = localtime()[:3]
         self._shots_today = 0
         self._ml_today = 0.0
+        self._omitted_ml_today = 0.0
         self._restore_today_from_history()
 
     def update(
@@ -305,11 +306,12 @@ class MachineStateClassifier:
         """
         now = monotonic()
         if self.shot_history is not None and self.shot_history.observe_clock():
-            shots, ml = self.shot_history.totals_on_local_day(localtime()[:3])
+            shots, ml, omitted = self.shot_history.totals_on_local_day(localtime()[:3])
             with self._lock:
                 self._today_stamp = localtime()[:3]
                 self._shots_today = shots
                 self._ml_today = ml
+                self._omitted_ml_today = omitted
         reported_flow = flow_mls
         # Pulses only count on a sample that carries the meter. A failed flow
         # read passes none, and a flag left over from the last good sample
@@ -421,9 +423,10 @@ class MachineStateClassifier:
         """Set the daily tally from shots stamped on the current local day."""
         if self.shot_history is None:
             return
-        shots, ml = self.shot_history.totals_on_local_day(self._today_stamp)
+        shots, ml, omitted = self.shot_history.totals_on_local_day(self._today_stamp)
         self._shots_today = shots
         self._ml_today = ml
+        self._omitted_ml_today = omitted
 
     def close_open_pull(self) -> None:
         """Commit a qualifying open pull, or abandon one that is not a shot.
@@ -447,6 +450,7 @@ class MachineStateClassifier:
             self._today_stamp = today
             self._shots_today = 0
             self._ml_today = 0.0
+            self._omitted_ml_today = 0.0
 
     def _update_boiler_rate(self, boiler_bar: Optional[float], now: float) -> None:
         """Track the boiler's rate of change (bar/s) with light smoothing."""
@@ -695,7 +699,14 @@ class MachineStateClassifier:
         if len(self._shot_history) > self.SHOT_HISTORY_MAX:
             del self._shot_history[: len(self._shot_history) - self.SHOT_HISTORY_MAX]
         self._shots_today += 1
-        self._ml_today += self._shot_ml
+        suspect = (
+            self.shot_history is not None
+            and self.shot_history.open_volume_suspect(self._shot_ml)
+        )
+        if suspect:
+            self._omitted_ml_today += self._shot_ml
+        else:
+            self._ml_today += self._shot_ml
         return ("commit", self._last_shot["seconds"], self._last_shot["ml"])
 
     def _on_state_change(
@@ -829,6 +840,8 @@ class MachineStateClassifier:
                 "today": {
                     "shots": self._shots_today,
                     "ml": round(self._ml_today, 1),
+                    "omitted_ml": round(self._omitted_ml_today, 1),
+                    "volume_unreliable": self._omitted_ml_today > 0,
                 },
                 "volume_suspect": self._volume_suspect,
             }

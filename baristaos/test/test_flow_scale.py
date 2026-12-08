@@ -18,6 +18,7 @@ from baristaos.home_assistant import machine_states
 from baristaos.machine_state import MachineStateClassifier
 from baristaos.shot_history import ShotHistory
 from baristaos.volume_guard import shot_volume_suspect
+from baristaos.web.status_server import omit_unreliable_volume
 
 ROOT = Path(__file__).resolve().parents[2]
 FIXTURES = ROOT / "tests" / "fixtures"
@@ -166,6 +167,43 @@ class TestHomeAssistantCompatibility(unittest.TestCase):
                 "sensor.espresso_water_tank",
             ],
         )
+
+
+class TestUnreliableTotals(unittest.TestCase):
+    def test_the_day_keeps_the_count_and_drops_the_bad_volume(self):
+        history = ShotHistory(state_path=None, now=lambda: 1_733_000_000.0)
+        history.open()
+        history.sample(0.0, 12.0, 1.2, 12.0)
+        history.sample(3.0, 12.0, 1.2, 12.0)
+        history.commit(64.5, 710.9)
+        history.open()
+        history.sample(0.0, 9.0, 1.2, 1.2)
+        history.commit(36.7, 17.5)
+        count, ml, omitted = history.totals_on_local_day(
+            __import__("time").localtime(1_733_000_000.0)[:3]
+        )
+        self.assertEqual(count, 2)
+        self.assertAlmostEqual(ml, 17.5)
+        self.assertAlmostEqual(omitted, 710.9)
+
+    def test_the_tank_used_figure_leaves_out_the_omitted_volume(self):
+        tank = omit_unreliable_volume(
+            {
+                "used_ml": 1109.9,
+                "capacity_ml": 2000.0,
+                "remaining_ml": 890.1,
+                "percent": 44.5,
+                "shots_left": 24,
+                "refill_required": False,
+            },
+            710.9,
+        )
+        self.assertAlmostEqual(tank["used_ml"], 399.0)
+        self.assertTrue(tank["volume_unreliable"])
+        self.assertAlmostEqual(tank["remaining_ml"], 1601.0)
+        plain = omit_unreliable_volume({"used_ml": 40.0, "capacity_ml": 2000.0}, 0)
+        self.assertEqual(plain["used_ml"], 40.0)
+        self.assertNotIn("volume_unreliable", plain)
 
 
 class TestFlowCalibrationFile(unittest.TestCase):

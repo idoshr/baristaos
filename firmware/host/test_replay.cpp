@@ -1,0 +1,129 @@
+#include "barista/machine.hpp"
+#include "barista/thresholds.hpp"
+#include "doctest.h"
+#include "json_min.hpp"
+
+#include <cmath>
+#include <fstream>
+#include <map>
+#include <sstream>
+#include <string>
+
+namespace {
+
+struct Sample {
+  double t;
+  double head;
+  double boiler;
+  double flow;
+};
+
+struct Sequence {
+  std::string name;
+  std::vector<Sample> samples;
+};
+
+struct Clock {
+  int ms = 500000;
+  double now() const { return ms / 1000.0; }
+  void advance(double seconds) { ms += static_cast<int>(std::lround(seconds * 1000.0)); }
+};
+
+std::string read_file(const std::string& path) {
+  std::ifstream in(path);
+  REQUIRE(in.good());
+  std::ostringstream buffer;
+  buffer << in.rdbuf();
+  return buffer.str();
+}
+
+std::vector<Sequence> load_sequences(const std::string& path) {
+  const barista_json::Value root = barista_json::Parser(read_file(path)).parse();
+  std::vector<Sequence> sequences;
+  for (const auto& item : root.at("sequences").a) {
+    Sequence sequence;
+    sequence.name = item.at("name").s;
+    for (const auto& row : item.at("samples").a) {
+      REQUIRE(row.a.size() == 4);
+      sequence.samples.push_back(
+          Sample{row.a[0].n, row.a[1].n, row.a[2].n, row.a[3].n});
+    }
+    sequences.push_back(std::move(sequence));
+  }
+  return sequences;
+}
+
+// Same driver as TestAppartamentoWarmup.play: the first sample of a sequence
+// advances one second and adds no volume. Later samples add flow * dt.
+void play(barista::Machine& machine, Clock& clock, double& total, const Sequence& sequence,
+          std::vector<std::pair<double, std::string>>* states) {
+  bool first = true;
+  double previous = 0.0;
+  for (const Sample& sample : sequence.samples) {
+    if (first) {
+      clock.advance(1.0);
+      first = false;
+    } else {
+      const double dt = sample.t - previous;
+      clock.advance(dt);
+      total += sample.flow * dt;
+    }
+    previous = sample.t;
+    barista::Reading reading;
+    reading.head_bar = sample.head;
+    reading.boiler_bar = sample.boiler;
+    reading.flow_mls = sample.flow;
+    reading.total_ml = total;
+    const barista::MachineState state = machine.update(clock.now(), reading);
+    if (states) states->emplace_back(sample.t, barista::state_id(state));
+  }
+}
+
+}  // namespace
+
+TEST_CASE("thresholds match the names the Python classifier publishes") {
+  CHECK(barista::BREW_FLOW_MLS == doctest::Approx(0.3));
+  CHECK(barista::FLOW_BREW_DEBOUNCE_SECONDS == doctest::Approx(1.0));
+  CHECK(barista::BREW_HEAD_BAR == doctest::Approx(2.0));
+  CHECK(barista::MACHINE_ON_HEAD_BAR == doctest::Approx(0.5));
+  CHECK(barista::READY_MIN_BAR == doctest::Approx(0.8));
+  CHECK(barista::state_label(barista::MachineState::Heating) == std::string("Heating"));
+  CHECK(barista::state_label(barista::MachineState::Brewing) == std::string("Shot running"));
+}
+
+TEST_CASE("appartamento replay: fill is not a shot, warm-up is never brewing") {
+  const char* path = "contracts/replay/appartamento_2026_12_08.json";
+  std::ifstream probe(path);
+  if (!probe.good()) path = "../../contracts/replay/appartamento_2026_12_08.json";
+  const auto sequences = load_sequences(path);
+  REQUIRE(sequences.size() == 4);
+
+  barista::Machine machine;
+  Clock clock;
+  double total = 0.0;
+  std::vector<std::pair<double, std::string>> states;
+  play(machine, clock, total, sequences[0], &states);
+  play(machine, clock, total, sequences[1], &states);
+  play(machine, clock, total, sequences[2], &states);
+
+  std::map<double, std::string> by_t;
+  bool saw_brewing = false;
+  for (const auto& item : states) {
+    by_t[item.first] = item.second;
+    if (item.second == "brewing") saw_brewing = true;
+  }
+  CHECK(by_t[10] == "off");
+  CHECK(by_t[85] == "heating");
+  CHECK(by_t[213] == "heating");
+  CHECK(by_t[498] == "heating");
+  CHECK(by_t[531] == "ready");
+  CHECK_FALSE(saw_brewing);
+  CHECK(machine.saved().empty());
+
+  play(machine, clock, total, sequences[3], nullptr);
+  REQUIRE(machine.saved().size() == 1);
+  CHECK(machine.saved()[0].seconds == doctest::Approx(36.7).epsilon(0.001));
+  CHECK(machine.saved()[0].ml == doctest::Approx(17.5).epsilon(0.001));
+  CHECK(machine.state() == barista::MachineState::Ready);
+  CHECK_FALSE(machine.shot_open());
+}

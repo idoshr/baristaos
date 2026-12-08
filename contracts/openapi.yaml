@@ -1,0 +1,179 @@
+openapi: 3.0.3
+info:
+  title: BaristaOS
+  version: "1"
+  description: >
+    The status and shot endpoints the dashboard already polls. BaristaOS Lite
+    will serve the same paths. This file is checked against the Pi server's
+    responses in baristaos/test/test_contracts.py.
+paths:
+  /api/status:
+    get:
+      summary: Live machine, sensors, tank and recent shots.
+      responses:
+        "200":
+          description: One poll of the machine.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Status"
+  /api/shots:
+    get:
+      summary: Saved shots, newest first, without curves.
+      parameters:
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            minimum: 0
+      responses:
+        "200":
+          description: The shot list.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ShotList"
+  /api/shots/{id}:
+    get:
+      summary: One saved shot, including its curve.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+            minimum: 1
+      responses:
+        "200":
+          description: The shot record.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Shot"
+components:
+  schemas:
+    ShotSample:
+      type: object
+      additionalProperties: false
+      required: [t, head_bar, boiler_bar, flow_mls]
+      properties:
+        t:
+          type: number
+        head_bar:
+          type: number
+          nullable: true
+        boiler_bar:
+          type: number
+          nullable: true
+        flow_mls:
+          type: number
+          nullable: true
+    ShotSummary:
+      type: object
+      required: [id, started_at, seconds, ml]
+      properties:
+        id:
+          type: integer
+        started_at:
+          type: string
+        seconds:
+          type: number
+        ml:
+          type: number
+        peak_head_bar:
+          type: number
+          nullable: true
+        peak_boiler_bar:
+          type: number
+          nullable: true
+        peak_flow_mls:
+          type: number
+          nullable: true
+        clock_synced:
+          type: boolean
+        simulated:
+          type: boolean
+    Shot:
+      allOf:
+        - $ref: "#/components/schemas/ShotSummary"
+        - type: object
+          required: [samples]
+          properties:
+            samples:
+              type: array
+              items:
+                $ref: "#/components/schemas/ShotSample"
+    ShotList:
+      type: object
+      required: [count, shots]
+      properties:
+        count:
+          type: integer
+          minimum: 0
+        shots:
+          type: array
+          items:
+            $ref: "#/components/schemas/ShotSummary"
+    StatusShots:
+      type: object
+      description: The short list embedded in GET /api/status. Curves stay on GET /api/shots/{id}.
+      required: [count, recent]
+      properties:
+        count:
+          type: integer
+          minimum: 0
+        recent:
+          type: array
+          items:
+            $ref: "#/components/schemas/ShotSummary"
+    Machine:
+      type: object
+      required: [state, label]
+      properties:
+        state:
+          type: string
+          enum: [off, heating, ready, brewing, steaming, overpressure, unknown]
+        label:
+          type: string
+        severity:
+          type: string
+        since_seconds:
+          type: number
+        boiler_rate:
+          type: number
+        shot:
+          nullable: true
+        last_shot:
+          nullable: true
+        history:
+          type: array
+        today:
+          type: object
+    Status:
+      type: object
+      required: [pressure, flow, machine, shots]
+      properties:
+        pressure:
+          type: array
+          items:
+            type: object
+        flow:
+          type: array
+          items:
+            type: object
+        other:
+          type: array
+        uptime:
+          type: number
+        window_seconds:
+          type: number
+        machine:
+          $ref: "#/components/schemas/Machine"
+        tank:
+          type: object
+        machine_profile:
+          type: object
+        globals:
+          type: object
+        shots:
+          $ref: "#/components/schemas/StatusShots"

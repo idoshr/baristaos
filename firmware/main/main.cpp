@@ -1,0 +1,95 @@
+#include "barista/display.hpp"
+#include "barista/machine.hpp"
+#include "barista/now_screen.hpp"
+#include "barista/sensors.hpp"
+
+#include "esp_log.h"
+#include "esp_timer.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#include "lvgl.h"
+
+#include <cstdio>
+
+namespace {
+
+constexpr const char* kTag = "lite";
+
+void lvgl_tick(void* arg) {
+  (void)arg;
+  lv_tick_inc(2);
+}
+
+void push_view(const barista::Machine& machine, const barista::Pressures& pressure) {
+  NowView view{};
+  view.label = machine.label();
+  view.head_bar = pressure.head_bar;
+  view.boiler_bar = pressure.boiler_bar;
+  view.show_timer = machine.state() == barista::MachineState::Brewing;
+  view.seconds = machine.shot_seconds();
+  static char detail[48];
+  if (machine.state() == barista::MachineState::Heating) {
+    std::snprintf(detail, sizeof(detail), "%.1f of 0.8 bar", pressure.boiler_bar);
+    view.detail = detail;
+  } else if (view.show_timer) {
+    view.detail = "Shot running";
+  } else {
+    view.detail = "";
+  }
+  static double curve[480];
+  const auto& points = machine.curve();
+  int count = static_cast<int>(points.size());
+  if (count > 480) count = 480;
+  const int start = static_cast<int>(points.size()) - count;
+  for (int i = 0; i < count; ++i) curve[i] = points[start + i].head_bar;
+  view.curve_head = curve;
+  view.curve_count = count;
+  now_screen_set(view);
+}
+
+}  // namespace
+
+extern "C" void app_main(void) {
+  ESP_LOGI(kTag, "BaristaOS Lite M1. No Wi-Fi. Hardware is not verified.");
+  const esp_err_t sensors = barista::sensors_start();
+  const esp_err_t panel = barista::display_start();
+  if (sensors != ESP_OK || panel != ESP_OK) {
+    ESP_LOGW(kTag, "sensor %s, panel %s", esp_err_to_name(sensors), esp_err_to_name(panel));
+  }
+
+  lv_init();
+  const esp_timer_create_args_t tick_args = {
+      .callback = lvgl_tick,
+      .arg = nullptr,
+      .dispatch_method = ESP_TIMER_TASK,
+      .name = "lvgl",
+      .skip_unhandled_events = true,
+  };
+  esp_timer_handle_t tick = nullptr;
+  esp_timer_create(&tick_args, &tick);
+  esp_timer_start_periodic(tick, 2000);
+
+  // The RGB framebuffer is flushed by the panel driver once LVGL has a
+  // display. Until the hardware is on the bench, the host SDL build is the
+  // screen we can look at. See firmware/sim.
+  now_screen_build();
+
+  barista::Machine machine;
+  while (true) {
+    const barista::Pressures pressure = barista::sensors_read_pressure();
+    const barista::Flow flow = barista::sensors_read_flow();
+    barista::Reading reading;
+    if (pressure.ok) {
+      reading.head_bar = pressure.head_bar;
+      reading.boiler_bar = pressure.boiler_bar;
+    }
+    if (flow.ok) {
+      reading.flow_mls = flow.ml_per_s;
+      reading.total_ml = flow.total_ml;
+    }
+    machine.update(esp_timer_get_time() / 1e6, reading);
+    push_view(machine, pressure);
+    lv_timer_handler();
+    vTaskDelay(pdMS_TO_TICKS(100));
+  }
+}

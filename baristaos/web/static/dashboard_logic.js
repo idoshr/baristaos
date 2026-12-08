@@ -199,7 +199,7 @@
     if (text === "Pressure high") return "alert";
     if (text === "Ready for a shot") return "ready";
     if (text === "No sensor reading") return "unknown";
-    if (text === "Warming up") return "heating";
+    if (text === "Heating") return "heating";
     if (text === "Off") return "off";
     return "quiet";
   }

@@ -100,8 +100,13 @@ class TestShotVersusFlush(unittest.TestCase):
             line for line in readme.splitlines() if line.startswith("| `brewing`")
         )
         self.assertIn("0.3 ml/s", brewing)
-        self.assertIn("4.5 bar", brewing)
+        self.assertIn("1 s", brewing)
+        self.assertIn("0.8 bar", brewing)
         self.assertIn("Shot running", brewing)
+        heating = next(
+            line for line in readme.splitlines() if line.startswith("| `heating`")
+        )
+        self.assertIn("Heating", heating)
         self.assertIn("5 ml", readme)
         self.assertIn("0.5 bar", readme)
         self.assertIn("10 s", readme)
@@ -161,12 +166,13 @@ class TestFlushFeedsTheTank(unittest.TestCase):
             item["bar"] for item in flushing["pressure"] if item["name"] == "Head"
         )
         self.assertLess(head_bar, 2.0)
-        self.assertEqual(flushing["machine"]["state"], "brewing")
+        # Flow without brew-band head pressure is not a shot running.
+        self.assertEqual(flushing["machine"]["state"], "ready")
         presented = _live_presentation(flushing["machine"], head_bar)
-        self.assertEqual(presented["label"], "Water running")
+        self.assertEqual(presented["label"], "Ready for a shot")
         self.assertFalse(presented["showShot"])
         self.assertFalse(presented["showTarget"])
-        self.assertNotIn("shot", presented["label"].lower())
+        self.assertNotEqual(presented["label"], "Shot running")
 
         head_adc.set(0.5)
         for _ in range(8):

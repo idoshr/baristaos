@@ -302,13 +302,13 @@ class TestClassifierRecording(unittest.TestCase):
 
         shot = self.history.get(1)
         self.assertIsNotNone(shot)
-        self.assertAlmostEqual(shot["seconds"], 26.0, places=1)
-        self.assertAlmostEqual(shot["ml"], 36.4, places=1)
+        self.assertAlmostEqual(shot["seconds"], 25.0, places=1)
+        self.assertAlmostEqual(shot["ml"], 35.0, places=1)
         self.assertEqual(shot["peak_head_bar"], 9.0)
         self.assertEqual(shot["peak_boiler_bar"], 1.2)
         self.assertEqual(shot["peak_flow_mls"], 1.4)
         self.assertEqual(shot["samples"][0]["t"], 0.0)
-        self.assertGreaterEqual(shot["samples"][-1]["t"], 26.0)
+        self.assertGreaterEqual(shot["samples"][-1]["t"], 25.0)
         self.assertTrue(all(point["head_bar"] == 9.0 for point in shot["samples"]))
         self.assertTrue(all(point["flow_mls"] == 1.4 for point in shot["samples"]))
         self.assertAlmostEqual(
@@ -322,7 +322,7 @@ class TestClassifierRecording(unittest.TestCase):
         snapshot = self.classifier.snapshot()
         self.assertEqual(snapshot["last_shot"], snapshot["history"][-1])
         self.assertEqual(set(snapshot["last_shot"]), {"seconds", "ml"})
-        self.assertAlmostEqual(snapshot["last_shot"]["seconds"], 26.0, places=1)
+        self.assertAlmostEqual(snapshot["last_shot"]["seconds"], 25.0, places=1)
         self.assertEqual(snapshot["today"]["shots"], 1)
 
     def test_short_blip_is_not_recorded(self):
@@ -352,15 +352,16 @@ class TestClassifierRecording(unittest.TestCase):
         self.settle(0.0, 1.2, total_ml=total)
 
         shot = self.history.get(1)
-        # Flowing samples only: the opening tick is the zero, then 3 + 4.
-        self.assertAlmostEqual(shot["seconds"], 7.0, places=1)
-        self.assertTrue(any(point["flow_mls"] == 0.0 for point in shot["samples"]))
+        # The pause is one shot. Zero flow is not brewing, so those samples
+        # stay out of both the duration and the curve.
+        self.assertAlmostEqual(shot["seconds"], 5.0, places=1)
+        self.assertTrue(all(point["flow_mls"] > 0.0 for point in shot["samples"]))
         self.assertGreater(shot["samples"][-1]["t"], shot["seconds"])
 
     def test_no_boiler_leaves_the_boiler_curve_empty(self):
         self.settle(0.0, 1.2)
         total = 0.0
-        for _ in range(5):
+        for _ in range(8):
             total += 1.4
             self.clock.advance(1.0)
             self.classifier.update(9.0, None, flow_mls=1.4, total_ml=total)

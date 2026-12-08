@@ -21,7 +21,7 @@ class MachineState:
     # reads it.
     LABELS = {
         OFF: "Off",
-        HEATING: "Warming up",
+        HEATING: "Heating",
         READY: "Ready for a shot",
         BREWING: "Shot running",
         STEAMING: "Steaming milk",
@@ -47,24 +47,21 @@ class MachineStateClassifier:
 
     The rules, in priority order:
 
-    * water moving through the group (flow above ``brew_flow_mls``) means a
-      shot is being pulled — a real pull always moves water past the inline
-      flow meter;
-    * head pressure in the brew band without flow is a shot only while the
-      line is still charged from recent flow (the pump just stopped, or the
-      puck blocked up mid-shot). At idle a heat-exchanger machine holds a
-      *static* brew-band pressure (thermal expansion of the HX water, sensor
-      zero offset), which is not a shot;
-    * head pressure at pump level (``pump_head_bar``, which static pressure
-      cannot reach) counts as a shot even without flow — a blocked puck —
-      but holding it for ``max_flowless_brew_seconds`` with no water moving
-      is a stuck or disconnected sensor, and the state falls back to what
-      the boiler reports (or to UNKNOWN when no boiler is fitted, so the
-      fault stays visible);
+    * a shot (``brewing``) needs brew-band head pressure and flow that has
+      stayed above ``brew_flow_mls`` for ``flow_brew_debounce_seconds``, and
+      the boiler already in the ready band. Head pressure with no flow is
+      never a shot: on a heat exchanger that pressure climbs on its own
+      while the machine heats;
+    * flow while the boiler is still below ``ready_min_bar`` is the power-on
+      fill. The state stays heating and no shot is opened. The water still
+      counts in the tank, because the tank follows the flow meter, not the
+      shot log;
     * a boiler that is not just low but *dropping fast* means steam is being
       drawn, which is what separates steaming from a cold-start heat-up;
     * boiler below ``ready_min_bar`` is heating, above ``ready_max_bar`` is an
-      over-pressure warning, and in between is ready to brew.
+      over-pressure warning, and in between is ready to brew. A cold boiler
+      with the group already pressurized (the machine has left off) is
+      heating too, not off.
 
     A state must persist for ``dwell_seconds`` before it is published, so a
     single noisy ADC sample cannot make the dashboard flicker between states.
@@ -78,15 +75,28 @@ class MachineStateClassifier:
     # Below this the boiler is not being held at all: the machine is off.
     OFF_BAR = 0.15
     # Typical E61 shot: the pump reaches well past 2 bar at the group.
-    # Beware: an idle heat-exchanger machine can sit just above this on
-    # static pressure (HX thermal expansion, sensor zero offset) — brew-band
-    # pressure alone is not a shot, see PRESSURE_HOLD_SECONDS.
+    # An idle heat exchanger sits here on static pressure too, so this
+    # threshold is only a shot when flow is also moving.
     BREW_HEAD_BAR = 2.0
-    # Head pressure only a running pump can produce against a blocked puck;
-    # static/idle pressure never gets here. Qualifies as a shot even without
-    # flow (the flow meter may see nothing through a fully clogged puck).
+    # Still accepted by the constructor. Pump-level head pressure without
+    # flow is not a shot.
     PUMP_HEAD_BAR = 4.5
+    # Real shots on the Appartamento (history shots 75 and 76) move about
+    # 1.0 to 1.4 ml/s, peaking at 1.36. Idle warm-up is 0.0 ml/s on every
+    # sample. The power-on fill is 1.2 to 5.6 ml/s, so the rate alone cannot
+    # separate a fill from a shot. 0.3 ml/s is above a dead meter and below
+    # both a shot and the fill.
     BREW_FLOW_MLS = 0.3
+    # The diagnostic log is 1 Hz. One sample above the threshold is a spike.
+    # Flow has to still be moving about a second later. A real shot holds
+    # that rate for half a minute; the fill is rejected by the cold boiler,
+    # not by this window.
+    FLOW_BREW_DEBOUNCE_SECONDS = 1.0
+    # Off baseline on that trace is 0.0 bar at the head. Once the machine is
+    # powered, static head sits at 2.1 to 2.4 bar while the boiler sensor is
+    # still 0. 0.5 bar is above noise and below that idle head, so warm-up
+    # is heating rather than off.
+    MACHINE_ON_HEAD_BAR = 0.5
     # When a flow meter is attached, "water is moving" is this many pulses
     # inside the window — not a ml/s rate, so a calibration constant cannot
     # turn one noise edge into a shot. The 1 s block average stays on the
@@ -95,12 +105,8 @@ class MachineStateClassifier:
     BREW_PULSE_WINDOW = 1.0
     # Gaps longer than this are pauses: they stay out of the recorded seconds.
     FLOW_GAP_SECONDS = 1.0
-    # How long brew-band head pressure counts as brewing after water stopped
-    # moving: the line is still charged right after the pump stops or the
-    # puck blocks up. Kept short — once the pressure is also below pump
-    # level the pump is genuinely off, and on machines whose static pressure
-    # sits in the brew band a long hold would pad every shot with a stale
-    # "Pulling shot" tail.
+    # Still accepted by the constructor. Head pressure after flow stops is
+    # not a shot, so this window no longer keeps "Shot running" up.
     PRESSURE_HOLD_SECONDS = 5.0
     # Steam boiler idle band for a heat-exchanger machine.
     READY_MIN_BAR = 0.8
@@ -108,10 +114,8 @@ class MachineStateClassifier:
     # Steam boiler pressure falling this fast (bar/second) means steam is
     # being drawn.
     STEAM_DROP_BAR_PER_S = 0.02
-    # Pump-level head pressure held this long with no water moving (counted
-    # from when the pump-level pressure first appears) is a stuck or
-    # disconnected sensor, not a shot: no real pull does nothing for 5
-    # minutes.
+    # Still accepted by the constructor. Head pressure with no flow is
+    # never a shot, so there is no flowless-shot clock to expire.
     MAX_FLOWLESS_BREW_SECONDS = 300.0
     # Recent pulls kept for the dashboard's duration strip. The persisted
     # log (shot_history.ShotHistory) is a separate, longer record.
@@ -133,6 +137,8 @@ class MachineStateClassifier:
         brew_head_bar: float = BREW_HEAD_BAR,
         pump_head_bar: float = PUMP_HEAD_BAR,
         brew_flow_mls: float = BREW_FLOW_MLS,
+        flow_brew_debounce_seconds: float = FLOW_BREW_DEBOUNCE_SECONDS,
+        machine_on_head_bar: float = MACHINE_ON_HEAD_BAR,
         brew_pulse_count: int = BREW_PULSE_COUNT,
         brew_pulse_window: float = BREW_PULSE_WINDOW,
         flow_gap_seconds: float = FLOW_GAP_SECONDS,
@@ -154,8 +160,8 @@ class MachineStateClassifier:
             off_bar: Boiler pressure below which the machine counts as off.
             brew_head_bar: Head pressure at/above which a shot may be in
                 progress (needs flow, or very recent flow, to count).
-            pump_head_bar: Head pressure only a running pump produces; a
-                shot even with no flow, until it proves to be a stuck sensor.
+            pump_head_bar: Accepted for compatibility. Pump-level head
+                pressure without flow is not a shot.
             brew_flow_mls: Flow rate (ml/s) at/above which a shot is in
                 progress when no flow meter is passing pulse times.
             brew_pulse_count: With a flow meter, pulses inside
@@ -168,13 +174,10 @@ class MachineStateClassifier:
             steam_drop_bar_per_s: Boiler fall rate that indicates steam use.
             dwell_seconds: How long a candidate state must hold before it is
                 published, to suppress flicker from noisy samples.
-            pressure_hold_seconds: How long brew-band head pressure counts
-                as brewing after water stopped moving.
-            max_flowless_brew_seconds: How long pump-level head pressure
-                held with no water moving (counted from when that pressure
-                first appears) may read as brewing before it is treated as
-                a sensor fault and the state falls back to the boiler's
-                state, or to UNKNOWN when no boiler is fitted.
+            pressure_hold_seconds: Accepted for compatibility. Head pressure
+                after the flow stops does not keep a shot running.
+            max_flowless_brew_seconds: Accepted for compatibility. Head
+                pressure with no flow is not a shot.
             shot_history: Optional log that receives each completed pull,
                 including the pressure and flow curves sampled while it ran.
                 None keeps the in-memory strip only. The log is updated
@@ -199,6 +202,8 @@ class MachineStateClassifier:
         self.brew_head_bar = brew_head_bar
         self.pump_head_bar = pump_head_bar
         self.brew_flow_mls = brew_flow_mls
+        self.flow_brew_debounce_seconds = flow_brew_debounce_seconds
+        self.machine_on_head_bar = machine_on_head_bar
         self.brew_pulse_count = brew_pulse_count
         self.brew_pulse_window = brew_pulse_window
         self.flow_gap_seconds = flow_gap_seconds
@@ -229,10 +234,8 @@ class MachineStateClassifier:
         # Last time real water movement was seen. Starts infinitely in the
         # past: static pressure present at start-up must not read as brewing.
         self._last_flow_at = float("-inf")
-        # When pump-level head pressure was first observed (a flowless-shot
-        # candidate); reset once water moves again or the pressure drops
-        # back below pump level.
-        self._pump_pressure_since: Optional[float] = None
+        self._flow_above_since: Optional[float] = None
+        self._flow_from_pulses = False
 
         self._shot_start: Optional[float] = None
         self._shot_seconds: float = 0.0
@@ -457,57 +460,65 @@ class MachineStateClassifier:
         if head_bar is None and boiler_bar is None:
             return MachineState.UNKNOWN
 
-        if flow_mls >= self.brew_flow_mls:
-            # Real water movement is the primary shot signal.
+        sustained = self._flow_is_sustained(flow_mls, now)
+        head_brewing = head_bar is not None and head_bar >= self.brew_head_bar
+        # A boiler that is not fitted does not block a shot. A boiler that
+        # is fitted and still below ready pressure does: that is warm-up
+        # or the power-on fill, not a shot.
+        boiler_ready = boiler_bar is None or boiler_bar >= self.ready_min_bar
+        # Head pressure on its own is never a shot. The power-on fill has
+        # real flow and a few bar at the head, but the boiler is still cold.
+        if sustained and head_brewing and boiler_ready:
             self._last_flow_at = now
-            self._pump_pressure_since = None
             return MachineState.BREWING
 
-        if head_bar is not None and head_bar >= self.brew_head_bar:
-            if head_bar >= self.pump_head_bar:
-                # Only a running pump builds this: a shot even without flow
-                # (water blocked by the puck). The stuck-sensor clock starts
-                # when pump-level pressure first appears — measured from the
-                # last flow it would already be expired for a pull started
-                # from idle — and a stuck or disconnected sensor would hold
-                # this branch forever, so past the limit trust the boiler
-                # instead (staying there until the pressure drops).
-                if self._pump_pressure_since is None:
-                    self._pump_pressure_since = now
-                elif now - self._pump_pressure_since >= self.max_flowless_brew_seconds:
-                    return self._thermal(boiler_bar, stuck=True)
-                return MachineState.BREWING
+        return self._thermal(boiler_bar, head_bar, flow_mls)
 
-            # Below pump level the stuck-sensor clock does not run.
-            self._pump_pressure_since = None
+    def _flow_is_sustained(self, flow_mls: float, now: float) -> bool:
+        """True once flow has stayed above the threshold for the debounce.
 
-            # Brew-band pressure just after water moved: the puck blocked up
-            # or the pump stopped and the line is still charged.
-            if now - self._last_flow_at <= self.pressure_hold_seconds:
-                return MachineState.BREWING
-
-            # Brew-band pressure with no recent flow is the machine idling on
-            # static pressure (HX thermal expansion, sensor zero offset), not
-            # a shot.
-            return self._thermal(boiler_bar)
-
-        self._pump_pressure_since = None
-        return self._thermal(boiler_bar)
-
-    def _thermal(self, boiler_bar: Optional[float], stuck: bool = False) -> str:
-        """Classify from the boiler alone; the fall-back when no shot is on.
-
-        With ``stuck`` set (a confirmed stuck head sensor) and no boiler
-        reading either, there is nothing to fall back on and the fault is
-        surfaced as UNKNOWN rather than a confident READY.
+        A meter already required two pulses inside one second. That is the
+        debounce for the pulse path. The one-second hold is for the plain
+        flow_rate_mls number, which a 1 Hz status log can spike once.
         """
-        if boiler_bar is None:
-            return MachineState.UNKNOWN if stuck else MachineState.READY
+        if self._flow_from_pulses:
+            if self._flow_above_since is None:
+                self._flow_above_since = now - self.flow_brew_debounce_seconds
+            return True
+        if flow_mls >= self.brew_flow_mls:
+            if self._flow_above_since is None:
+                self._flow_above_since = now
+            return (now - self._flow_above_since) >= self.flow_brew_debounce_seconds
+        self._flow_above_since = None
+        return False
 
-        if boiler_bar < self.off_bar:
+    def _thermal(
+        self,
+        boiler_bar: Optional[float],
+        head_bar: Optional[float],
+        flow_mls: float,
+    ) -> str:
+        """Classify when no shot is running.
+
+        A cold boiler with the group already pressurized, or with the pump
+        moving water, means the machine has left off and is heating. That
+        is the warm-up and the power-on fill.
+        """
+        powered = flow_mls >= self.brew_flow_mls or (
+            head_bar is not None and head_bar >= self.machine_on_head_bar
+        )
+        if boiler_bar is None:
+            # No boiler is fitted. High head with no flow is not a shot and
+            # not a warm-up; the boiler reading is what makes warm-up.
+            return MachineState.READY
+
+        if boiler_bar < self.off_bar and not powered:
             return MachineState.OFF
 
-        if self._boiler_rate <= -self.steam_drop_bar_per_s:
+        if (
+            boiler_bar >= self.off_bar
+            and self._boiler_rate <= -self.steam_drop_bar_per_s
+        ):
             return MachineState.STEAMING
 
         if boiler_bar < self.ready_min_bar:
@@ -598,10 +609,12 @@ class MachineStateClassifier:
         """
         sensor = self._flow_sensor
         if sensor is None:
+            self._flow_from_pulses = False
             return flow_mls
         flowing = (
             sensor.pulses_within(now, self.brew_pulse_window) >= self.brew_pulse_count
         )
+        self._flow_from_pulses = flowing
         if not flowing:
             return 0.0 if flow_mls is not None else None
         if flow_mls is None:

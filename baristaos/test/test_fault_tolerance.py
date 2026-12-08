@@ -94,10 +94,13 @@ class TestSensorFaults(unittest.TestCase):
         server.start = lambda: None
         app = BaristaOS(analog_devices=[head], web_server=server, render_interval=0)
         app.run(max_ticks=1)
-        self.assertEqual(classifier.state, "brewing")
+        # 9 bar at the head with no flow is not a shot.
+        self.assertNotEqual(classifier.state, "brewing")
+        self.assertIsNotNone(server.status_payload()["pressure"][0]["bar"])
 
         adc.fail = True
         app.run(max_ticks=1)
+        # The failed read is not reused as a pressure, and not as a shot.
         self.assertNotEqual(classifier.state, "brewing")
         self.assertIsNone(server.status_payload()["pressure"][0]["bar"])
 

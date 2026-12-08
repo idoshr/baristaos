@@ -132,7 +132,7 @@ class TestGlance:
 
     def test_each_state_has_its_own_pill_class(self):
         assert call("logic.pillKind('Off')") == "off"
-        assert call("logic.pillKind('Warming up')") == "heating"
+        assert call("logic.pillKind('Heating')") == "heating"
         assert call("logic.pillKind('Ready for a shot')") == "ready"
         assert call("logic.pillKind('Shot running')") == "live"
         assert call("logic.pillKind('Steaming milk')") == "live"
@@ -198,7 +198,7 @@ class TestGlance:
         assert aiming == "Aiming for 25 to 30 s"
         for phrase in (
             "Water running",
-            "Warming up",
+            "Heating",
             "Off for",
             "Ready for",
             "Steaming milk",
@@ -1086,7 +1086,7 @@ class TestWording:
         assert "border-radius: 50%" in dot
 
     def test_warming_pill_has_an_espresso_ring(self):
-        assert call("logic.pillKind('Warming up')") == "heating"
+        assert call("logic.pillKind('Heating')") == "heating"
         heating = _css_rule(self.page, ".state.heating .state-label")
         assert "border-color: var(--ink)" in heating
         ring = _css_rule(self.page, ".state.heating .state-label::before")

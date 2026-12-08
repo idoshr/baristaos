@@ -514,17 +514,18 @@ from the live readings, in this priority order:
 
 | State | Condition | Meaning |
 |-------|-----------|---------|
-| `brewing` | 2 pulses within 1 s, or flow ≥ 0.3 ml/s without a meter; or head ≥ 4.5 bar; or head ≥ 2 bar within 5 s of flow | "Shot running" |
+| `brewing` | Head ≥ 2 bar and the boiler at or above 0.8 bar, with flow ≥ 0.3 ml/s for 1 s, or 2 pulses within 1 s | "Shot running" |
 | `steaming` | Boiler falling faster than 0.02 bar/s | "Steaming milk" |
-| `off` | Boiler < 0.15 bar | "Off" — machine is not heating |
-| `heating` | Boiler < 0.8 bar | "Warming up" |
+| `off` | Boiler < 0.15 bar and the head is not already pressurized | "Off" |
+| `heating` | Machine has left off and the boiler is still below 0.8 bar | "Heating" |
 | `overpressure` | Boiler > 1.6 bar | "Pressure high. Check the pressurestat." |
 | `ready` | Boiler in the 0.8–1.6 bar band | "Ready for a shot" |
 
 A state must hold for 0.8 s before it is published, so one noisy ADC sample
 cannot make the dashboard flicker; `brewing` is the exception and is published
-immediately, so the shot timer starts on time. Every threshold is a constructor
-argument on `MachineStateClassifier` if your machine runs different pressures.
+as soon as flow has held for 1 s, so the shot timer starts on time. Every
+threshold is a constructor argument on `MachineStateClassifier` if your
+machine runs different pressures.
 
 While brewing, the classifier times the shot and measures its volume. With
 a flow meter, water is moving when 2 pulses arrive within 1 s. That does
@@ -532,10 +533,11 @@ not depend on pulses per litre, so one noise pulse is not flow. Recorded
 seconds run from the first of those pulses to the last, and a gap longer
 than 1 s is left out. Recorded millilitres are the pulses in that span,
 including the ones just before the state changed. The 1 s average is what
-the flow chart and Home Assistant show. Pump-level head pressure, or
-brew-band pressure within 5 s of flow, also publishes "Shot running". A
-saved shot also needs at least 2 s of flow, 5 ml, and a head peak at the
-brew threshold (2 bar). A flush or
+the flow chart and Home Assistant show. Head pressure on its own does not
+publish "Shot running", including the rise while a heat exchanger warms up.
+Flow before the boiler is up to pressure is the power-on fill: the tank
+counts that water and no shot is saved. A saved shot also needs at least
+2 s of flow, 5 ml, and a head peak at the brew threshold (2 bar). A flush or
 rinse with no brew pressure, and a backflush that barely moves water, update
 the tank and are not shots. A pause that stays above 0.5 bar is the same
 shot when flow returns within 10 s. Once the head vents, the next one is a
@@ -624,9 +626,9 @@ The page polls `GET /api/status` once per second:
   "flow": [{"name": "Brew", "recent_ml": 36.0, "total_ml": 128.4,
             "flow_rate_lpm": 0.108, "flow_rate_mls": 1.8, "sample_hz": 200.0,
             "window_seconds": 120.0, "chart": [0.0, 1.2]}],
-  "machine": {"state": "brewing", "label": "Shot running", "severity": "active",
+  "machine": {"state": "heating", "label": "Heating", "severity": "warn",
               "since_seconds": 12.4, "boiler_rate": 0.0,
-              "shot": {"seconds": 12.4, "ml": 22.1},
+              "shot": null,
               "last_shot": {"seconds": 27.0, "ml": 38.4},
               "history": [{"seconds": 27.0, "ml": 38.4}],
               "today": {"shots": 5, "ml": 183.4}},

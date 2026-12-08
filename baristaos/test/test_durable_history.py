@@ -285,10 +285,11 @@ class TestShotCommitLatency(unittest.TestCase):
                     total = 0.0
                     times = []
                     for _ in range(100):
-                        # Four samples: the opening one is the baseline, so
+                        # Five samples. The first only starts the flow
+                        # debounce, and the next is the volume baseline, so
                         # the recorded volume is 6 ml. That clears the 5 ml
                         # minimum, and the leaving update below is a commit.
-                        for _step in range(4):
+                        for _step in range(5):
                             total += 2.0
                             clock.advance(1.0)
                             classifier.update(9.0, 1.2, 2.0, total)

@@ -346,6 +346,23 @@
     return day + ", " + time;
   }
 
+  function recentAmount(value) {
+    const n = Math.round(Number(value) * 10) / 10;
+    if (!Number.isFinite(n)) return "0";
+    return Math.abs(n - Math.round(n)) < 0.05 ? String(Math.round(n)) : n.toFixed(1);
+  }
+
+  function recentFigure(seconds, ml) {
+    return recentAmount(seconds) + " s · " + recentAmount(ml) + " ml";
+  }
+
+  function lastShotLine(shot) {
+    if (!shot || typeof shot.seconds !== "number" || typeof shot.ml !== "number") {
+      return "";
+    }
+    return "Last shot " + recentFigure(shot.seconds, shot.ml);
+  }
+
   function recentTile(seconds, ml, windowLow, windowHigh) {
     const verdict = shotVerdict(seconds, windowLow, windowHigh);
     let label = "On target";
@@ -1170,6 +1187,8 @@
     refillControl: refillControl,
     shotWhenLine: shotWhenLine,
     recentTile: recentTile,
+    recentFigure: recentFigure,
+    lastShotLine: lastShotLine,
     recentRowsThatFit: recentRowsThatFit,
     allShotsLink: allShotsLink,
     flowBars: flowBars,

@@ -124,6 +124,16 @@ class MachineStateClassifier:
     # A saved shot has to have moved at least this much water. A backflush
     # and a short rinse fall under it.
     MIN_SHOT_ML = 5.0
+    # A pump event shorter than this, whose head never reaches the bar
+    # below, is a group flush. Shot 78 was 3.8 s at a peak of 2.73 bar.
+    # It is logged and not saved. A short shot that actually reaches
+    # brew pressure (peak at or above 3 bar) is still a shot.
+    FLUSH_MAX_SECONDS = 5.0
+    FLUSH_MAX_HEAD_BAR = 3.0
+    # A gap longer than this between two brewing samples is a stalled
+    # render loop, not a pause. A pause leaves the brewing candidate, so
+    # the next pour does not bridge across it.
+    STALL_GAP_SECONDS = 1.0
     # Head pressure at or below this means the group has vented. A new pull
     # after that is a new shot, not the rest of the previous one.
     SHOT_VENT_BAR = 0.5
@@ -260,6 +270,8 @@ class MachineStateClassifier:
         # millilitres then come from pulse timestamps, not the 1 s average.
         self._flow_sensor: Any = None
         self._shot_pulse_from: Optional[float] = None
+        # Last brewing sample, so a stalled loop can be told from a pause.
+        self._brew_sample_at: Optional[float] = None
         self._last_shot: Optional[dict] = None
         # Newest last; a short memory of recent pulls so the dashboard can
         # show whether the machine (or the grinder) is drifting.
@@ -326,6 +338,7 @@ class MachineStateClassifier:
             self._update_boiler_rate(boiler_bar, now)
             self._note_shot_head(head_bar)
             if self._suspension_ended(now, flow_mls, flow_known):
+                self._cover_to(now)
                 outcome = self._take_shot_outcome(now)
                 self._clear_open_shot()
             candidate = self._classify(head_bar, boiler_bar, flow_mls, now)
@@ -377,22 +390,28 @@ class MachineStateClassifier:
                     # Keep the volume baseline. Advance the clock so the
                     # outage is not later counted as flowing time.
                     self._shot_prev = now
+                self._bridge_stall(now)
                 self._sample_open_shot(
                     now,
                     head_bar,
                     boiler_bar,
                     reported_flow if flow_known and reported_flow is not None else 0.0,
                 )
-            elif (
-                self._shot_start is not None
-                and flow_known
-                and self._shot_prev is not None
-            ):
-                # Brewing has ended (or is about to) and the pull is still
-                # open. Advance the baseline so the pause is not counted as
-                # flowing time when water moves again.
-                self._shot_prev = now
-                self._shot_prev_ml = total_ml
+                self._brew_sample_at = now
+            else:
+                # Not brewing. Forget the last brew tick so a pause is not
+                # filled in as if the loop had stalled.
+                self._brew_sample_at = None
+                if (
+                    self._shot_start is not None
+                    and flow_known
+                    and self._shot_prev is not None
+                ):
+                    # Brewing has ended (or is about to) and the pull is still
+                    # open. Advance the baseline so the pause is not counted as
+                    # flowing time when water moves again.
+                    self._shot_prev = now
+                    self._shot_prev_ml = total_ml
 
             if self._shot_pulse_from is not None:
                 self._shot_seconds, self._shot_ml = self._measure_pulses(now)
@@ -426,6 +445,7 @@ class MachineStateClassifier:
             if self._shot_start is None:
                 outcome = None
             else:
+                self._cover_to(now)
                 outcome = self._take_shot_outcome(now)
                 self._clear_open_shot()
         self._close_recorded_shot(outcome)
@@ -590,6 +610,7 @@ class MachineStateClassifier:
         self._shot_head_vented = head_bar is None or (head_bar <= self.shot_vent_bar)
         self._shot_suspended_at = None
         self._shot_pulse_from = None
+        self._brew_sample_at = None
         if self._flow_sensor is not None:
             # The pulses that opened the gate are already behind this sample.
             self._shot_pulse_from = now - self.brew_pulse_window
@@ -603,6 +624,7 @@ class MachineStateClassifier:
         self._shot_head_vented = False
         self._shot_suspended_at = None
         self._shot_pulse_from = None
+        self._brew_sample_at = None
 
     @property
     def shot_is_open(self) -> bool:
@@ -643,6 +665,46 @@ class MachineStateClassifier:
         seconds = sensor.flowing_seconds(start, now, self.flow_gap_seconds)
         return seconds, ml
 
+    def _cover_to(self, now: float) -> None:
+        """Bring the curve up to this instant when a shot closes.
+
+        A stall since the last brewing sample is filled first. A pause has
+        already cleared that marker, so it is not painted in.
+        """
+        if (
+            self.shot_history is None
+            or self._shot_start is None
+            or self._brew_sample_at is None
+        ):
+            return
+        elapsed = now - self._shot_start
+        if now - self._brew_sample_at > self.STALL_GAP_SECONDS:
+            self.shot_history.bridge_stall(elapsed)
+        self.shot_history.extend_to(elapsed)
+
+    def _bridge_stall(self, now: float) -> None:
+        """Fill a hole left when the render loop stalled mid-shot.
+
+        Only when the previous sample was already brewing. A pause drops
+        out of that candidate, so the gap it leaves in the curve stays.
+        """
+        if (
+            self.shot_history is None
+            or self._shot_start is None
+            or self._brew_sample_at is None
+            or now - self._brew_sample_at <= self.STALL_GAP_SECONDS
+        ):
+            return
+        self.shot_history.bridge_stall(now - self._shot_start)
+
+    def _is_flush(self) -> bool:
+        peak = self._shot_peak_head
+        return (
+            peak is not None
+            and self._shot_seconds < self.FLUSH_MAX_SECONDS
+            and peak < self.FLUSH_MAX_HEAD_BAR
+        )
+
     def _take_shot_outcome(self, now: float) -> tuple:
         """Decide whether the open pull is a shot. Does not clear it."""
         if self._shot_pulse_from is not None:
@@ -655,6 +717,12 @@ class MachineStateClassifier:
             and peak >= self.brew_head_bar
         )
         if not qualifies:
+            return ("abandon",)
+        if self._is_flush() and peak is not None:
+            print(
+                "Group flush, not saved as a shot: "
+                f"{self._shot_seconds:.1f} s, peak head {peak:.2f} bar"
+            )
             return ("abandon",)
         self._last_shot = {
             "seconds": round(self._shot_seconds, 1),
@@ -700,6 +768,7 @@ class MachineStateClassifier:
             if self._can_defer_close(head_bar):
                 self._shot_suspended_at = now
             else:
+                self._cover_to(now)
                 outcome = self._take_shot_outcome(now)
                 self._clear_open_shot()
 

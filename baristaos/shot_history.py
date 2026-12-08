@@ -279,10 +279,35 @@ class _OpenShot:
         self.samples.append(point)
         self._last_stored_elapsed = elapsed_value
 
+    def bridge_stall(self, elapsed: float, interval: float, max_samples: int) -> None:
+        """Repeat the last stored reading across a hole longer than 1 s.
+
+        The render loop stalled while the shot was still brewing, so the
+        next real sample lands seconds later. Hold the last reading at
+        each ``interval`` until just before ``elapsed``. A pause is not
+        passed here: the classifier only calls this when the previous
+        tick was already brewing. One second is a slow tick, not a hole.
+        """
+        if not self.samples or interval <= 0:
+            return
+        last = self.samples[-1]
+        if elapsed - last["t"] <= 1.0 + 1e-9:
+            return
+        cursor = last["t"] + interval
+        while cursor < elapsed - interval * 0.5 and len(self.samples) < max_samples:
+            held = dict(last)
+            held["t"] = round(cursor, 2)
+            if held["t"] != self.samples[-1]["t"]:
+                self.samples.append(held)
+                self._last_stored_elapsed = held["t"]
+            cursor += interval
+
     def finish(self, shot_id: int, seconds: float, ml: float) -> dict:
         """Close the buffer into a shot record, keeping the final reading."""
+        # The closing extension can sit past the last raw reading. Do not
+        # put that older reading back on the end of the curve.
         if self.latest is not None and (
-            not self.samples or self.samples[-1]["t"] != self.latest["t"]
+            not self.samples or self.latest["t"] > self.samples[-1]["t"]
         ):
             self.samples.append(self.latest)
         return {
@@ -296,6 +321,23 @@ class _OpenShot:
             "samples": self.samples,
             "clock_synced": bool(self.clock_synced),
         }
+
+    def extend_to(self, elapsed: float) -> None:
+        """Repeat the last reading at ``elapsed`` when the curve ends early.
+
+        Used when a shot closes after the last stored point. A curve that
+        already reaches ``elapsed`` is left alone. This does not rewrite
+        ``seconds`` or ``ml``; those stay the pulse totals.
+        """
+        if not self.samples:
+            return
+        end = round(float(elapsed), 2)
+        if end <= self.samples[-1]["t"] + 0.05:
+            return
+        closing = dict(self.samples[-1])
+        closing["t"] = end
+        self.samples.append(closing)
+        self._last_stored_elapsed = end
 
 
 class ShotHistory:
@@ -419,6 +461,20 @@ class ShotHistory:
                 self.sample_interval,
                 self.max_samples,
             )
+
+    def bridge_stall(self, elapsed: float) -> None:
+        """Hold the last brewing reading across a stalled stretch."""
+        with self._lock:
+            if self._active is None:
+                return
+            self._active.bridge_stall(elapsed, self.sample_interval, self.max_samples)
+
+    def extend_to(self, elapsed: float) -> None:
+        """Hold the last reading out to ``elapsed`` if the curve ends sooner."""
+        with self._lock:
+            if self._active is None:
+                return
+            self._active.extend_to(elapsed)
 
     def commit(self, seconds: float, ml: float, wait: bool = True) -> Optional[dict]:
         """

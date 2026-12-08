@@ -103,7 +103,8 @@ void now_screen_build() {
   heat_bar = lv_bar_create(card);
   lv_obj_set_size(heat_bar, 220, 8);
   lv_bar_set_range(heat_bar, 0, 100);
-  lv_obj_set_style_bg_color(heat_bar, lv_color_hex(0xE4D9CC), LV_PART_MAIN);
+  // Dark enough to read on the card when the boiler is still at 0.
+  lv_obj_set_style_bg_color(heat_bar, lv_color_hex(0xC4B09A), LV_PART_MAIN);
   lv_obj_set_style_bg_color(heat_bar, lv_color_hex(kAcc), LV_PART_INDICATOR);
   lv_obj_set_style_radius(heat_bar, 4, LV_PART_MAIN);
   lv_obj_set_style_radius(heat_bar, 4, LV_PART_INDICATOR);

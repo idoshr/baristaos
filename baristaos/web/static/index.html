@@ -733,6 +733,12 @@
      the aim and the window live in the body. Colours are look C tokens
      so a later palette rebase does not rewrite these rules. */
   .state { padding: 14px 18px 10px; }
+  .state-since {
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--mute, var(--ink-faint));
+    font-variant-numeric: tabular-nums;
+  }
   .state-band {    display: flex;
     align-self: stretch;
     width: 100%;
@@ -905,13 +911,6 @@
     margin-left: 6px;
     white-space: nowrap;
   }
-  .volume-hint {
-    margin: 2px 0 0;
-    font-size: 12px;
-    font-weight: 600;
-    color: var(--notice);
-  }
-
   .state.offline .state-detail {
     color: var(--mute, var(--ink-faint));
   }
@@ -1717,6 +1716,17 @@
     text-overflow: ellipsis;
   }
   .history-meta .unreliable { color: var(--mute, var(--ink-faint)); }
+  .flow-unreliable .flow.line,
+  .flow-unreliable .flow.fill,
+  .flow-unreliable .flow.dot {
+    opacity: 0.35;
+  }
+  .flow-note {
+    margin: 4px 2px 0;
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--mute, var(--ink-faint));
+  }
 
   .shot-extra {
     flex: 1 0 100%;
@@ -2143,7 +2153,6 @@
   </div>
   </div>
   <p class="for-line" id="for-line" hidden></p>
-  <p class="volume-hint" id="volume-hint" hidden></p>
 </header>
 
 <div class="stack">
@@ -2155,6 +2164,7 @@
             class="alert-mark" id="alert-mark" aria-hidden="true" hidden>!</span><span
             id="state-label-text">Connecting…</span></span>
       </span>
+      <span class="state-since" id="state-since" hidden></span>
       <span class="stale-tag" id="stale-tag" hidden>Last seen</span>
     </div>
     <div class="state-body">
@@ -2508,10 +2518,18 @@ function renderState(machine, pressure, recent) {
     : machine;
   const detail = DashboardLogic.heroDetail(detailMachine, boilerBar);
   const detailEl = document.getElementById('state-detail');
+  const sinceEl = document.getElementById('state-since');
+  const sinceOnly = detail.indexOf('for ') === 0 && detail.indexOf('·') < 0;
   if (presentation.showShot) {
     detailEl.hidden = true;
+    sinceEl.hidden = true;
     document.getElementById('shot-aim').textContent = detail;
+  } else if (sinceOnly) {
+    sinceEl.hidden = false;
+    sinceEl.textContent = detail;
+    detailEl.hidden = true;
   } else {
+    sinceEl.hidden = true;
     detailEl.textContent = detail;
     detailEl.hidden = detail === "";
   }
@@ -2970,7 +2988,9 @@ function paintShot(detail, shot) {
     bits.push(escapeHtml(`${shot.peak_head_bar.toFixed(1)} bar`));
   }
   if (typeof shot.peak_flow_mls === 'number') {
-    bits.push(escapeHtml(`${shot.peak_flow_mls.toFixed(1)} ml/s`));
+    bits.push(suspect
+      ? '<span class="unreliable">?</span>'
+      : escapeHtml(`${shot.peak_flow_mls.toFixed(1)} ml/s`));
   }
   let charts = '';
   if (samples.length) {
@@ -2986,11 +3006,14 @@ function paintShot(detail, shot) {
         'bar', null,
       );
     }
-    charts += chartBlock(
+    const flowChart = chartBlock(
       'Flow', samples, 'flow_mls', 'flow',
       curveMax(samples, 'flow_mls', CURVE_FLOOR.flow_mls, shot.peak_flow_mls),
       'ml/s', null,
     );
+    charts += suspect
+      ? `<div class="flow-unreliable">${flowChart}<p class="flow-note">This line comes from the same pulses.</p></div>`
+      : flowChart;
   } else {
     charts = '<div class="history-meta">This shot was saved without a curve.</div>';
   }
@@ -3470,10 +3493,6 @@ function renderToday(machine) {
   const text = DashboardLogic.todayLine(machine.today, !!machine.shot);
   if (text == null) return;
   document.getElementById('tagline').textContent = text;
-  const hint = DashboardLogic.unreliableHint(machine.today);
-  const hintEl = document.getElementById('volume-hint');
-  hintEl.hidden = !hint;
-  hintEl.textContent = hint;
 }
 
 function render(data) {

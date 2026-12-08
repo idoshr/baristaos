@@ -143,6 +143,10 @@ git clone https://github.com/idoshr/baristaos.git
 cd baristaos
 
 # Pi and DHT drivers. `pip install .` and `pip install -e .` both work.
+# On armv7, cbor2 6.x has no wheel and its build needs Rust. The [pi]
+# extra pins cbor2<6. If pip still compiles the extension, force the
+# pure-Python build:
+#   CBOR2_BUILD_C_EXTENSION=0 pip3 install -e ".[pi,dht]"
 pip3 install -e ".[pi,dht]"
 
 # Same pins, including DHT: pip3 install -r requirements.txt
@@ -150,6 +154,12 @@ pip3 install -e ".[pi,dht]"
 # Web stack only, from this checkout
 pip3 install -e .
 ```
+
+On armv7 (Pi 2, Pi Zero, and the original Pi 3), cbor2 6.x has no wheel
+and the source build needs Rust. The `[pi]` extra and
+`requirements.txt` pin `cbor2<6`. If pip still tries to compile the
+extension, install with `CBOR2_BUILD_C_EXTENSION=0` so cbor2 stays on
+the pure-Python build.
 
 ## Running on boot
 

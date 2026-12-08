@@ -1250,6 +1250,20 @@ class TestDesktopGrid:
         assert "syncDeskRecent" in self.page
         assert "#history-card { grid-column" not in block
 
+    def test_shot_sheet_keeps_details_and_edit_form_under_the_charts(self):
+        # Edit swaps .shot-details for .shot-form. Both must sit under the
+        # charts on desktop, or the form jumps above them, out of view.
+        assert '<div class="shot-charts">${charts}</div>' in self.page
+        sheet = self.page[self.page.find("#shot-sheet { display: flex;") :]
+        sheet = sheet[: sheet.find("\n  }")]
+        charts = re.search(r"#shot-sheet \.shot-charts \{ order: (\d+); \}", sheet)
+        below = re.search(
+            r"#shot-sheet \.shot-details,\s*#shot-sheet \.shot-form \{ order: (\d+); \}",
+            sheet,
+        )
+        assert charts and below
+        assert int(below.group(1)) > int(charts.group(1))
+
 
 class TestTokens:
     """Look C spacing: tighter cards, heavier labels, a closer unit."""

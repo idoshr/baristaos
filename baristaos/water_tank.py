@@ -464,9 +464,19 @@ class WaterTank:
                 self._cv.notify_all()
 
     def _write_one(self, payload: dict, key: tuple, generation: int) -> None:
+        path = self.state_path
+        if path is None:
+            # The writer is only started once a path exists. If it is gone,
+            # there is nothing to write; record the generation so flush()
+            # does not wait on a file that was never requested.
+            with self._cv:
+                self._written = generation
+                self._saved_generation = generation
+                self._cv.notify_all()
+            return
         error: Optional[Exception] = None
         try:
-            atomic_write_json(self.state_path, payload)
+            atomic_write_json(path, payload)
         except Exception as caught:
             error = caught
         if error is not None:

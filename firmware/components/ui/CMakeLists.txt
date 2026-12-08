@@ -1,7 +1,7 @@
 idf_component_register(
     SRCS "now_screen.cpp"
     INCLUDE_DIRS "include"
-    REQUIRES lvgl__lvgl
+    REQUIRES lvgl__lvgl core
 )
 
 # The registry component is lvgl__lvgl. It includes lv_conf.h only when

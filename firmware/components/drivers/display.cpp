@@ -29,9 +29,7 @@ esp_err_t write_addr(uint8_t addr, uint8_t value) {
   i2c_master_dev_handle_t device = nullptr;
   esp_err_t err = i2c_master_bus_add_device(bus, &dev, &device);
   if (err != ESP_OK) return err;
-  err = i2c_master_transmit(device, &value, 1, 50);
-  i2c_master_bus_rm_device(device);
-  return err;
+  return i2c_master_transmit(device, &value, 1, 50);
 }
 
 }  // namespace

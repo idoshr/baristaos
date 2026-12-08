@@ -11,6 +11,7 @@ add_executable(barista_core_tests
 )
 target_include_directories(barista_core_tests PRIVATE
     ../components/core/include
+    ../components/ui/include
     third_party
 )
 target_compile_options(barista_core_tests PRIVATE -Wall -Wextra -Wpedantic)

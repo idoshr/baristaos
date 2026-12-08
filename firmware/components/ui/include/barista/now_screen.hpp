@@ -3,15 +3,24 @@
 // LVGL Now screen: state, shot timer, head and boiler, live curve.
 // No vendor logos. The word is "shot", never "pull".
 
+struct CurveSample {
+  double t;
+  double head_bar;
+};
+
 struct NowView {
   const char* label;
   const char* detail;
   double head_bar;
   double boiler_bar;
   double seconds;
-  bool show_timer;
-  const double* curve_head;
-  int curve_count;
+  double flow_mls;
+  double volume_ml;
+  bool brewing;
+  const CurveSample* live;
+  int live_count;
+  const CurveSample* last;
+  int last_count;
 };
 
 void now_screen_build();

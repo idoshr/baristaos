@@ -20,30 +20,43 @@ void lvgl_tick(void* arg) {
   lv_tick_inc(2);
 }
 
-void push_view(const barista::Machine& machine, const barista::Pressures& pressure) {
+void push_view(const barista::Machine& machine, const barista::Pressures& pressure,
+               float flow_mls) {
   NowView view{};
   view.label = machine.label();
   view.head_bar = pressure.head_bar;
   view.boiler_bar = pressure.boiler_bar;
-  view.show_timer = machine.state() == barista::MachineState::Brewing;
+  const float flow_for_view = flow_mls;
+  const bool brewing = machine.state() == barista::MachineState::Brewing;
+  view.brewing = brewing;
   view.seconds = machine.shot_seconds();
+  view.flow_mls = flow_for_view;
+  view.volume_ml = machine.shot_ml();
   static char detail[48];
   if (machine.state() == barista::MachineState::Heating) {
     std::snprintf(detail, sizeof(detail), "%.1f of 0.8 bar", pressure.boiler_bar);
     view.detail = detail;
-  } else if (view.show_timer) {
-    view.detail = "Shot running";
+  } else if (brewing) {
+    view.detail = "Aiming for 25 to 30 s";
   } else {
     view.detail = "";
   }
-  static double curve[480];
+  static CurveSample curve[480];
   const auto& points = machine.curve();
   int count = static_cast<int>(points.size());
   if (count > 480) count = 480;
   const int start = static_cast<int>(points.size()) - count;
-  for (int i = 0; i < count; ++i) curve[i] = points[start + i].head_bar;
-  view.curve_head = curve;
-  view.curve_count = count;
+  for (int i = 0; i < count; ++i) {
+    curve[i].t = points[start + i].t;
+    curve[i].head_bar = points[start + i].head_bar;
+  }
+  if (brewing) {
+    view.live = curve;
+    view.live_count = count;
+  } else {
+    view.last = curve;
+    view.last_count = count;
+  }
   now_screen_set(view);
 }
 
@@ -88,7 +101,7 @@ extern "C" void app_main(void) {
       reading.total_ml = flow.total_ml;
     }
     machine.update(esp_timer_get_time() / 1e6, reading);
-    push_view(machine, pressure);
+    push_view(machine, pressure, flow.ml_per_s);
     lv_timer_handler();
     vTaskDelay(pdMS_TO_TICKS(100));
   }

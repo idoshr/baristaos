@@ -1,3 +1,4 @@
+#include "barista/chart_scale.hpp"
 #include "barista/machine.hpp"
 #include "barista/thresholds.hpp"
 #include "doctest.h"
@@ -80,6 +81,14 @@ void play(barista::Machine& machine, Clock& clock, double& total, const Sequence
 }
 
 }  // namespace
+
+TEST_CASE("chart values clamp onto the 0 to 12 bar axis") {
+  CHECK(barista::clamp_chart_bar(-0.4) == doctest::Approx(0.0));
+  CHECK(barista::clamp_chart_bar(0.0) == doctest::Approx(0.0));
+  CHECK(barista::clamp_chart_bar(9.1) == doctest::Approx(9.1));
+  CHECK(barista::clamp_chart_bar(12.0) == doctest::Approx(12.0));
+  CHECK(barista::clamp_chart_bar(12.3) == doctest::Approx(12.0));
+}
 
 TEST_CASE("thresholds match the names the Python classifier publishes") {
   CHECK(barista::BREW_FLOW_MLS == doctest::Approx(0.3));

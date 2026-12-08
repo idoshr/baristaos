@@ -94,33 +94,33 @@ bool save_png_via_bmp(SDL_Renderer* renderer, const std::string& path) {
   return saved == 0;
 }
 
-void present(const barista::Machine& machine, double head, double boiler, const std::string& path) {
-  static double curve[120];
+void fill_curve(const barista::Machine& machine, CurveSample* out, int cap, int* count) {
   const auto& points = machine.curve();
-  int count = 0;
-  if (!points.empty()) {
-    const int step = std::max(1, static_cast<int>(points.size()) / 80);
-    for (size_t i = 0; i < points.size() && count < 80; i += step) {
-      curve[count++] = points[i].head_bar;
-    }
+  int n = static_cast<int>(points.size());
+  if (n > cap) n = cap;
+  for (int i = 0; i < n; ++i) {
+    out[i].t = points[i].t;
+    out[i].head_bar = points[i].head_bar;
   }
+  *count = n;
+}
+
+void present(const char* label, const char* detail, bool brewing, double head, double boiler,
+             double seconds, double flow, double volume, const CurveSample* live, int live_count,
+             const CurveSample* last, int last_count, const std::string& path) {
   NowView view{};
-  view.label = machine.label();
+  view.label = label;
+  view.detail = detail;
+  view.brewing = brewing;
   view.head_bar = head;
   view.boiler_bar = boiler;
-  view.show_timer = machine.state() == barista::MachineState::Brewing;
-  view.seconds = machine.shot_seconds();
-  static char detail[64];
-  if (machine.state() == barista::MachineState::Heating) {
-    std::snprintf(detail, sizeof(detail), "%.1f of 0.8 bar", boiler);
-    view.detail = detail;
-  } else if (view.show_timer) {
-    view.detail = "Aiming for 25 to 30 s";
-  } else {
-    view.detail = "";
-  }
-  view.curve_head = curve;
-  view.curve_count = count;
+  view.seconds = seconds;
+  view.flow_mls = flow;
+  view.volume_ml = volume;
+  view.live = live;
+  view.live_count = live_count;
+  view.last = last;
+  view.last_count = last_count;
   now_screen_set(view);
   for (int i = 0; i < 5; ++i) {
     lv_timer_handler();
@@ -132,7 +132,7 @@ void present(const barista::Machine& machine, double head, double boiler, const 
   if (!save_png_via_bmp(renderer, path)) {
     std::cerr << "screenshot failed for " << path << ": " << SDL_GetError() << "\n";
   } else {
-    std::cout << path << ".bmp " << machine.label() << "\n";
+    std::cout << path << ".bmp " << label << "\n";
   }
 }
 
@@ -157,13 +157,16 @@ int main(int argc, char** argv) {
   play_until(machine, clock, total, sequences[0], 0, 1e9, &head, &boiler);
   play_until(machine, clock, total, sequences[1], 0, 1e9, &head, &boiler);
   size_t warm = play_until(machine, clock, total, sequences[2], 0, 250, &head, &boiler);
-  present(machine, head, boiler, out_dir + "/lite-now-heating");
+  const double heat_head = head;
+  const double heat_boiler = boiler;
   play_until(machine, clock, total, sequences[2], warm, 540, &head, &boiler);
-  present(machine, head, boiler, out_dir + "/lite-now-ready");
+  const double ready_head = head;
+  const double ready_boiler = boiler;
 
   bool brewing = false;
   bool first = true;
   double previous = 0;
+  double shot_flow = 0;
   for (const Sample& sample : sequences[3].samples) {
     if (first) {
       clock.advance(1.0);
@@ -181,6 +184,7 @@ int main(int argc, char** argv) {
     machine.update(clock.now(), reading);
     head = sample.head;
     boiler = sample.boiler;
+    shot_flow = sample.flow;
     if (machine.state() == barista::MachineState::Brewing && machine.shot_seconds() >= 18.0) {
       brewing = true;
       break;
@@ -190,6 +194,36 @@ int main(int argc, char** argv) {
     std::cerr << "shot never reached 18 s, state " << machine.label() << "\n";
     return 1;
   }
-  present(machine, head, boiler, out_dir + "/lite-now-shot");
+  CurveSample live_curve[480];
+  int live_count = 0;
+  fill_curve(machine, live_curve, 480, &live_count);
+  const double shot_seconds = machine.shot_seconds();
+  const double shot_ml = machine.shot_ml();
+  char heat_detail[64];
+  std::snprintf(heat_detail, sizeof(heat_detail), "%.1f of 0.8 bar", heat_boiler);
+
+  // Finish the shot so the idle screens can show its curve, faded.
+  for (const Sample& sample : sequences[3].samples) {
+    if (sample.t <= previous) continue;
+    clock.advance(sample.t - previous);
+    total += sample.flow * (sample.t - previous);
+    previous = sample.t;
+    barista::Reading reading;
+    reading.head_bar = sample.head;
+    reading.boiler_bar = sample.boiler;
+    reading.flow_mls = sample.flow;
+    reading.total_ml = total;
+    machine.update(clock.now(), reading);
+  }
+  CurveSample last_curve[480];
+  int last_count = 0;
+  fill_curve(machine, last_curve, 480, &last_count);
+
+  present("Heating", heat_detail, false, heat_head, heat_boiler, 0, 0, 0, nullptr, 0, last_curve,
+          last_count, out_dir + "/lite-now-heating");
+  present("Ready for a shot", "", false, ready_head, ready_boiler, 0, 0, 0, nullptr, 0, last_curve,
+          last_count, out_dir + "/lite-now-ready");
+  present("Shot running", "Aiming for 25 to 30 s", true, head, boiler, shot_seconds, shot_flow,
+          shot_ml, live_curve, live_count, nullptr, 0, out_dir + "/lite-now-shot");
   return 0;
 }

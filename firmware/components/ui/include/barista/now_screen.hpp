@@ -17,6 +17,10 @@ struct NowView {
   double flow_mls;
   double volume_ml;
   bool brewing;
+  bool heating;
+  bool has_last_shot;
+  double last_shot_ml;
+  double last_shot_seconds;
   const CurveSample* live;
   int live_count;
   const CurveSample* last;

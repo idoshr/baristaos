@@ -29,7 +29,14 @@ void push_view(const barista::Machine& machine, const barista::Pressures& pressu
   const float flow_for_view = flow_mls;
   const bool brewing = machine.state() == barista::MachineState::Brewing;
   view.brewing = brewing;
+  view.heating = machine.state() == barista::MachineState::Heating;
   view.seconds = machine.shot_seconds();
+  if (!brewing && !view.heating && !machine.saved().empty()) {
+    const barista::SavedShot& last = machine.saved().back();
+    view.has_last_shot = true;
+    view.last_shot_ml = last.ml;
+    view.last_shot_seconds = last.seconds;
+  }
   view.flow_mls = flow_for_view;
   view.volume_ml = machine.shot_ml();
   static char detail[48];

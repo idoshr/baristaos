@@ -105,18 +105,23 @@ void fill_curve(const barista::Machine& machine, CurveSample* out, int cap, int*
   *count = n;
 }
 
-void present(const char* label, const char* detail, bool brewing, double head, double boiler,
-             double seconds, double flow, double volume, const CurveSample* live, int live_count,
+void present(const char* label, const char* detail, bool brewing, bool heating, double head,
+             double boiler, double seconds, double flow, double volume, bool has_last,
+             double last_ml, double last_seconds, const CurveSample* live, int live_count,
              const CurveSample* last, int last_count, const std::string& path) {
   NowView view{};
   view.label = label;
   view.detail = detail;
   view.brewing = brewing;
+  view.heating = heating;
   view.head_bar = head;
   view.boiler_bar = boiler;
   view.seconds = seconds;
   view.flow_mls = flow;
   view.volume_ml = volume;
+  view.has_last_shot = has_last;
+  view.last_shot_ml = last_ml;
+  view.last_shot_seconds = last_seconds;
   view.live = live;
   view.live_count = live_count;
   view.last = last;
@@ -219,11 +224,13 @@ int main(int argc, char** argv) {
   int last_count = 0;
   fill_curve(machine, last_curve, 480, &last_count);
 
-  present("Heating", heat_detail, false, heat_head, heat_boiler, 0, 0, 0, nullptr, 0, last_curve,
-          last_count, out_dir + "/lite-now-heating");
-  present("Ready for a shot", "", false, ready_head, ready_boiler, 0, 0, 0, nullptr, 0, last_curve,
-          last_count, out_dir + "/lite-now-ready");
-  present("Shot running", "Aiming for 25 to 30 s", true, head, boiler, shot_seconds, shot_flow,
-          shot_ml, live_curve, live_count, nullptr, 0, out_dir + "/lite-now-shot");
+  const barista::SavedShot& saved = machine.saved().back();
+  present("Heating", heat_detail, false, true, heat_head, heat_boiler, 0, 0, 0, false, 0, 0,
+          nullptr, 0, last_curve, last_count, out_dir + "/lite-now-heating");
+  present("Ready for a shot", "", false, false, ready_head, ready_boiler, 0, 0, 0, true, saved.ml,
+          saved.seconds, nullptr, 0, last_curve, last_count, out_dir + "/lite-now-ready");
+  present("Shot running", "Aiming for 25 to 30 s", true, false, head, boiler, shot_seconds,
+          shot_flow, shot_ml, false, 0, 0, live_curve, live_count, nullptr, 0,
+          out_dir + "/lite-now-shot");
   return 0;
 }

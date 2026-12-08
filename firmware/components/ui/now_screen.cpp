@@ -1,6 +1,7 @@
 #include "barista/now_screen.hpp"
 
 #include "barista/chart_scale.hpp"
+#include "barista/thresholds.hpp"
 
 #include "lvgl.h"
 
@@ -11,6 +12,8 @@ namespace {
 
 lv_obj_t* label_state = nullptr;
 lv_obj_t* label_detail = nullptr;
+lv_obj_t* label_summary = nullptr;
+lv_obj_t* heat_bar = nullptr;
 lv_obj_t* label_timer = nullptr;
 lv_obj_t* label_head = nullptr;
 lv_obj_t* label_idle = nullptr;
@@ -95,7 +98,41 @@ void now_screen_build() {
   label_detail = lv_label_create(card);
   lv_obj_set_style_text_font(label_detail, &lv_font_montserrat_14, 0);
   lv_label_set_text(label_detail, "");
-  lv_obj_align_to(label_detail, label_timer, LV_ALIGN_OUT_TOP_MID, 0, -4);
+  lv_obj_align_to(label_detail, label_state, LV_ALIGN_OUT_BOTTOM_MID, 0, 6);
+
+  heat_bar = lv_bar_create(card);
+  lv_obj_set_size(heat_bar, 220, 8);
+  lv_bar_set_range(heat_bar, 0, 100);
+  lv_obj_set_style_bg_color(heat_bar, lv_color_hex(0xE4D9CC), LV_PART_MAIN);
+  lv_obj_set_style_bg_color(heat_bar, lv_color_hex(kAcc), LV_PART_INDICATOR);
+  lv_obj_set_style_radius(heat_bar, 4, LV_PART_MAIN);
+  lv_obj_set_style_radius(heat_bar, 4, LV_PART_INDICATOR);
+  lv_obj_align_to(heat_bar, label_detail, LV_ALIGN_OUT_BOTTOM_MID, 0, 8);
+  lv_obj_add_flag(heat_bar, LV_OBJ_FLAG_HIDDEN);
+
+  label_summary = lv_obj_create(card);
+  lv_obj_set_height(label_summary, LV_SIZE_CONTENT);
+  lv_obj_set_width(label_summary, LV_SIZE_CONTENT);
+  lv_obj_set_flex_flow(label_summary, LV_FLEX_FLOW_ROW);
+  lv_obj_set_flex_align(label_summary, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER,
+                        LV_FLEX_ALIGN_CENTER);
+  lv_obj_set_style_pad_column(label_summary, 6, 0);
+  lv_obj_set_style_pad_all(label_summary, 0, 0);
+  lv_obj_set_style_bg_opa(label_summary, LV_OPA_TRANSP, 0);
+  lv_obj_set_style_border_width(label_summary, 0, 0);
+  lv_obj_remove_flag(label_summary, LV_OBJ_FLAG_SCROLLABLE);
+  lv_obj_align_to(label_summary, label_state, LV_ALIGN_OUT_BOTTOM_MID, 0, 8);
+  lv_obj_add_flag(label_summary, LV_OBJ_FLAG_HIDDEN);
+  lv_obj_t* summary_ml = lv_label_create(label_summary);
+  lv_obj_set_style_text_font(summary_ml, &lv_font_montserrat_14, 0);
+  lv_obj_t* summary_dot = lv_obj_create(label_summary);
+  lv_obj_set_size(summary_dot, 4, 4);
+  lv_obj_set_style_bg_color(summary_dot, lv_color_hex(kInk), 0);
+  lv_obj_set_style_radius(summary_dot, LV_RADIUS_CIRCLE, 0);
+  lv_obj_set_style_border_width(summary_dot, 0, 0);
+  lv_obj_set_style_pad_all(summary_dot, 0, 0);
+  lv_obj_t* summary_s = lv_label_create(label_summary);
+  lv_obj_set_style_text_font(summary_s, &lv_font_montserrat_14, 0);
 
   lv_obj_t* meters = lv_obj_create(screen);
   style_card(meters);
@@ -103,13 +140,17 @@ void now_screen_build() {
   lv_obj_align(meters, LV_ALIGN_TOP_RIGHT, 0, 42);
   lv_obj_set_flex_flow(meters, LV_FLEX_FLOW_COLUMN);
   lv_obj_set_flex_align(meters, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START);
-  lv_obj_set_style_pad_row(meters, 8, 0);
+  lv_obj_set_style_pad_row(meters, 14, 0);
 
   lv_obj_t* head_row = lv_obj_create(meters);
-  lv_obj_set_size(head_row, LV_PCT(100), 36);
+  lv_obj_set_width(head_row, LV_PCT(100));
+  lv_obj_set_height(head_row, LV_SIZE_CONTENT);
+  lv_obj_set_flex_flow(head_row, LV_FLEX_FLOW_ROW);
+  lv_obj_set_flex_align(head_row, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+  lv_obj_set_style_pad_column(head_row, 8, 0);
+  lv_obj_set_style_pad_all(head_row, 0, 0);
   lv_obj_set_style_bg_opa(head_row, LV_OPA_TRANSP, 0);
   lv_obj_set_style_border_width(head_row, 0, 0);
-  lv_obj_set_style_pad_all(head_row, 0, 0);
   lv_obj_remove_flag(head_row, LV_OBJ_FLAG_SCROLLABLE);
   label_head = lv_label_create(head_row);
   lv_obj_set_style_text_font(label_head, &lv_font_montserrat_28, 0);
@@ -117,7 +158,6 @@ void now_screen_build() {
   lv_obj_set_style_text_font(label_idle, &lv_font_montserrat_14, 0);
   lv_obj_set_style_text_color(label_idle, lv_color_hex(kIdle), 0);
   lv_label_set_text(label_idle, "idle");
-  lv_obj_align(label_idle, LV_ALIGN_LEFT_MID, 0, 16);
 
   label_boiler = lv_label_create(meters);
   lv_obj_set_style_text_font(label_boiler, &lv_font_montserrat_28, 0);
@@ -153,7 +193,21 @@ void now_screen_build() {
   lv_chart_set_type(chart, LV_CHART_TYPE_LINE);
   lv_chart_set_point_count(chart, kPointCount);
   lv_chart_set_range(chart, LV_CHART_AXIS_PRIMARY_Y, 0, 12 * kCountsPerBar);
-  lv_chart_set_div_line_count(chart, 4, 5);
+  // Horizontal lines at 0, 4, 8 and 12 bar. No vertical lines from the
+  // chart: a line at 30 s would sit on the right edge of the target band.
+  lv_chart_set_div_line_count(chart, 4, 0);
+  for (int sec = 10; sec <= 20; sec += 10) {
+    lv_obj_t* grid = lv_obj_create(plot);
+    lv_obj_set_pos(grid, kPlotW * sec / 40, 0);
+    lv_obj_set_size(grid, 1, kPlotH);
+    lv_obj_set_style_bg_color(grid, lv_color_hex(0xE4D9CC), 0);
+    lv_obj_set_style_bg_opa(grid, LV_OPA_COVER, 0);
+    lv_obj_set_style_border_width(grid, 0, 0);
+    lv_obj_set_style_radius(grid, 0, 0);
+    lv_obj_set_style_pad_all(grid, 0, 0);
+    lv_obj_remove_flag(grid, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_move_background(grid);
+  }
   lv_obj_set_style_bg_opa(chart, LV_OPA_TRANSP, 0);
   lv_obj_set_style_border_width(chart, 0, 0);
   lv_obj_set_style_pad_all(chart, 0, 0);
@@ -202,7 +256,33 @@ void now_screen_set(const NowView& view) {
   } else {
     lv_label_set_text(label_timer, "");
     lv_obj_add_flag(label_timer, LV_OBJ_FLAG_HIDDEN);
-    lv_obj_align_to(label_detail, label_state, LV_ALIGN_OUT_BOTTOM_MID, 0, 6);
+    lv_obj_align_to(label_detail, label_state, LV_ALIGN_OUT_BOTTOM_MID, 0, 8);
+  }
+
+  if (view.heating) {
+    const double span = barista::READY_MIN_BAR;
+    double fraction = span > 0.0 ? view.boiler_bar / span : 0.0;
+    if (fraction < 0.0) fraction = 0.0;
+    if (fraction > 1.0) fraction = 1.0;
+    lv_bar_set_value(heat_bar, static_cast<int>(std::lround(fraction * 100.0)), LV_ANIM_OFF);
+    lv_obj_remove_flag(heat_bar, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_align_to(heat_bar, label_detail, LV_ALIGN_OUT_BOTTOM_MID, 0, 8);
+  } else {
+    lv_obj_add_flag(heat_bar, LV_OBJ_FLAG_HIDDEN);
+  }
+
+  if (!view.brewing && !view.heating && view.has_last_shot) {
+    // Montserrat 14 has no middle dot, so the separator is a drawn dot.
+    lv_obj_t* summary_ml = lv_obj_get_child(label_summary, 0);
+    lv_obj_t* summary_s = lv_obj_get_child(label_summary, 2);
+    std::snprintf(line, sizeof(line), "Last shot %.1f ml", view.last_shot_ml);
+    lv_label_set_text(summary_ml, line);
+    std::snprintf(line, sizeof(line), "%.1f s", view.last_shot_seconds);
+    lv_label_set_text(summary_s, line);
+    lv_obj_remove_flag(label_summary, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_align_to(label_summary, label_state, LV_ALIGN_OUT_BOTTOM_MID, 0, 8);
+  } else {
+    lv_obj_add_flag(label_summary, LV_OBJ_FLAG_HIDDEN);
   }
 
   std::snprintf(line, sizeof(line), "Head  %.1f bar", view.head_bar);
@@ -213,7 +293,6 @@ void now_screen_set(const NowView& view) {
     lv_obj_add_flag(label_idle, LV_OBJ_FLAG_HIDDEN);
   } else {
     lv_obj_remove_flag(label_idle, LV_OBJ_FLAG_HIDDEN);
-    lv_obj_align_to(label_idle, label_head, LV_ALIGN_OUT_RIGHT_MID, 8, 2);
   }
 
   std::snprintf(line, sizeof(line), "Boiler  %.1f bar", view.boiler_bar);

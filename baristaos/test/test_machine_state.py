@@ -45,13 +45,21 @@ class TestMachineStateClassifier(unittest.TestCase):
     def test_overpressure_above_the_band(self):
         self.assertEqual(self.settle(0.0, 1.9), MachineState.OVERPRESSURE)
 
-    def test_brewing_starts_on_flow_and_holds_on_head_pressure(self):
+    def test_brewing_needs_sustained_flow_and_head_pressure(self):
         self.settle(0.0, 1.2)
+        # One sample of flow is not enough: it has to hold for the debounce.
+        self.assertNotEqual(
+            self.classifier.update(9.1, 1.2, flow_mls=1.4), MachineState.BREWING
+        )
+        self.clock.advance(1.0)
         self.assertEqual(
             self.classifier.update(9.1, 1.2, flow_mls=1.4), MachineState.BREWING
         )
-        # Pump off: the puck blocks up, the line stays charged — still a shot.
-        self.assertEqual(self.classifier.update(9.1, 1.2), MachineState.BREWING)
+        # Pump off, line still charged. Pressure with no flow is not a shot.
+        self.clock.advance(1.0)
+        self.classifier.update(9.1, 1.2)
+        self.clock.advance(1.0)
+        self.assertEqual(self.classifier.update(9.1, 1.2), MachineState.READY)
 
     def test_static_brew_band_pressure_is_not_a_shot(self):
         # An idle heat-exchanger machine sits just above the brew band on
@@ -63,58 +71,45 @@ class TestMachineStateClassifier(unittest.TestCase):
         self.assertIsNone(snapshot["last_shot"])
         self.assertIsNone(snapshot["shot"])
 
-    def test_brew_band_pressure_expires_after_the_hold_window(self):
+    def test_brew_band_pressure_with_no_flow_is_not_brewing(self):
         self.settle(0.0, 1.2)
         self.classifier.update(9.1, 1.2, flow_mls=1.4)
-        # Right after the water stops, brew-band pressure still reads brewing...
-        self.clock.advance(5.0)
-        self.assertEqual(self.classifier.update(2.2, 1.2), MachineState.BREWING)
-        # ...but past the hold window it is only static pressure again.
-        self.clock.advance(30.0)
-        self.classifier.update(2.2, 1.2)  # candidate flips to the boiler state
-        self.clock.advance(2.0)  # dwell so it is published
+        self.clock.advance(1.0)
+        self.assertEqual(
+            self.classifier.update(9.1, 1.2, flow_mls=1.4), MachineState.BREWING
+        )
+        # Flow stops. Head pressure on its own is not a shot, even right away.
+        self.clock.advance(1.0)
+        self.classifier.update(2.2, 1.2)
+        self.clock.advance(1.0)
         self.assertEqual(self.classifier.update(2.2, 1.2), MachineState.READY)
-        # No water moved, so nothing is recorded as a shot either.
         self.assertIsNone(self.classifier.snapshot()["last_shot"])
 
-    def test_pump_pressure_without_flow_falls_back_to_the_boiler(self):
-        # A pump working against a fully blocked puck builds pump-level
-        # pressure with the flow meter seeing nothing — even started from
-        # idle, that is a shot...
+    def test_pump_pressure_without_flow_is_not_a_shot(self):
+        # Head at pump level with the flow meter at zero is the warm-up of a
+        # heat exchanger, not a blocked puck and not a stuck sensor.
         self.settle(0.0, 1.2)
-        self.assertEqual(self.classifier.update(9.1, 1.2), MachineState.BREWING)
-        # ...but a sensor holding pump-level pressure for 5 minutes with no
-        # water moving is stuck, and the state falls back to the boiler's.
+        self.assertEqual(self.classifier.update(9.1, 1.2), MachineState.READY)
         self.clock.advance(301.0)
-        self.classifier.update(9.1, 1.2)  # candidate flips to the boiler state
-        self.clock.advance(2.0)  # dwell so it is published
         self.assertEqual(self.classifier.update(9.1, 1.2), MachineState.READY)
         self.assertIsNone(self.classifier.snapshot()["last_shot"])
+        self.assertIsNone(self.classifier.snapshot()["shot"])
 
-    def test_stuck_sensor_fault_clears_when_pressure_drops(self):
-        self.classifier.update(9.1, 1.2)
-        self.clock.advance(301.0)
-        self.classifier.update(9.1, 1.2)
-        self.clock.advance(2.0)
+    def test_head_pressure_without_flow_stays_ready_as_it_moves(self):
+        self.settle(0.0, 1.2)
         self.assertEqual(self.classifier.update(9.1, 1.2), MachineState.READY)
-
-        # The latch only releases when the pressure itself drops below pump
-        # level; a fresh pump-level episode is trusted again for a full
-        # window after that.
         self.clock.advance(1.0)
         self.assertEqual(self.classifier.update(2.2, 1.2), MachineState.READY)
         self.clock.advance(1.0)
-        self.assertEqual(self.classifier.update(9.1, 1.2), MachineState.BREWING)
+        self.assertEqual(self.classifier.update(9.1, 1.2), MachineState.READY)
 
-    def test_stuck_head_sensor_without_a_boiler_reads_unknown(self):
-        # Head-only setup: with no boiler to fall back on, a sensor holding
-        # pump-level pressure for 5 minutes with no water is reported as
-        # no reading, not as a confident ready.
+    def test_head_pressure_without_a_boiler_or_flow_is_not_a_shot(self):
+        # No boiler fitted, and no water moving. High head is not brewing
+        # and not a fault reading.
         self.classifier.update(9.1, None)
-        self.clock.advance(301.0)
-        self.classifier.update(9.1, None)  # candidate flips to UNKNOWN
-        self.clock.advance(2.0)  # dwell so it is published
-        self.assertEqual(self.classifier.update(9.1, None), MachineState.UNKNOWN)
+        self.clock.advance(1.0)
+        self.assertEqual(self.classifier.update(9.1, None), MachineState.READY)
+        self.assertIsNone(self.classifier.snapshot()["shot"])
 
     def test_shot_timer_excludes_a_pause_with_the_line_charged(self):
         self.settle(0.0, 1.2)
@@ -134,22 +129,17 @@ class TestMachineStateClassifier(unittest.TestCase):
             self.clock.advance(1.0)
             self.classifier.update(9.0, 1.2, flow_mls=1.4, total_ml=total)
 
-        # The recorded pull is the flowing time only (20 s of samples minus
-        # the opening tick), not 20 s plus the 8 s pause.
+        # Flow has to hold for 1 s before a shot starts, and the opening
+        # brewing sample adds no time. The 8 s pause, and the first second
+        # of flow after it, are not part of the recorded shot.
         shot = self.classifier.snapshot()["shot"]
         self.assertEqual(self.classifier.state, MachineState.BREWING)
-        self.assertAlmostEqual(shot["seconds"], 19.0, places=1)
-        self.assertAlmostEqual(shot["ml"], 26.6, places=1)
+        self.assertAlmostEqual(shot["seconds"], 17.0, places=1)
+        self.assertAlmostEqual(shot["ml"], 23.8, places=1)
 
-    def test_classifier_recovers_after_the_sensor_fault_clears(self):
-        self.classifier.update(9.1, 1.2)
-        self.clock.advance(301.0)
-        self.classifier.update(9.1, 1.2)
-        self.clock.advance(2.0)
-        self.assertEqual(self.classifier.update(9.1, 1.2), MachineState.READY)
-
-        # Sensor unplugged / pressure released: back to the ready band.
-        self.clock.advance(1.0)
+    def test_ready_machine_stays_ready_when_head_pressure_drops(self):
+        self.settle(9.1, 1.2)
+        self.assertEqual(self.classifier.state, MachineState.READY)
         self.assertEqual(self.settle(0.0, 1.2), MachineState.READY)
 
     def test_brewing_with_flow_never_falls_back_to_unknown(self):
@@ -159,10 +149,13 @@ class TestMachineStateClassifier(unittest.TestCase):
             self.classifier.update(9.0, 1.2, flow_mls=1.4, total_ml=0.0)
         self.assertEqual(self.classifier.state, MachineState.BREWING)
 
-    def test_brewing_on_flow_alone(self):
+    def test_flow_below_brew_pressure_is_not_a_shot(self):
+        # A group flush moves water at a fraction of a bar.
         self.settle(0.0, 1.2)
+        self.classifier.update(0.1, 1.2, flow_mls=1.8)
+        self.clock.advance(1.0)
         self.assertEqual(
-            self.classifier.update(0.1, 1.2, flow_mls=1.8), MachineState.BREWING
+            self.classifier.update(0.1, 1.2, flow_mls=1.8), MachineState.READY
         )
 
     def test_steaming_when_boiler_falls_fast(self):
@@ -192,8 +185,8 @@ class TestMachineStateClassifier(unittest.TestCase):
 
         shot = self.classifier.snapshot()["shot"]
         self.assertEqual(self.classifier.state, MachineState.BREWING)
-        self.assertAlmostEqual(shot["seconds"], 26.0, places=1)
-        self.assertAlmostEqual(shot["ml"], 36.4, places=1)
+        self.assertAlmostEqual(shot["seconds"], 25.0, places=1)
+        self.assertAlmostEqual(shot["ml"], 35.0, places=1)
 
         # Pump off: the shot closes and is kept as the last shot.
         self.settle(0.0, 1.2, total_ml=total)
@@ -201,8 +194,8 @@ class TestMachineStateClassifier(unittest.TestCase):
         # dwell window that keeps BREWING published after the pump stops.
         snapshot = self.classifier.snapshot()
         self.assertIsNone(snapshot["shot"])
-        self.assertAlmostEqual(snapshot["last_shot"]["seconds"], 26.0, places=1)
-        self.assertAlmostEqual(snapshot["last_shot"]["ml"], 36.4, places=1)
+        self.assertAlmostEqual(snapshot["last_shot"]["seconds"], 25.0, places=1)
+        self.assertAlmostEqual(snapshot["last_shot"]["ml"], 35.0, places=1)
 
     def test_short_blip_is_not_recorded_as_a_shot(self):
         self.settle(0.0, 1.2)
@@ -227,7 +220,7 @@ class TestMachineStateClassifier(unittest.TestCase):
             self.pull(seconds)
 
         history = self.classifier.snapshot()["history"]
-        self.assertEqual([shot["seconds"] for shot in history], [26.0, 23.0, 28.0])
+        self.assertEqual([shot["seconds"] for shot in history], [25.0, 22.0, 27.0])
         self.assertEqual(self.classifier.snapshot()["last_shot"], history[-1])
 
     def test_shot_history_is_capped(self):
@@ -239,7 +232,7 @@ class TestMachineStateClassifier(unittest.TestCase):
         # Oldest first, and the cap trims from the front.
         self.assertEqual(
             [shot["seconds"] for shot in history],
-            [26.0] * MachineStateClassifier.SHOT_HISTORY_MAX,
+            [25.0] * MachineStateClassifier.SHOT_HISTORY_MAX,
         )
 
     def test_daily_tally_counts_completed_pulls(self):
@@ -248,8 +241,8 @@ class TestMachineStateClassifier(unittest.TestCase):
 
         today = self.classifier.snapshot()["today"]
         self.assertEqual(today["shots"], 2)
-        # 26 s and 23 s of flowing time at 1.4 ml/s: the pull volumes only.
-        self.assertAlmostEqual(today["ml"], (26.0 + 23.0) * 1.4, places=1)
+        # 25 s and 22 s of flowing time at 1.4 ml/s: the shot volumes only.
+        self.assertAlmostEqual(today["ml"], (25.0 + 22.0) * 1.4, places=1)
 
     def test_daily_tally_resets_at_local_midnight(self):
         self.pull(27)

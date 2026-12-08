@@ -65,6 +65,7 @@ class TestStatusServer(unittest.TestCase):
         # module-level `monotonic` import.
         self.patchers = [
             mock.patch("baristaos.web.status_server.monotonic", self.clock),
+            mock.patch("baristaos.machine_state.monotonic", self.clock),
             mock.patch(
                 "baristaos.analog_sensor.water_flow_sensor.monotonic", self.clock
             ),

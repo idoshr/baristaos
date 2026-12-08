@@ -140,6 +140,7 @@ class TestProductLanguage:
         assert not FORBIDDEN.search(_without_allowed(labels))
         assert MachineState.LABELS[MachineState.READY] == "Ready for a shot"
         assert MachineState.LABELS[MachineState.BREWING] == "Shot running"
+        assert MachineState.LABELS[MachineState.HEATING] == "Heating"
         assert MachineState.LABELS[MachineState.OFF] == "Off"
         assert (
             MachineState.LABELS[MachineState.OVERPRESSURE]
@@ -166,3 +167,15 @@ class TestProductLanguage:
             "BaristaOS Water Tank",
         ]
         assert MachineState.LABELS[MachineState.UNKNOWN] == "No sensor reading"
+        heating = machine_states(
+            {
+                "state": "heating",
+                "label": "Heating",
+                "severity": "warn",
+                "shot": None,
+            },
+            {"remaining_ml": 1500, "used_ml": 500, "percent": 75},
+        )
+        assert heating[0].state == "heating"
+        assert heating[0].attributes["label"] == "Heating"
+        assert heating[0].entity_id == "sensor.espresso_machine_state"

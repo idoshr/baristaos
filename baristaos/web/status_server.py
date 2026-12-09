@@ -3,7 +3,7 @@ import math
 import mimetypes
 import os
 import threading
-from time import monotonic
+from time import localtime, monotonic
 from typing import Optional
 
 from flask import Flask, jsonify, request, send_from_directory
@@ -23,7 +23,11 @@ def mark_unreliable_volume(tank: dict, today: Optional[dict]) -> dict:
     takes it back when the shot is saved (``WaterTank.discount``), so a
     refill after that shot still starts from zero.
     """
-    if not today or not today.get("volume_unreliable"):
+    # Today's tally expires at midnight. A discount already written into
+    # the tank stays until the next refill, and the note stays with it.
+    if (not today or not today.get("volume_unreliable")) and not tank.get(
+        "suspect_adjusted"
+    ):
         return tank
     flagged = dict(tank)
     flagged["volume_unreliable"] = True
@@ -108,6 +112,10 @@ class StatusServer:
         )
         self.classifier.on_shot_closed = self._on_shot_closed
         self.classifier.on_suspect_shot = self.tank.discount
+        _count, _reliable, omitted = self.shot_history.totals_on_local_day(
+            localtime()[:3]
+        )
+        self.tank.settle_legacy_suspect(omitted)
         if profiles is not None:
             self.profiles.apply(self.tank)
 
@@ -399,6 +407,11 @@ class StatusServer:
         """
         now = monotonic()
         readings = collect_sensor_readings(sensors, health)
+        # The tank total has to be current before a suspect shot can
+        # discount it. Otherwise the discount clamps to yesterday's usage
+        # and the water drawn during the pour stays on the counter.
+        if readings["tank_ml"] is not None:
+            self.tank.update(readings["tank_ml"])
         self.classifier.update(
             readings["head_bar"],
             readings["boiler_bar"],
@@ -406,8 +419,6 @@ class StatusServer:
             readings["total_ml"],
             flow_sensor=readings["flow_sensor"],
         )
-        if readings["tank_ml"] is not None:
-            self.tank.update(readings["tank_ml"])
         for name, liters in readings["flow_points"]:
             self._record_flow(name, now, liters)
 

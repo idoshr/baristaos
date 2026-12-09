@@ -245,6 +245,42 @@ class TestUnreliableTotals(unittest.TestCase):
         tank.update(810.9)
         self.assertAlmostEqual(tank.used_ml, 100.0)
 
+    def test_legacy_suspect_usage_is_discounted_once(self):
+        tank = WaterTank(capacity_ml=2000.0, state_path=None)
+        tank.update(0.0)
+        tank.update(1109.9)
+        self.assertAlmostEqual(tank.settle_legacy_suspect(710.9), 710.9)
+        self.assertAlmostEqual(tank.used_ml, 399.0)
+        self.assertEqual(tank.settle_legacy_suspect(710.9), 0.0)
+        self.assertAlmostEqual(tank.used_ml, 399.0)
+        self.assertTrue(tank.snapshot()["suspect_adjusted"])
+        tank.reset()
+        self.assertFalse(tank.snapshot()["suspect_adjusted"])
+
+    def test_the_unreliable_note_lasts_until_the_tank_is_refilled(self):
+        flagged = mark_unreliable_volume(
+            {"used_ml": 399.0, "suspect_adjusted": True},
+            {"volume_unreliable": False},
+        )
+        self.assertTrue(flagged["volume_unreliable"])
+        self.assertEqual(flagged["used_ml"], 399.0)
+
+    def test_the_tank_is_fed_before_a_shot_can_discount_it(self):
+        server = (
+            Path(__file__).resolve().parents[1] / "web" / "status_server.py"
+        ).read_text(encoding="utf-8")
+        update = server.split("def update(", 1)[1].split("\n    def ", 1)[0]
+        self.assertLess(
+            update.index("self.tank.update"), update.index("self.classifier.update")
+        )
+        app = (Path(__file__).resolve().parents[1] / "app.py").read_text(
+            encoding="utf-8"
+        )
+        feed = app.split("def _feed_headless(", 1)[1].split("\n    def ", 1)[0]
+        self.assertLess(
+            feed.index("self.tank.update"), feed.index("self.classifier.update")
+        )
+
     def test_the_tank_payload_is_flagged_but_not_rewritten(self):
         tank = {"used_ml": 399.0, "capacity_ml": 2000.0}
         flagged = mark_unreliable_volume(tank, {"volume_unreliable": True})

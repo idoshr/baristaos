@@ -1,7 +1,7 @@
 import math
 import signal
 import threading
-from time import monotonic
+from time import localtime, monotonic
 from typing import Any, Optional
 
 from baristaos.analog_sensor.analog_sensor import AnalogSensor
@@ -115,6 +115,10 @@ class BaristaOS:
                 # Same as the web server: a suspect shot's water comes back
                 # out of the tank, so Home Assistant sees the same figure.
                 self.classifier.on_suspect_shot = self.tank.discount
+            _count, _reliable, omitted = self.shot_history.totals_on_local_day(
+                localtime()[:3]
+            )
+            self.tank.settle_legacy_suspect(omitted)
         self.render_interval: float = render_interval
         self.ha_update_interval: float = ha_update_interval
         self._last_ha_update: float = 0.0
@@ -215,6 +219,8 @@ class BaristaOS:
     def _feed_headless(self, health) -> None:
         """Advance state, tank and history when no web server is running."""
         readings = collect_sensor_readings(self.all_sensors, health)
+        if readings["tank_ml"] is not None:
+            self.tank.update(readings["tank_ml"])
         self.classifier.update(
             readings["head_bar"],
             readings["boiler_bar"],
@@ -222,8 +228,6 @@ class BaristaOS:
             readings["total_ml"],
             flow_sensor=readings["flow_sensor"],
         )
-        if readings["tank_ml"] is not None:
-            self.tank.update(readings["tank_ml"])
 
     def _install_signals(self) -> bool:
         if threading.current_thread() is not threading.main_thread():

@@ -421,3 +421,59 @@ class TestFlowCalibrationFile(unittest.TestCase):
                 os.environ["FLOW_CALIBRATION_PATH"] = previous
         flow = next(sensor for sensor in sensors if sensor.name == "Brew")
         self.assertEqual(flow.pulses_per_liter, 4500)
+
+
+class TestSuspectClose(unittest.TestCase):
+    def test_the_daily_tally_follows_the_reading_finish_keeps(self):
+        # 0.0 and 2.8 are stored. 3.0 is inside the sample interval, so it
+        # lives only in latest until finish() appends it. That is the
+        # moment the pour crosses the three-second hold.
+        history = ShotHistory(state_path=None, now=lambda: 1_700_000_000.0)
+        classifier = MachineStateClassifier(shot_history=history)
+        history.open()
+        history.sample(0.0, 9.0, 1.2, 12.0)
+        history.sample(2.8, 9.0, 1.2, 12.0)
+        history.sample(3.0, 9.0, 1.2, 12.0)
+        self.assertFalse(history.open_volume_suspect(40.0))
+        classifier._ml_today = 40.0
+        classifier._close_recorded_shot(("commit", 4.0, 40.0))
+        shot = history.list_payload()["shots"][0]
+        self.assertTrue(shot["volume_suspect"])
+        snapshot = classifier.snapshot()
+        self.assertTrue(snapshot["volume_suspect"])
+        self.assertEqual(snapshot["today"]["ml"], 0.0)
+        self.assertEqual(snapshot["today"]["omitted_ml"], 40.0)
+
+    def test_a_pull_that_starts_during_close_keeps_its_own_curve(self):
+        history = ShotHistory(state_path=None, now=lambda: 1_700_000_000.0)
+        classifier = MachineStateClassifier(shot_history=history)
+        history.open()
+        history.sample(0.0, 9.0, 1.2, 1.4)
+        classifier._shot_start = 0.0
+        classifier._shot_seconds = 10.0
+        classifier._shot_ml = 30.0
+        classifier._shot_peak_head = 9.0
+        original = classifier._close_recorded_shot
+
+        def open_the_next_pull(outcome, opened=None):
+            history.open()
+            history.sample(1.0, 2.0, 1.2, 0.2)
+            return original(outcome, opened)
+
+        classifier._close_recorded_shot = open_the_next_pull
+        classifier.close_open_pull()
+        saved = history.get(history.list_payload()["shots"][0]["id"])
+        self.assertEqual(saved["samples"][0]["head_bar"], 9.0)
+        current = history.current_payload()
+        self.assertTrue(current["active"])
+        self.assertEqual(current["samples"][0]["t"], 1.0)
+
+    def test_a_discount_uses_the_pulse_total_not_the_older_snapshot(self):
+        tank = WaterTank(state_path=None)
+        tank.update(0.0)
+        tank.update(30.0)
+        self.assertAlmostEqual(tank.discount_at_total(180.0, 200.0), 180.0)
+        self.assertAlmostEqual(tank.used_ml, 20.0)
+        # Behind the meter: leave the total, still take what was counted.
+        self.assertAlmostEqual(tank.discount_at_total(10.0, 5.0), 10.0)
+        self.assertAlmostEqual(tank.used_ml, 10.0)

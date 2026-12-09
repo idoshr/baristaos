@@ -282,6 +282,8 @@ class MachineStateClassifier:
         # Set when a flow meter is feeding this classifier. Shot seconds and
         # millilitres then come from pulse timestamps, not the 1 s average.
         self._flow_sensor: Any = None
+        # Lifetime ml from the same pulse read as the shot that just closed.
+        self._meter_total_ml: Optional[float] = None
         self._shot_pulse_from: Optional[float] = None
         # Last brewing sample, so a stalled loop can be told from a pause.
         self._brew_sample_at: Optional[float] = None
@@ -336,6 +338,7 @@ class MachineStateClassifier:
                 self._ml_today = ml
                 self._omitted_ml_today = omitted
         reported_flow = flow_mls
+        self._meter_total_ml = None
         # Pulses only count on a sample that carries the meter. A failed flow
         # read passes none, and a flag left over from the last good sample
         # would keep static head pressure reading as a shot for good.
@@ -459,18 +462,25 @@ class MachineStateClassifier:
     def close_open_pull(self) -> None:
         """Commit a qualifying open pull, or abandon one that is not a shot.
 
-        Called on shutdown so a pull in progress is not dropped when the
-        process exits.
+        Called on shutdown, and before a refill zeros the tank, so a pull
+        in progress is not dropped. The curve is detached before the lock
+        is released: the commit happens after, and a pull that starts in
+        that gap must not replace the curve being saved.
         """
         now = monotonic()
+        self._meter_total_ml = None
         with self._lock:
             if self._shot_start is None:
                 outcome = None
+                opened = None
             else:
                 self._cover_to(now)
                 outcome = self._take_shot_outcome(now)
                 self._clear_open_shot()
-        self._close_recorded_shot(outcome)
+                opened = (
+                    None if self.shot_history is None else self.shot_history.detach()
+                )
+        self._close_recorded_shot(outcome, opened)
 
     def _roll_day_if_needed(self) -> None:
         """Reset the daily tally once the wall clock crosses local midnight."""
@@ -735,10 +745,14 @@ class MachineStateClassifier:
         start = self._shot_pulse_from
         if sensor is None or start is None:
             return self._shot_seconds, self._shot_ml
-        count = sensor.pulses - sensor.count_before(start)
+        pulses = sensor.pulses
+        count = pulses - sensor.count_before(start)
         if count < 0:
             count = 0
         ml = count * 1000.0 / sensor.pulses_per_liter
+        # Same pulse read as ``ml``, so a discount can move the tank to
+        # this total instead of the older snapshot the render tick stored.
+        self._meter_total_ml = pulses * 1000.0 / sensor.pulses_per_liter
         seconds = sensor.flowing_seconds(start, now, self.flow_gap_seconds)
         return seconds, ml
 
@@ -930,8 +944,13 @@ class MachineStateClassifier:
             return
         self.shot_history.sample(elapsed, head_bar, boiler_bar, flow_mls)
 
-    def _close_recorded_shot(self, outcome: Optional[tuple]) -> None:
-        """Persist or drop the pull that just closed. No-op otherwise."""
+    def _close_recorded_shot(self, outcome: Optional[tuple], opened=None) -> None:
+        """Persist or drop the pull that just closed. No-op otherwise.
+
+        ``opened`` is a curve already detached from the history. Passing
+        it keeps a pull that started since the close from being saved in
+        its place.
+        """
         if self.shot_history is None or not outcome:
             return
         saved = False
@@ -939,9 +958,13 @@ class MachineStateClassifier:
         if outcome[0] == "commit":
             # The log may be a couple of megabytes. Writing it here would
             # freeze the shot timer on the committing sample.
-            stored = self.shot_history.commit(outcome[1], outcome[2], wait=False)
+            stored = self.shot_history.commit(
+                outcome[1], outcome[2], wait=False, opened=opened
+            )
             saved = stored is not None
-        else:
+            if stored is not None:
+                self._apply_final_suspect(stored)
+        elif opened is None:
             self.shot_history.abandon()
         suspect_callback = self.on_suspect_shot
         if (
@@ -953,6 +976,35 @@ class MachineStateClassifier:
         callback = self.on_shot_closed
         if callback is not None:
             callback(saved)
+
+    def _apply_final_suspect(self, stored: dict) -> None:
+        """Match the daily tally to the curve ``finish`` actually saved.
+
+        The flag set at close can miss a reading that still sat in
+        ``latest``. ``finish`` appends it, and the saved record is then
+        suspect while the tally and the idle flag still say it is not.
+        """
+        final = stored.get("volume_suspect") is True
+        try:
+            ml = float(stored.get("ml") or 0.0)
+        except (TypeError, ValueError):
+            return
+        with self._lock:
+            if final != self._last_shot_suspect:
+                if final:
+                    self._ml_today = max(0.0, self._ml_today - ml)
+                    self._omitted_ml_today += ml
+                else:
+                    self._omitted_ml_today = max(0.0, self._omitted_ml_today - ml)
+                    self._ml_today += ml
+                self._last_shot_suspect = final
+            if self._shot_start is None:
+                self._volume_suspect = final
+
+    @property
+    def meter_total_ml(self) -> Optional[float]:
+        """Lifetime ml from the pulse read that measured the closing shot."""
+        return self._meter_total_ml
 
     @property
     def label(self) -> str:

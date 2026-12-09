@@ -111,7 +111,9 @@ class StatusServer:
             else MachineStateClassifier(shot_history=self.shot_history)
         )
         self.classifier.on_shot_closed = self._on_shot_closed
-        self.classifier.on_suspect_shot = self.tank.discount
+        self.classifier.on_suspect_shot = lambda ml: self.tank.discount_at_total(
+            ml, self.classifier.meter_total_ml
+        )
         _count, _reliable, omitted = self.shot_history.totals_on_local_day(
             localtime()[:3]
         )

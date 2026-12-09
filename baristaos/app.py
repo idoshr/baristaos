@@ -114,7 +114,11 @@ class BaristaOS:
             if getattr(self.classifier, "on_suspect_shot", False) is None:
                 # Same as the web server: a suspect shot's water comes back
                 # out of the tank, so Home Assistant sees the same figure.
-                self.classifier.on_suspect_shot = self.tank.discount
+                self.classifier.on_suspect_shot = (
+                    lambda ml: self.tank.discount_at_total(
+                        ml, self.classifier.meter_total_ml
+                    )
+                )
             _count, _reliable, omitted = self.shot_history.totals_on_local_day(
                 localtime()[:3]
             )

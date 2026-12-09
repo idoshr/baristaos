@@ -580,13 +580,28 @@ class ShotHistory:
                 return
             self._active.extend_to(elapsed, self.max_samples)
 
-    def commit(self, seconds: float, ml: float, wait: bool = True) -> Optional[dict]:
+    def detach(self):
+        """Take the open curve off the history so a later open cannot replace it.
+
+        The caller finishes this object with :meth:`commit`. A pull that
+        starts before that commit gets its own curve.
+        """
+        with self._lock:
+            active = self._active
+            self._active = None
+            return active
+
+    def commit(
+        self, seconds: float, ml: float, wait: bool = True, opened=None
+    ) -> Optional[dict]:
         """
         Keep the open pull and persist the log.
 
         Returns the stored record, or None when nothing was open or the
         totals could not be read. ``seconds`` is the flowing time (pauses
         excluded) and ``ml`` the volume, both as the classifier measured them.
+        ``opened`` is a curve already taken with :meth:`detach`. Omit it to
+        commit whatever is open now.
 
         The file write runs on the background writer. ``wait`` blocks until
         that snapshot is on disk (or the attempt has failed and the previous
@@ -594,8 +609,12 @@ class ShotHistory:
         large log cannot stall ``classifier.update``.
         """
         with self._lock:
-            active = self._active
-            self._active = None
+            if opened is None:
+                active = self._active
+                self._active = None
+            else:
+                # Already detached. Leave a curve that opened since then.
+                active = opened
             if active is None:
                 return None
             try:

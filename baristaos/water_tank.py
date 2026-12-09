@@ -216,6 +216,25 @@ class WaterTank:
         self._maybe_save()
         return taken
 
+    def discount_at_total(self, ml: float, total_ml: Optional[float]) -> float:
+        """Bring the tank up to ``total_ml``, then take ``ml`` back out.
+
+        The shot's pulse read can be ahead of the snapshot already fed to
+        :meth:`update`. Discounting against the older figure clamps and
+        leaves the rest of that shot counted. A total behind the last
+        reading is ignored, so a second meter cannot rewind the sum.
+        """
+        if (
+            isinstance(total_ml, (int, float))
+            and not isinstance(total_ml, bool)
+            and math.isfinite(total_ml)
+        ):
+            with self._lock:
+                last = self._last_total_ml
+            if total_ml >= last:
+                self.update(float(total_ml))
+        return self.discount(ml)
+
     def settle_legacy_suspect(self, omitted_ml: float) -> float:
         """Mark an old tank file as taken over by this accounting.
 

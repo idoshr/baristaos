@@ -36,6 +36,8 @@
     --acc: #A04620;
     --alert: #8E2F1C;
     --alert-ink: var(--card);
+    --notice: #8A6230;
+    --notice-bg: #F4E4C4;
 
     --ink-soft: var(--mute);
     --ink-faint: var(--mute);
@@ -71,6 +73,8 @@
       --acc: #E58A5C;
       --alert: #FFB09A;
       --alert-ink: var(--bg);
+      --notice: #E6C27A;
+      --notice-bg: #3A2C1A;
     }
   }
 
@@ -83,6 +87,8 @@
     --acc: #E58A5C;
     --alert: #FFB09A;
     --alert-ink: var(--bg);
+    --notice: #E6C27A;
+    --notice-bg: #3A2C1A;
   }
 
   /* Maker accent is applied to --acc from the profile id. Look C
@@ -731,6 +737,12 @@
      the aim and the window live in the body. Colours are look C tokens
      so a later palette rebase does not rewrite these rules. */
   .state { padding: 14px 18px 10px; }
+  .state-since {
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--mute, var(--ink-faint));
+    font-variant-numeric: tabular-nums;
+  }
   .state-band {    display: flex;
     align-self: stretch;
     width: 100%;
@@ -886,6 +898,23 @@
     text-align: left;    white-space: pre-line;
   }
 
+  .calibration-hint {
+    margin: 8px 0 0;
+    padding: 8px 10px;
+    border-radius: 10px;
+    background: var(--notice-bg);
+    color: var(--ink);
+    border: 1px solid var(--notice);
+    font-size: 13px;
+    font-weight: 600;
+    line-height: 1.35;
+  }
+  .calibration-hint a {
+    color: inherit;
+    font-weight: 700;
+    margin-left: 6px;
+    white-space: nowrap;
+  }
   .state.offline .state-detail {
     color: var(--mute, var(--ink-faint));
   }
@@ -1080,13 +1109,11 @@
     transform: translate(-50%, -50%);
     z-index: 1;
   }
-  #hero-curve .yl {
-    position: absolute;
-    left: 2px;
-    font-size: 11px;
-    font-weight: 600;
-    color: var(--mute, var(--ink-faint));
-    transform: translateY(calc(-100% - 6px));
+  #hero-curve .guide {
+    stroke: var(--ink-faint);
+    stroke-width: 1;
+    stroke-dasharray: 3 4;
+    vector-effect: non-scaling-stroke;
   }
 
   @media (min-width: 1000px) {
@@ -1099,7 +1126,7 @@
     .tl { font-size: 12px; }
     #hero-curve .cvh { margin-top: 22px; }
     #hero-curve .chart { flex: 1 1 auto; height: auto; min-height: 180px; margin-top: 12px; }
-    #hero-curve .yl { font-size: 12px; }
+    #hero-curve .guide { stroke-width: 1.25; }
   }
 
   /* One card, two linear meters. Head is 0–12 bar and turns accent
@@ -1528,6 +1555,9 @@
   }
 
   .recent-tile .v.ok { color: var(--acc, var(--crema-ink)); }
+  .recent-tile .ml.unreliable { color: var(--mute, var(--ink-faint)); }
+  .recent-tile.unreliable .recent-bar,
+  .recent-tile.unreliable .v { display: none; }
 
   .recent-tile .t {
     display: block;
@@ -1693,10 +1723,25 @@
   }
 
   .history-meta {
-    font-size: 13px;
+    font-size: 12px;
     line-height: 1.45;
     color: var(--ink-soft);
     margin: 8px 2px 2px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .history-meta .unreliable { color: var(--mute, var(--ink-faint)); }
+  .flow-unreliable .flow.line,
+  .flow-unreliable .flow.fill,
+  .flow-unreliable .flow.dot {
+    opacity: 0.35;
+  }
+  .flow-note {
+    margin: 4px 2px 0;
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--mute, var(--ink-faint));
   }
 
   .shot-extra {
@@ -1921,6 +1966,7 @@
   .bb-time.good { color: var(--ink); }
   .bb-time.long { color: var(--ink); }
 
+  .bb-ml.unreliable { color: var(--mute, var(--ink-faint)); }
   .bb-ml {
     font-family: var(--mono);
     font-size: 12px;
@@ -2134,9 +2180,11 @@
             class="alert-mark" id="alert-mark" aria-hidden="true" hidden>!</span><span
             id="state-label-text">Connecting…</span></span>
       </span>
+      <span class="state-since" id="state-since" hidden></span>
       <span class="stale-tag" id="stale-tag" hidden>Last seen</span>
     </div>
     <div class="state-body">
+      <p class="calibration-hint" id="calibration-hint" hidden></p>
       <div class="state-detail" id="state-detail">waiting for the machine</div>
       <div class="warm" id="warm" hidden>
         <div class="warm-track" aria-hidden="true"><i id="warm-fill"></i></div>
@@ -2164,11 +2212,11 @@
         <div class="chart" id="hero-chart">
           <svg id="hero-curve-svg" viewBox="0 0 300 100" preserveAspectRatio="none"
                role="img" aria-label="This shot's pressure, bar">
+            <line class="guide" id="hero-guide" x1="0" y1="25" x2="300" y2="25"></line>
             <path class="area" id="hero-area" d=""></path>
             <path class="curve-line" id="hero-line" d=""></path>
             <line class="base" x1="0" y1="100" x2="300" y2="100"></line>
           </svg>
-          <span class="yl" id="hero-yl"></span>
           <span class="dot" id="hero-dot" hidden></span>
         </div>
         <div class="tl" id="hero-curve-axis">
@@ -2402,7 +2450,7 @@ function setStateLabel(text) {
   if (el.textContent !== text) el.textContent = text;
 }
 
-function renderState(machine, pressure) {
+function renderState(machine, pressure, recent) {
   lastMachine = machine;
   const presentation = DashboardLogic.livePresentation(machine, headBar(pressure));
   flushDisplay = presentation.label === 'Water running';
@@ -2447,12 +2495,16 @@ function renderState(machine, pressure) {
     const incomingShot = machine.shot.seconds.toFixed(0);    const shownShot = DashboardLogic.displayedShotText(true, heldShotText, incomingShot);
     heldShotText = shownShot;
     shotSeconds.textContent = shownShot;
-    const verdict = DashboardLogic.liveVerdict(
-      machine.shot.seconds, SHOT_WINDOW[0], SHOT_WINDOW[1]
-    );
+    const liveSuspect = machine.volume_suspect === true;
+    const verdict = liveSuspect
+      ? ''
+      : DashboardLogic.liveVerdict(
+        machine.shot.seconds, SHOT_WINDOW[0], SHOT_WINDOW[1]
+      );
     document.getElementById('shot-verdict').textContent = verdict;
+    document.getElementById('shot-verdict').hidden = liveSuspect;
     document.getElementById('bb-time').className =
-      `bb-time ${verdictOf(machine.shot.seconds).key}`;
+      `bb-time ${liveSuspect ? '' : verdictOf(machine.shot.seconds).key}`;
     document.getElementById('shot-progress').style.width =
       `${Math.min(100, machine.shot.seconds / SHOT_SCALE * 100)}%`;
     const windowEl = document.getElementById('shot-window');
@@ -2460,8 +2512,9 @@ function renderState(machine, pressure) {
     else windowEl.style.width = '0';
 
     document.getElementById('bb-time').textContent = `${shownShot} s`;
-    document.getElementById('bb-ml').textContent =
-      `${machine.shot.ml.toFixed(0)} ml`;
+    const mlEl = document.getElementById('bb-ml');
+    mlEl.classList.toggle('unreliable', liveSuspect);
+    mlEl.textContent = liveSuspect ? '?' : `${machine.shot.ml.toFixed(0)} ml`;
   } else {
     const cleared = DashboardLogic.clearShotWindow();
     shotSeen = cleared.shotSeen;
@@ -2471,16 +2524,29 @@ function renderState(machine, pressure) {
     document.getElementById('bb-time').className = 'bb-time';
   }
 
+  paintCalibration(
+    document.getElementById('calibration-hint'),
+    DashboardLogic.nowCalibrationHint(machine, recent)
+  );
+
   const boilerBar = DashboardLogic.boilerReading(pressure);
   const detailMachine = flushDisplay
     ? Object.assign({}, machine, { shot: null, state: 'flushing' })
     : machine;
   const detail = DashboardLogic.heroDetail(detailMachine, boilerBar);
   const detailEl = document.getElementById('state-detail');
+  const sinceEl = document.getElementById('state-since');
+  const sinceOnly = detail.indexOf('for ') === 0 && detail.indexOf('·') < 0;
   if (presentation.showShot) {
     detailEl.hidden = true;
+    sinceEl.hidden = true;
     document.getElementById('shot-aim').textContent = detail;
+  } else if (sinceOnly) {
+    sinceEl.hidden = false;
+    sinceEl.textContent = detail;
+    detailEl.hidden = true;
   } else {
+    sinceEl.hidden = true;
     detailEl.textContent = detail;
     detailEl.hidden = detail === "";
   }
@@ -2511,6 +2577,21 @@ function flashWindow() {
     card.classList.remove('window-cue');
     bar.classList.remove('window-cue');
   }, 700);
+}
+
+function paintCalibration(el, notice) {
+  if (!el) return;
+  el.replaceChildren();
+  if (!notice) {
+    el.hidden = true;
+    return;
+  }
+  el.hidden = false;
+  el.append(document.createTextNode(notice.text + ' '));
+  const link = document.createElement('a');
+  link.href = notice.href;
+  link.textContent = notice.link;
+  el.append(link);
 }
 
 function paintWarm(machine, boilerBar) {
@@ -2640,24 +2721,30 @@ function paintRecentTiles(tiles) {
   const host = document.getElementById('recent-tiles');
   host.innerHTML = '';
   tiles.forEach(shot => {
+    const suspect = shot.volume_suspect === true;
     const tile = DashboardLogic.recentTile(
-      Number(shot.seconds), Number(shot.ml), SHOT_WINDOW[0], SHOT_WINDOW[1]
+      Number(shot.seconds), Number(shot.ml), SHOT_WINDOW[0], SHOT_WINDOW[1], suspect
     );
     const button = document.createElement('button');
     button.type = 'button';
-    button.className = 'recent-tile';
+    button.className = 'recent-tile' + (suspect ? ' unreliable' : '');
     button.addEventListener('click', () => toggleShot(shot.id));
 
     const ml = document.createElement('div');
-    ml.className = 'ml';
+    ml.className = 'ml' + (suspect ? ' unreliable' : '');
     const short = document.createElement('span');
     short.className = 'ml-short';
-    short.textContent = Number(shot.ml).toFixed(0);
     const unit = document.createElement('small');
-    unit.textContent = ' ml';
     const row = document.createElement('span');
     row.className = 'ml-row';
-    row.textContent = DashboardLogic.recentFigure(shot.seconds, shot.ml);
+    if (suspect) {
+      short.textContent = '?';
+      row.textContent = '?';
+    } else {
+      short.textContent = Number(shot.ml).toFixed(0);
+      unit.textContent = ' ml';
+      row.textContent = DashboardLogic.recentFigure(shot.seconds, shot.ml);
+    }
     ml.append(short, unit, row);
 
     const bar = document.createElement('div');
@@ -2746,8 +2833,9 @@ function paintHistoryList() {
     button.setAttribute('aria-pressed', String(selected));
     button.setAttribute('aria-expanded', String(selected));
 
+    const rowSuspect = shot.volume_suspect === true;
     const verdict = DashboardLogic.recentTile(
-      Number(shot.seconds), Number(shot.ml), SHOT_WINDOW[0], SHOT_WINDOW[1]
+      Number(shot.seconds), Number(shot.ml), SHOT_WINDOW[0], SHOT_WINDOW[1], rowSuspect
     );
     const mark = document.createElement('span');
     mark.className = `mark ${verdict.key}`;
@@ -2758,9 +2846,11 @@ function paintHistoryList() {
     when.textContent = shotWhen(shot.started_at);
 
     const stats = document.createElement('span');
-    stats.className = 'shot-stats';
-    stats.textContent =
-      `${Number(shot.seconds).toFixed(0)} s · ${Number(shot.ml).toFixed(0)} ml · ${verdict.label}`;
+    stats.className = 'shot-stats' + (rowSuspect ? ' unreliable' : '');
+    const volumeText = rowSuspect ? '?' : `${Number(shot.ml).toFixed(0)} ml`;
+    stats.textContent = rowSuspect
+      ? `${Number(shot.seconds).toFixed(0)} s · ${volumeText}`
+      : `${Number(shot.seconds).toFixed(0)} s · ${volumeText} · ${verdict.label}`;
 
     button.append(mark, when, stats);
     const lines = DashboardLogic.shotDetailLines(shot);
@@ -2909,14 +2999,25 @@ function paintShot(detail, shot) {
   const samples = plottedSamples(shot);
   const seconds = Number(shot.seconds);
   const ml = Number(shot.ml);
+  const suspect = shot.volume_suspect === true;
   const bits = [
-    shotWhen(shot.started_at),
-    `${seconds.toFixed(1)} s`,
-    `${ml.toFixed(1)} ml`,
-    DashboardLogic.recentTile(seconds, ml, SHOT_WINDOW[0], SHOT_WINDOW[1]).label,
+    escapeHtml(shotWhen(shot.started_at)),
+    escapeHtml(`${seconds.toFixed(1)} s`),
+    suspect ? '<span class="unreliable">?</span>' : escapeHtml(`${ml.toFixed(1)} ml`),
   ];
-  if (typeof shot.peak_head_bar === 'number') bits.push(`${shot.peak_head_bar.toFixed(1)} bar`);
-  if (typeof shot.peak_flow_mls === 'number') bits.push(`${shot.peak_flow_mls.toFixed(1)} ml/s`);
+  if (!suspect) {
+    bits.push(escapeHtml(
+      DashboardLogic.recentTile(seconds, ml, SHOT_WINDOW[0], SHOT_WINDOW[1]).label
+    ));
+  }
+  if (typeof shot.peak_head_bar === 'number') {
+    bits.push(escapeHtml(`${shot.peak_head_bar.toFixed(1)} bar`));
+  }
+  if (typeof shot.peak_flow_mls === 'number') {
+    bits.push(suspect
+      ? '<span class="unreliable">?</span>'
+      : escapeHtml(`${shot.peak_flow_mls.toFixed(1)} ml/s`));
+  }
   let charts = '';
   if (samples.length) {
     charts = chartBlock(
@@ -2931,15 +3032,25 @@ function paintShot(detail, shot) {
         'bar', null,
       );
     }
-    charts += chartBlock(
+    const flowChart = chartBlock(
       'Flow', samples, 'flow_mls', 'flow',
       curveMax(samples, 'flow_mls', CURVE_FLOOR.flow_mls, shot.peak_flow_mls),
       'ml/s', null,
     );
+    charts += suspect
+      ? `<div class="flow-unreliable">${flowChart}<p class="flow-note">This line comes from the same pulses.</p></div>`
+      : flowChart;
   } else {
     charts = '<div class="history-meta">This shot was saved without a curve.</div>';
   }
-  detail.innerHTML = `<div class="history-meta">${bits.map(escapeHtml).join(' · ')}</div><div class="shot-charts">${charts}</div>`;
+  detail.innerHTML = `<div class="history-meta">${bits.join(' · ')}</div><div class="shot-charts">${charts}</div>`;
+  const notice = DashboardLogic.shotCalibrationHint(shot);
+  if (notice) {
+    const hint = document.createElement('p');
+    hint.className = 'calibration-hint';
+    paintCalibration(hint, notice);
+    detail.prepend(hint);
+  }
   const details = document.createElement('div');
   details.className = 'shot-details';
   DashboardLogic.shotDetailLines(shot).forEach(line => {
@@ -3413,7 +3524,7 @@ function renderToday(machine) {
 function render(data) {
   machineState = data.machine;
   applyMachineChrome(data.machine_profile, data.globals);
-  renderState(data.machine, data.pressure);
+  renderState(data.machine, data.pressure, data.shots && data.shots.recent);
   renderMeters(data.pressure);
   renderRecent(data.shots);
   renderToday(data.machine);
@@ -3490,6 +3601,7 @@ function paintOfflineChrome() {
     detailEl.hidden = false;
     document.getElementById('shot').hidden = true;
     document.getElementById('warm').hidden = true;
+    document.getElementById('calibration-hint').hidden = true;
     document.getElementById('brewbar').classList.remove('show');
   }
   document.getElementById('stale-tag').hidden = !stale || offline.replace;
@@ -4014,13 +4126,15 @@ function paintHeroCurve(machine, shotActive) {
   if (svg && slot.label) svg.setAttribute('aria-label', slot.label + ', bar');
   document.getElementById('hero-area').setAttribute('d', figure.area);
   document.getElementById('hero-line').setAttribute('d', figure.line);
+  const guide = document.getElementById('hero-guide');
+  if (guide && typeof figure.guideY === 'number') {
+    guide.setAttribute('y1', String(figure.guideY));
+    guide.setAttribute('y2', String(figure.guideY));
+  }
   const dot = document.getElementById('hero-dot');
   dot.hidden = false;
   dot.style.left = `${figure.dot.x / figure.width * 100}%`;
   dot.style.top = `${figure.dot.y / figure.height * 100}%`;
-  const label = document.getElementById('hero-yl');
-  label.textContent = figure.yLabel;
-  label.style.top = `${figure.yLabelAt / figure.height * 100}%`;
   const axis = document.getElementById('hero-curve-axis').querySelectorAll('span');
   figure.axis.forEach((text, index) => {
     if (axis[index]) axis[index].textContent = text;

@@ -32,7 +32,13 @@
     const shots = Number(today.shots) || 0;
     if (shots <= 0) return shotActive ? "" : "No shots yet today";
     const noun = shots === 1 ? "shot" : "shots";
+    const reliable = Number(today.ml) || 0;
+    if (today.volume_unreliable && reliable <= 0) return shots + " " + noun;
     return shots + " " + noun + " · " + todayVolume(today.ml) + " today";
+  }
+
+  function unreliableHint(today) {
+    return today && today.volume_unreliable ? "volume unreliable" : "";
   }
 
   // Null while the page has never applied a payload. The banner must not
@@ -206,6 +212,28 @@
 
   // The chip already names the state, so this line does not repeat it.
   // During a shot the aim stays put; the live verdict is a separate line.
+  // Shown with the numbers, so a bad scale is not a quiet reading.
+  // "shot" is the product word. Two sentences, one for the open shot
+  // and one for the latest saved shot on the Now view.
+  function calibrationNotice(shot) {
+    if (!shot || shot.volume_suspect !== true) return null;
+    return {
+      text: "Flow calibration looks off. This shot volume is not reliable.",
+      href: "/calibration",
+      link: "How to fix",
+    };
+  }
+
+  function shotCalibrationHint(shot) {
+    return calibrationNotice(shot);
+  }
+
+  // One notice on Now, and only for the newest saved shot.
+  function nowCalibrationHint(machine, recent) {
+    const latest = recent && recent.length ? recent[0] : null;
+    return calibrationNotice(latest);
+  }
+
   function heroDetail(machine, boilerBar) {
     if (machine.shot) return "Aiming for 25 to 30 s";
     if (machine.state === "heating" && typeof boilerBar === "number") {
@@ -363,7 +391,10 @@
     return "Last shot " + recentFigure(shot.seconds, shot.ml);
   }
 
-  function recentTile(seconds, ml, windowLow, windowHigh) {
+  function recentTile(seconds, ml, windowLow, windowHigh, suspect) {
+    if (suspect) {
+      return { key: "suspect", label: "", bar: 0, mark: "", unreliable: true };
+    }
     const verdict = shotVerdict(seconds, windowLow, windowHigh);
     let label = "On target";
     if (verdict.key === "fast") label = "Short";
@@ -637,10 +668,9 @@
       line: line,
       area: area,
       dot: { x: Number(last.x.toFixed(2)), y: Number(last.y.toFixed(2)) },
-      // A fixed 9 bar mark, above the line. Not the live reading, so a
-      // shot that has just ended cannot label the axis 0.0.
-      yLabel: "9.0",
-      yLabelAt: Number(yOf(9).toFixed(2)),
+      // Dashed 9 bar guide, the same mark as the shot view. It is not
+      // the peak: a curve that reaches 12 must not be labelled 9.0.
+      guideY: Number(yOf(9).toFixed(2)),
       axis: axis,
     };
   }
@@ -898,7 +928,7 @@
         used: usedLine,
         showMeter: false,
         showRefill: true,
-        note: "",
+        note: tank && tank.volume_unreliable ? "volume unreliable" : "",
       };
     }
     if (unset || typeof capacity !== "number") {
@@ -909,11 +939,17 @@
         used: usedLine,
         showMeter: false,
         showRefill: false,
-        note: "",
+        note: tank && tank.volume_unreliable ? "volume unreliable" : "",
       };
     }
     const shots = tank ? tank.shots_left : null;
     const over = typeof tank.used_ml === "number" && tank.used_ml > capacity;
+    let note = over
+      ? "That's more than this tank holds. If it's full now, tap I refilled it."
+      : "";
+    if (tank && tank.volume_unreliable) {
+      note = note ? note + " Volume unreliable." : "volume unreliable";
+    }
     return {
       mode: shots === 0 ? "empty" : "ready",
       lead: shots === 0 ? tankLead(0) : null,
@@ -923,9 +959,7 @@
       percent: tank ? tank.percent : 0,
       low: !!(tank && tank.low),
       showRefill: false,
-      note: over
-        ? "That's more than this tank holds. If it's full now, tap I refilled it."
-        : "",
+      note: note,
     };
   }
 
@@ -1154,6 +1188,7 @@
     pillText: pillText,
     footerText: footerText,
     todayLine: todayLine,
+    unreliableHint: unreliableHint,
     sensorCardVisible: sensorCardVisible,
     formatReading: formatReading,
     readingFaulted: readingFaulted,
@@ -1229,5 +1264,7 @@
     shotRatio: shotRatio,
     shotDetailLines: shotDetailLines,
     shotFormDefaults: shotFormDefaults,
+    shotCalibrationHint: shotCalibrationHint,
+    nowCalibrationHint: nowCalibrationHint,
   };
 });

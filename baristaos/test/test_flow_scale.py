@@ -18,7 +18,8 @@ from baristaos.home_assistant import machine_states
 from baristaos.machine_state import MachineStateClassifier
 from baristaos.shot_history import ShotHistory
 from baristaos.volume_guard import shot_volume_suspect
-from baristaos.web.status_server import omit_unreliable_volume
+from baristaos.water_tank import WaterTank
+from baristaos.web.status_server import mark_unreliable_volume
 
 ROOT = Path(__file__).resolve().parents[2]
 FIXTURES = ROOT / "tests" / "fixtures"
@@ -127,13 +128,35 @@ class TestLiveFlag(unittest.TestCase):
         self.classifier.update(9.0, 1.2, flow_mls=1.4)
         self.assertFalse(self.classifier.snapshot()["volume_suspect"])
 
-    def test_a_saved_volume_over_150_ml_keeps_the_flag_when_idle(self):
-        self.classifier._last_shot = {"seconds": 64.5, "ml": 710.9}
+    def test_a_suspect_saved_shot_keeps_the_flag_when_idle(self):
+        self.classifier._last_shot_suspect = True
         self.classifier.update(1.8, 1.2, flow_mls=0.0)
         self.assertTrue(self.classifier.snapshot()["volume_suspect"])
-        self.classifier._last_shot = {"seconds": 36.7, "ml": 17.5}
+        self.classifier._last_shot_suspect = False
         self.classifier.update(1.8, 1.2, flow_mls=0.0)
         self.assertFalse(self.classifier.snapshot()["volume_suspect"])
+
+    def test_a_new_pour_is_not_suspect_because_the_last_shot_was(self):
+        # The scale was fixed after shot 79. The next espresso must not
+        # read "?" on the live timer for the old shot's sake.
+        self.classifier._last_shot_suspect = True
+        self.classifier.update(1.8, 1.2, flow_mls=0.0)
+        self.assertTrue(self.classifier.snapshot()["volume_suspect"])
+        for _ in range(6):
+            self.clock.advance(1.0)
+            self.classifier.update(9.0, 1.2, flow_mls=1.4, total_ml=0.0)
+        self.assertTrue(self.classifier.shot_is_open)
+        self.assertFalse(self.classifier.snapshot()["volume_suspect"])
+
+    def test_a_held_high_pour_stays_flagged_once_flow_drops(self):
+        for _ in range(5):
+            self.classifier.update(12.0, 1.2, flow_mls=12.0)
+            self.clock.advance(1.0)
+        self.assertTrue(self.classifier.snapshot()["volume_suspect"])
+        # The tail of the same pull is slower. It is still the same pull.
+        self.classifier.update(12.0, 1.2, flow_mls=2.0)
+        self.assertTrue(self.classifier.shot_is_open)
+        self.assertTrue(self.classifier.snapshot()["volume_suspect"])
 
 
 class TestHomeAssistantCompatibility(unittest.TestCase):
@@ -186,24 +209,66 @@ class TestUnreliableTotals(unittest.TestCase):
         self.assertAlmostEqual(ml, 17.5)
         self.assertAlmostEqual(omitted, 710.9)
 
-    def test_the_tank_used_figure_leaves_out_the_omitted_volume(self):
-        tank = omit_unreliable_volume(
-            {
-                "used_ml": 1109.9,
-                "capacity_ml": 2000.0,
-                "remaining_ml": 890.1,
-                "percent": 44.5,
-                "shots_left": 24,
-                "refill_required": False,
-            },
-            710.9,
-        )
-        self.assertAlmostEqual(tank["used_ml"], 399.0)
-        self.assertTrue(tank["volume_unreliable"])
-        self.assertAlmostEqual(tank["remaining_ml"], 1601.0)
-        plain = omit_unreliable_volume({"used_ml": 40.0, "capacity_ml": 2000.0}, 0)
-        self.assertEqual(plain["used_ml"], 40.0)
+    def test_the_tank_takes_back_a_suspect_shot(self):
+        tank = WaterTank(capacity_ml=2000.0, state_path=None)
+        tank.update(0.0)
+        tank.update(1109.9)
+        self.assertAlmostEqual(tank.discount(710.9), 710.9)
+        self.assertAlmostEqual(tank.used_ml, 399.0)
+        snapshot = tank.snapshot()
+        self.assertAlmostEqual(snapshot["remaining_ml"], 1601.0)
+        self.assertEqual(snapshot["shots_left"], int(1601.0 // WaterTank.SHOT_ML))
+        # Later water still counts, net of the discount.
+        tank.update(1149.9)
+        self.assertAlmostEqual(tank.used_ml, 439.0)
+        # Never below zero.
+        self.assertAlmostEqual(tank.discount(10_000.0), 439.0)
+        self.assertEqual(tank.used_ml, 0.0)
+
+    def test_a_refill_after_a_suspect_shot_starts_from_zero(self):
+        # The old today-total subtraction took this morning's 711 ml off
+        # the water drawn after the refill, so the tank read full all day.
+        tank = WaterTank(capacity_ml=2000.0, state_path=None)
+        tank.update(0.0)
+        tank.update(710.9)
+        tank.discount(710.9)
+        tank.reset()
+        tank.update(810.9)
+        self.assertAlmostEqual(tank.used_ml, 100.0)
+
+    def test_the_tank_payload_is_flagged_but_not_rewritten(self):
+        tank = {"used_ml": 399.0, "capacity_ml": 2000.0}
+        flagged = mark_unreliable_volume(tank, {"volume_unreliable": True})
+        self.assertTrue(flagged["volume_unreliable"])
+        self.assertEqual(flagged["used_ml"], 399.0)
+        plain = mark_unreliable_volume(tank, {"volume_unreliable": False})
         self.assertNotIn("volume_unreliable", plain)
+
+    def test_a_saved_suspect_shot_is_discounted_from_the_tank(self):
+        clock = FakeClock()
+        with mock.patch("baristaos.machine_state.monotonic", clock):
+            history = ShotHistory(state_path=None, now=lambda: 1_700_000_000.0)
+            tank = WaterTank(capacity_ml=2000.0, state_path=None)
+            classifier = MachineStateClassifier(shot_history=history)
+            classifier.on_suspect_shot = tank.discount
+            total = 0.0
+            tank.update(total)
+            for _ in range(3):
+                classifier.update(0.0, 1.2, flow_mls=0.0, total_ml=total)
+                clock.advance(0.5)
+            for _ in range(20):
+                total += 12.0
+                tank.update(total)
+                classifier.update(12.0, 1.2, flow_mls=12.0, total_ml=total)
+                clock.advance(1.0)
+            for _ in range(6):
+                classifier.update(0.2, 1.2, flow_mls=0.0, total_ml=total)
+                clock.advance(0.5)
+        self.assertEqual(history.list_payload()["count"], 1)
+        saved = history.list_payload()["shots"][0]
+        self.assertTrue(saved["volume_suspect"])
+        # Only what the shot itself saved comes back out of the tank.
+        self.assertAlmostEqual(tank.used_ml, total - saved["ml"], places=1)
 
 
 class TestFlowCalibrationFile(unittest.TestCase):

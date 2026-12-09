@@ -386,11 +386,19 @@
     return recentAmount(seconds) + " s · " + volume;
   }
 
+  // The newest saved shot. ``machine.last_shot`` lives only in memory and
+  // is null after every restart, which is when Heating is on screen, so
+  // the saved list comes first and carries ``volume_suspect`` too.
+  function newestShot(recent, fallback) {
+    const saved = Array.isArray(recent) && recent.length ? recent[0] : null;
+    return saved || fallback || null;
+  }
+
   function lastShotLine(shot) {
     if (!shot || typeof shot.seconds !== "number" || typeof shot.ml !== "number") {
       return "";
     }
-    return "Last shot " + recentFigure(shot.seconds, shot.ml);
+    return "Last shot " + recentFigure(shot.seconds, shot.ml, shot.volume_suspect === true);
   }
 
   function recentTile(seconds, ml, windowLow, windowHigh, suspect) {
@@ -1226,6 +1234,7 @@
     recentTile: recentTile,
     recentFigure: recentFigure,
     lastShotLine: lastShotLine,
+    newestShot: newestShot,
     recentRowsThatFit: recentRowsThatFit,
     allShotsLink: allShotsLink,
     flowBars: flowBars,

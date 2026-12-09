@@ -2554,7 +2554,9 @@ function renderState(machine, pressure, recent) {
   const lastLine = document.getElementById('last-shot-line');
   const lastText = presentation.showShot
     ? ""
-    : DashboardLogic.lastShotLine(machine && machine.last_shot);
+    : DashboardLogic.lastShotLine(
+      DashboardLogic.newestShot(recent, machine && machine.last_shot)
+    );
   lastLine.hidden = !lastText;
   lastLine.textContent = lastText;
 

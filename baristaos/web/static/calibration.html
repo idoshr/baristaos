@@ -26,17 +26,19 @@ publish a pulses-per-litre figure. BaristaOS uses 5880, which is one
 pulse per 0.170 ml, unless a saved value says otherwise.
 </p>
 <p>
-The file is <code>flow.json</code> in the service user's
-<code>~/.baristaos</code> directory. On this Pi that is
-<code>/home/keily/.baristaos/flow.json</code>. It holds
-<code>pulses_per_liter</code>. The first start writes 5880 when the
-file is missing and does not replace a file that is already there.
+The file is <code>flow.json</code> in the <code>~/.baristaos</code>
+directory of the user the service runs as (or the path in
+<code>FLOW_CALIBRATION_PATH</code>). It holds
+<code>pulses_per_liter</code>. The first start writes the value in use
+when the file is missing and does not replace a file that is already
+there. The service log prints the value and the path at start.
 </p>
 <p>
 <code>FLOW_PULSES_PER_LITER</code> overrides the file for one process
-and does not rewrite it. Weigh a shot, then set
-<code>pulses_per_liter</code> to
-<code>5880 × (shown ml ÷ weighed ml)</code>.
+and does not rewrite it. Weigh a shot (1 g of water is about 1 ml),
+then set <code>pulses_per_liter</code> to the current value
+× (shown ml ÷ weighed ml), and restart the service. From 5880, a shot
+shown as 36 ml that weighs 18 g gives 11760.
 </p>
 </body>
 </html>

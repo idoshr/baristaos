@@ -233,6 +233,9 @@ class MachineStateClassifier:
         # Status server sets this so a profile switch can wait until the
         # open shot is saved. None keeps the classifier free of that module.
         self.on_shot_closed: Optional[Callable[[bool], None]] = None
+        # Called with the millilitres of a saved shot whose volume is
+        # suspect, so the tank can take that water back out.
+        self.on_suspect_shot: Optional[Callable[[float], object]] = None
         self.min_shot_ml = min_shot_ml
         self.shot_vent_bar = shot_vent_bar
         self.shot_merge_seconds = shot_merge_seconds
@@ -278,9 +281,12 @@ class MachineStateClassifier:
         # Last brewing sample, so a stalled loop can be told from a pause.
         self._brew_sample_at: Optional[float] = None
         self._last_shot: Optional[dict] = None
-        # Live "this volume cannot be an espresso" flag. Cleared when the
-        # open pour and the previous saved volume are both plausible.
+        # Live "this volume cannot be an espresso" flag. While a pull is
+        # open it describes that pull only, latched once the pour has held
+        # high; between pulls it is the last saved shot's flag.
         self._high_flow_since: Optional[float] = None
+        self._open_held_high = False
+        self._last_shot_suspect = False
         self._volume_suspect = False
         # Newest last; a short memory of recent pulls so the dashboard can
         # show whether the machine (or the grinder) is drifting.
@@ -626,6 +632,7 @@ class MachineStateClassifier:
         self._shot_suspended_at = None
         self._shot_pulse_from = None
         self._brew_sample_at = None
+        self._open_held_high = False
         if self._flow_sensor is not None:
             # The pulses that opened the gate are already behind this sample.
             self._shot_pulse_from = now - self.brew_pulse_window
@@ -734,7 +741,11 @@ class MachineStateClassifier:
         )
 
     def _note_volume_suspect(self, now: float, head_bar, flow_mls) -> None:
-        """Latch the live flag from a sustained pour or an implausible volume."""
+        """Set the live flag from the open pour, or from the last saved shot.
+
+        A suspect earlier shot must not mark a new pour as suspect: once the
+        scale is fixed, the next shot would read "?" for no reason.
+        """
         if reading_is_high(flow_mls, head_bar):
             if self._high_flow_since is None:
                 self._high_flow_since = now
@@ -742,16 +753,14 @@ class MachineStateClassifier:
         else:
             self._high_flow_since = None
             held = False
-        open_ml = self._shot_ml if self._shot_start is not None else 0.0
-        last_ml = 0.0
-        if self._last_shot is not None:
-            last_value = self._last_shot.get("ml")
-            if isinstance(last_value, (int, float)) and not isinstance(
-                last_value, bool
-            ):
-                last_ml = float(last_value)
+        if self._shot_start is None:
+            self._open_held_high = False
+            self._volume_suspect = self._last_shot_suspect
+            return
+        if held:
+            self._open_held_high = True
         self._volume_suspect = bool(
-            held or open_ml > SUSPECT_VOLUME_ML or last_ml > SUSPECT_VOLUME_ML
+            self._open_held_high or self._shot_ml > SUSPECT_VOLUME_ML
         )
 
     def _take_shot_outcome(self, now: float) -> tuple:
@@ -785,6 +794,7 @@ class MachineStateClassifier:
             self.shot_history is not None
             and self.shot_history.open_volume_suspect(self._shot_ml)
         )
+        self._last_shot_suspect = bool(suspect)
         if suspect:
             self._omitted_ml_today += self._shot_ml
         else:
@@ -858,14 +868,21 @@ class MachineStateClassifier:
         if self.shot_history is None or not outcome:
             return
         saved = False
+        stored = None
         if outcome[0] == "commit":
             # The log may be a couple of megabytes. Writing it here would
             # freeze the shot timer on the committing sample.
-            saved = (
-                self.shot_history.commit(outcome[1], outcome[2], wait=False) is not None
-            )
+            stored = self.shot_history.commit(outcome[1], outcome[2], wait=False)
+            saved = stored is not None
         else:
             self.shot_history.abandon()
+        suspect_callback = self.on_suspect_shot
+        if (
+            stored is not None
+            and stored.get("volume_suspect") is True
+            and suspect_callback is not None
+        ):
+            suspect_callback(float(stored["ml"]))
         callback = self.on_shot_closed
         if callback is not None:
             callback(saved)

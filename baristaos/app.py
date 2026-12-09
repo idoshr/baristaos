@@ -111,6 +111,10 @@ class BaristaOS:
                 if classifier is not None
                 else MachineStateClassifier(shot_history=self.shot_history)
             )
+            if getattr(self.classifier, "on_suspect_shot", False) is None:
+                # Same as the web server: a suspect shot's water comes back
+                # out of the tank, so Home Assistant sees the same figure.
+                self.classifier.on_suspect_shot = self.tank.discount
         self.render_interval: float = render_interval
         self.ha_update_interval: float = ha_update_interval
         self._last_ha_update: float = 0.0

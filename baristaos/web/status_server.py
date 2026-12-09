@@ -16,33 +16,18 @@ from baristaos.shot_history import ShotHistory
 from baristaos.water_tank import TankSaveError, WaterTank
 
 
-def omit_unreliable_volume(tank: dict, omitted_ml: float) -> dict:
-    """Drop suspect shot volume from the tank's used figure.
+def mark_unreliable_volume(tank: dict, today: Optional[dict]) -> dict:
+    """Flag the tank figure when today has a shot whose volume is suspect.
 
-    The shot count stays. ``omitted_ml`` is the volume of today's shots
-    whose scale is not trusted. A refill that already zeroed the tank
-    is left at zero.
+    The suspect water itself is already out of ``used_ml``: the tank
+    takes it back when the shot is saved (``WaterTank.discount``), so a
+    refill after that shot still starts from zero.
     """
-    if not omitted_ml or omitted_ml <= 0:
+    if not today or not today.get("volume_unreliable"):
         return tank
-    adjusted = dict(tank)
-    used = max(0.0, float(adjusted.get("used_ml") or 0.0) - float(omitted_ml))
-    adjusted["used_ml"] = round(used, 1)
-    adjusted["volume_unreliable"] = True
-    capacity = adjusted.get("capacity_ml")
-    if (
-        isinstance(capacity, (int, float))
-        and not isinstance(capacity, bool)
-        and capacity > 0
-    ):
-        remaining = max(0.0, float(capacity) - used)
-        adjusted["remaining_ml"] = round(remaining, 1)
-        adjusted["percent"] = round(remaining / float(capacity) * 100.0, 1)
-        if adjusted.get("refill_required"):
-            adjusted["shots_left"] = None
-        else:
-            adjusted["shots_left"] = int(remaining // 36.0)
-    return adjusted
+    flagged = dict(tank)
+    flagged["volume_unreliable"] = True
+    return flagged
 
 
 PATH = os.path.dirname(os.path.abspath(__file__))
@@ -122,6 +107,7 @@ class StatusServer:
             else MachineStateClassifier(shot_history=self.shot_history)
         )
         self.classifier.on_shot_closed = self._on_shot_closed
+        self.classifier.on_suspect_shot = self.tank.discount
         if profiles is not None:
             self.profiles.apply(self.tank)
 
@@ -476,9 +462,8 @@ class StatusServer:
         # elapsed time keeps counting between render ticks, and a tank reset
         # must show up in the very next response.
         snapshot["machine"] = self.classifier.snapshot()
-        snapshot["tank"] = omit_unreliable_volume(
-            self.tank.snapshot(),
-            float((snapshot["machine"].get("today") or {}).get("omitted_ml") or 0),
+        snapshot["tank"] = mark_unreliable_volume(
+            self.tank.snapshot(), snapshot["machine"].get("today")
         )
         snapshot["machine_profile"] = self.profiles.public()
         snapshot["globals"] = global_settings()

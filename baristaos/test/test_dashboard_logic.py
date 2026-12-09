@@ -538,6 +538,21 @@ class TestShippedShell:
         assert call("logic.lastShotLine({seconds: 36.7, ml: 17.5})") == (
             "Last shot 36.7 s · 17.5 ml"
         )
+        # A suspect volume reads "?" here too, as on the tile.
+        assert call("logic.recentFigure(64, 711, true)") == "64 s · ?"
+        assert call(
+            "logic.lastShotLine({seconds: 64.5, ml: 710.9, volume_suspect: true})"
+        ) == ("Last shot 64.5 s · ?")
+        # The saved list wins over the in-memory last shot, which a
+        # restart clears.
+        assert call(
+            "logic.newestShot([{seconds: 30, ml: 36}], {seconds: 1, ml: 1})"
+        ) == {"seconds": 30, "ml": 36}
+        assert call("logic.newestShot([], {seconds: 1, ml: 1})") == {
+            "seconds": 1,
+            "ml": 1,
+        }
+        assert call("logic.newestShot([], null)") is None
         assert call("logic.recentTile(26, 34, 25, 30)")["label"] == "On target"
         assert call("logic.recentTile(26, 34, 25, 30)")["bar"] == 34 / 45
         short = call("logic.recentTile(12, 22, 25, 30)")

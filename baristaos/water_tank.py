@@ -185,6 +185,28 @@ class WaterTank:
         self._maybe_save()
         return used
 
+    def discount(self, ml: float) -> float:
+        """Take ``ml`` back out of the water used since the last refill.
+
+        For a shot whose volume is not trusted (a meter scale that is off).
+        The baseline moves with it, so later readings stay net of the
+        discount and a refill still starts from zero. Never goes below zero.
+        Returns the millilitres actually taken off.
+        """
+        if isinstance(ml, bool) or not isinstance(ml, (int, float)):
+            return 0.0
+        if not math.isfinite(ml) or ml <= 0:
+            return 0.0
+        with self._lock:
+            taken = min(float(ml), self._used_ml)
+            if taken <= 0:
+                return 0.0
+            self._used_ml -= taken
+            if self._baseline_ml is not None:
+                self._baseline_ml += taken
+        self._maybe_save()
+        return taken
+
     def reset(self, timeout: float = 5.0) -> None:
         """Mark the tank as refilled: zero the used volume from now on.
 

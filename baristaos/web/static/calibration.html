@@ -1,0 +1,42 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Flow calibration</title>
+<style>
+  body {
+    margin: 0 auto;
+    max-width: 40rem;
+    padding: 28px 18px 48px;
+    background: #F2EBE1;
+    color: #3A2A20;
+    font: 16px/1.45 "Manrope", sans-serif;
+  }
+  a { color: #8A6230; }
+  code { font-size: 0.95em; }
+</style>
+</head>
+<body>
+<p><a href="/">Back</a></p>
+<h1>Flow calibration</h1>
+<p>
+The brew meter is the mini DC3-24V pulse sensor. Its listing does not
+publish a pulses-per-litre figure. BaristaOS uses 5880, which is one
+pulse per 0.170 ml, unless a saved value says otherwise.
+</p>
+<p>
+The file is <code>flow.json</code> in the service user's
+<code>~/.baristaos</code> directory. On this Pi that is
+<code>/home/keily/.baristaos/flow.json</code>. It holds
+<code>pulses_per_liter</code>. The first start writes 5880 when the
+file is missing and does not replace a file that is already there.
+</p>
+<p>
+<code>FLOW_PULSES_PER_LITER</code> overrides the file for one process
+and does not rewrite it. Weigh a shot, then set
+<code>pulses_per_liter</code> to
+<code>5880 × (shown ml ÷ weighed ml)</code>.
+</p>
+</body>
+</html>

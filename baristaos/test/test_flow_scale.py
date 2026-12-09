@@ -62,6 +62,15 @@ class TestCapturedShots(unittest.TestCase):
         ]
         self.assertTrue(shot_volume_suspect(40.0, samples))
 
+    def test_filled_points_do_not_count_as_a_high_pour(self):
+        samples = [
+            {"t": 0.0, "flow_mls": 12.0, "head_bar": 11.0},
+            {"t": 1.5, "flow_mls": 12.0, "head_bar": 11.0, "filled": True},
+            {"t": 3.2, "flow_mls": 12.0, "head_bar": 11.0, "filled": True},
+            {"t": 3.5, "flow_mls": 1.0, "head_bar": 2.0},
+        ]
+        self.assertFalse(shot_volume_suspect(40.0, samples))
+
     def test_a_dip_breaks_the_hold(self):
         samples = [
             {"t": 0.0, "flow_mls": 12.0, "head_bar": 11.0},

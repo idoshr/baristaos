@@ -4,11 +4,14 @@ Shot 78 was 3.8 s and 21.6 ml with samples only to t=1.6 and a peak head
 of 2.73 bar. Shot 79's curve jumps from t=2.21 to t=5.11.
 """
 
+import tempfile
 import unittest
+from pathlib import Path
 from unittest import mock
 
 from baristaos.machine_state import MachineStateClassifier
 from baristaos.shot_history import ShotHistory
+from baristaos.volume_guard import shot_volume_suspect
 
 
 class FakeClock:
@@ -51,11 +54,29 @@ class TestFlush(unittest.TestCase):
 
     def test_a_short_low_head_event_is_logged_and_not_saved(self):
         with mock.patch("builtins.print") as printed:
-            self.pour(6, head=2.5)
+            self.pour(5, head=2.5)
         self.assertEqual(self.history.list_payload()["count"], 0)
         text = " ".join(str(call.args[0]) for call in printed.call_args_list)
         self.assertIn("Group flush, not saved as a shot", text)
         self.assertNotIn("pull", text.lower())
+
+    def test_pressure_after_the_flow_stops_does_not_save_a_flush(self):
+        self.settle(0.0, 1.2)
+        total = 0.0
+        for _ in range(5):
+            total += 4.0
+            self.clock.advance(1.0)
+            self.classifier.update(2.5, 1.2, flow_mls=4.0, total_ml=total)
+        self.clock.advance(0.2)
+        self.classifier.update(9.0, 1.2, flow_mls=0.0, total_ml=total)
+        self.settle(0.2, 1.2, total_ml=total)
+        self.assertEqual(self.history.list_payload()["count"], 0)
+
+    def test_five_seconds_from_flow_onset_is_saved(self):
+        self.pour(6, head=2.5)
+        payload = self.history.list_payload()
+        self.assertEqual(payload["count"], 1)
+        self.assertLess(payload["shots"][0]["seconds"], 5)
 
     def test_a_short_shot_that_reaches_brew_pressure_is_saved(self):
         self.pour(6, head=9.0, rate=1.4)
@@ -64,6 +85,26 @@ class TestFlush(unittest.TestCase):
     def test_a_longer_low_head_event_is_still_a_shot(self):
         self.pour(8, head=2.5)
         self.assertEqual(self.history.list_payload()["count"], 1)
+
+    def test_pressure_during_the_flow_debounce_counts_toward_the_peak(self):
+        self.settle(0.0, 1.2)
+        total = 0.0
+        # Flow starts here. The one-second debounce has not opened the shot.
+        total += 4.0
+        self.clock.advance(1.0)
+        self.classifier.update(9.0, 1.2, flow_mls=4.0, total_ml=total)
+        # The head has fallen by the time the shot opens. The 9 bar still counts.
+        for _ in range(3):
+            total += 4.0
+            self.clock.advance(1.0)
+            self.classifier.update(2.5, 1.2, flow_mls=4.0, total_ml=total)
+        self.settle(0.2, 1.2, total_ml=total)
+        self.assertEqual(self.history.list_payload()["count"], 1)
+
+    def test_idle_pressure_does_not_keep_a_later_flush(self):
+        self.settle(12.0, 1.2, flow=0.0)
+        self.pour(4, head=2.5)
+        self.assertEqual(self.history.list_payload()["count"], 0)
 
 
 class TestCurveCoverage(unittest.TestCase):
@@ -86,6 +127,82 @@ class TestCurveCoverage(unittest.TestCase):
         self.assertEqual(shot["samples"][-1]["t"], 3.8)
         self.assertEqual(shot["samples"][-1]["flow_mls"], 5.6)
         self.assertEqual(shot["samples"][2]["t"], 1.6)
+        self.assertTrue(shot["samples"][-1].get("filled"))
+
+    def test_extend_keeps_a_reading_that_was_not_stored_yet(self):
+        history = self.history()
+        history.open()
+        history.sample(10.0, 9.0, 1.2, 1.0)
+        # Inside the 0.25 s store interval: remembered, not stored yet.
+        history.sample(10.1, 8.0, 1.1, 2.5)
+        history.extend_to(10.2)
+        shot = history.commit(10.2, 20.0)
+        pending = next(point for point in shot["samples"] if point["t"] == 10.1)
+        self.assertEqual(pending["head_bar"], 8.0)
+        self.assertNotIn("filled", pending)
+        self.assertEqual(shot["samples"][-1]["t"], 10.2)
+        self.assertEqual(shot["samples"][-1]["flow_mls"], 2.5)
+        self.assertTrue(shot["samples"][-1].get("filled"))
+
+    def test_an_extension_does_not_grow_past_the_sample_cap(self):
+        history = ShotHistory(
+            state_path=None, now=lambda: 1_700_000_000.0, max_samples=2
+        )
+        history.open()
+        history.sample(0.0, 9.0, 1.2, 1.0)
+        history.sample(0.25, 9.0, 1.2, 1.0)
+        history.sample(0.4, 8.0, 1.1, 2.5)
+        history.extend_to(2.0)
+        history.extend_to(4.0)
+        self.assertLessEqual(len(history._active.samples), 3)
+        shot = history.commit(2.0, 5.0)
+        self.assertLessEqual(len(shot["samples"]), 3)
+        self.assertEqual(shot["samples"][-1]["head_bar"], 8.0)
+        self.assertTrue(shot["samples"][-1].get("filled"))
+
+    def test_a_bridge_keeps_the_next_raw_reading_and_the_one_it_would_pass(self):
+        history = self.history()
+        history.open()
+        history.sample(0.0, 9.0, 1.2, 12.0)
+        history.bridge_stall(3.2)
+        history.sample(3.2, 9.0, 1.2, 1.0)
+        history.sample(3.5, 9.0, 1.2, 12.0)
+        shot = history.commit(3.5, 40.0)
+        raw_low = [
+            point
+            for point in shot["samples"]
+            if point.get("flow_mls") == 1.0 and point.get("filled") is not True
+        ]
+        self.assertEqual(
+            raw_low, [{"t": 3.2, "head_bar": 9.0, "boiler_bar": 1.2, "flow_mls": 1.0}]
+        )
+        self.assertFalse(shot_volume_suspect(shot["ml"], shot["samples"]))
+
+        history = self.history()
+        history.open()
+        history.sample(10.0, 9.0, 1.2, 1.0)
+        history.sample(10.1, 8.0, 1.1, 2.5)
+        history.bridge_stall(12.0)
+        bridged = history.commit(12.0, 20.0)
+        pending = next(point for point in bridged["samples"] if point["t"] == 10.1)
+        self.assertEqual(pending["head_bar"], 8.0)
+        self.assertNotIn("filled", pending)
+
+    def test_filled_marks_survive_a_reload(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        path = str(Path(folder.name) / "shots.json")
+        history = ShotHistory(state_path=path, now=lambda: 1_700_000_000.0)
+        history.open()
+        history.sample(0.0, 9.0, 1.2, 12.0)
+        history.bridge_stall(3.5)
+        saved = history.commit(3.5, 40.0)
+        history.close()
+        again = ShotHistory(state_path=path, now=lambda: 1_700_000_000.0)
+        self.addCleanup(again.close)
+        loaded = again.get(saved["id"])
+        self.assertTrue(any(point.get("filled") is True for point in loaded["samples"]))
+        self.assertFalse(shot_volume_suspect(loaded["ml"], loaded["samples"]))
 
     def test_a_stall_while_brewing_is_filled_and_a_one_second_step_is_not(self):
         history = self.history()
@@ -180,6 +297,31 @@ class TestStallVersusPause(unittest.TestCase):
         # The resume adds its own point. It does not fill the paused seconds.
         self.assertLess(len(after) - before, 3)
         self.assertGreater(after[-1] - after[-2], 2.0)
+
+    def test_a_stall_seen_only_when_the_shot_stops_is_still_filled(self):
+        self.classifier.update(0.0, 1.2, flow_mls=0.0, total_ml=0.0)
+        self.clock.advance(1.0)
+        self.classifier.update(0.0, 1.2, flow_mls=0.0, total_ml=0.0)
+        total = 0.0
+        for _ in range(3):
+            total += 1.4
+            self.clock.advance(1.0)
+            self.classifier.update(9.0, 1.2, flow_mls=1.4, total_ml=total)
+        # The loop was gone, and the next observation is a vented group.
+        # Dwell has not closed the shot yet. The stall still has to be covered.
+        self.clock.advance(3.0)
+        self.classifier.update(0.2, 1.2, flow_mls=0.0, total_ml=total)
+        open_shot = self.history._active
+        self.assertIsNotNone(open_shot)
+        times = [point["t"] for point in open_shot.samples]
+        gaps = [b - a for a, b in zip(times, times[1:])]
+        self.assertTrue(times)
+        self.assertLess(max(gaps), 1.05)
+        covered_to = times[-1]
+        for _ in range(3):
+            self.clock.advance(0.2)
+            self.classifier.update(0.2, 1.2, flow_mls=0.0, total_ml=total)
+        self.assertLessEqual(open_shot.samples[-1]["t"], covered_to + 0.05)
 
 
 class TestStallAcrossTheEndOfThePour(unittest.TestCase):

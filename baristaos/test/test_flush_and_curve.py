@@ -154,14 +154,34 @@ class TestCurveCoverage(unittest.TestCase):
         history.sample(0.4, 8.0, 1.1, 2.5)
         history.extend_to(2.0)
         history.extend_to(4.0)
-        self.assertLessEqual(len(history._active.samples), 3)
+        # The raw reading at 0.4 and the closing point: two past the cap.
+        self.assertLessEqual(len(history._active.samples), 4)
         shot = history.commit(2.0, 5.0)
-        self.assertLessEqual(len(shot["samples"]), 3)
+        self.assertLessEqual(len(shot["samples"]), 4)
+        self.assertIn(0.4, [point["t"] for point in shot["samples"]])
         self.assertEqual(shot["samples"][-1]["head_bar"], 8.0)
-        self.assertEqual(shot["samples"][-1]["t"], 0.4)
-        self.assertIsNot(shot["samples"][-1].get("filled"), True)
+        self.assertEqual(shot["samples"][-1]["t"], 2.0)
 
-    def test_sampling_after_a_closing_point_stays_one_past_the_cap(self):
+    def test_a_full_curve_keeps_the_newest_raw_reading_for_the_guard(self):
+        # The last stored point and the newest reading are both high, 3.25 s
+        # apart, under 150 ml. A filled closing copy of the newest reading
+        # would hide it from the guard and clear the shot.
+        history = ShotHistory(
+            state_path=None, now=lambda: 1_700_000_000.0, max_samples=2
+        )
+        history.open()
+        history.sample(0.0, 2.0, 1.2, 1.0)
+        history.sample(0.25, 9.0, 1.2, 12.0)
+        history.sample(3.5, 9.0, 1.2, 12.0)
+        history.extend_to(5.0)
+        shot = history.commit(5.0, 40.0)
+        self.assertLessEqual(len(shot["samples"]), 4)
+        raw = next(point for point in shot["samples"] if point["t"] == 3.5)
+        self.assertNotIn("filled", raw)
+        self.assertEqual(shot["samples"][-1]["t"], 5.0)
+        self.assertTrue(history.list_payload()["shots"][0]["volume_suspect"])
+
+    def test_sampling_after_a_closing_point_stays_within_the_cap(self):
         history = ShotHistory(
             state_path=None, now=lambda: 1_700_000_000.0, max_samples=2
         )
@@ -263,13 +283,13 @@ class TestFullCurve(unittest.TestCase):
         history.extend_to(5.0)
         shot = history.commit(5.0, 30.0)
         last = shot["samples"][-1]
-        # The cap is full of raw points, so the newest reading stays a
-        # real sample. A filled copy at the close would hide it.
-        self.assertEqual(last["t"], 3.0)
+        raw = next(point for point in shot["samples"] if point["t"] == 3.0)
+        self.assertIsNot(raw.get("filled"), True)
+        self.assertEqual(raw["head_bar"], 6.5)
+        self.assertEqual(last["t"], 5.0)
         self.assertEqual(last["head_bar"], 6.5)
         self.assertEqual(last["flow_mls"], 2.5)
-        self.assertIsNot(last.get("filled"), True)
-        self.assertLessEqual(len(shot["samples"]), 5)
+        self.assertLessEqual(len(shot["samples"]), 6)
 
 
 class TestStallVersusPause(unittest.TestCase):

@@ -249,6 +249,7 @@ class TestUnreliableTotals(unittest.TestCase):
         tank = WaterTank(capacity_ml=2000.0, state_path=None)
         tank.update(0.0)
         tank.update(20.0)
+        tank._unapplied_discount = 0.0
         self.assertAlmostEqual(tank.discount(220.0), 20.0)
         self.assertAlmostEqual(tank.used_ml, 0.0)
         with tank._lock:

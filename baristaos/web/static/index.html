@@ -2552,9 +2552,18 @@ function renderState(machine, pressure, recent) {
   }
   paintWarm(machine, boilerBar);
   const lastLine = document.getElementById('last-shot-line');
-  const lastText = presentation.showShot
+  const lastShot = machine && machine.last_shot;
+  const newest = recent && recent[0];
+  const sameShot = !!(
+    lastShot && newest
+    && Math.abs(Number(newest.seconds) - Number(lastShot.seconds)) < 0.05
+    && Math.abs(Number(newest.ml) - Number(lastShot.ml)) < 0.05
+  );
+  // An older cached script has no formatter. Skip the line rather than
+  // aborting the rest of this status render.
+  const lastText = presentation.showShot || typeof DashboardLogic.lastShotLine !== 'function'
     ? ""
-    : DashboardLogic.lastShotLine(machine && machine.last_shot);
+    : DashboardLogic.lastShotLine(lastShot, sameShot && newest.volume_suspect === true);
   lastLine.hidden = !lastText;
   lastLine.textContent = lastText;
 
@@ -2743,7 +2752,9 @@ function paintRecentTiles(tiles) {
     } else {
       short.textContent = Number(shot.ml).toFixed(0);
       unit.textContent = ' ml';
-      row.textContent = DashboardLogic.recentFigure(shot.seconds, shot.ml);
+      row.textContent = typeof DashboardLogic.recentFigure === 'function'
+        ? DashboardLogic.recentFigure(shot.seconds, shot.ml)
+        : `${Number(shot.ml).toFixed(0)} ml`;
     }
     ml.append(short, unit, row);
 

@@ -160,3 +160,82 @@ class TestStallVersusPause(unittest.TestCase):
         # The resume adds its own point. It does not fill the paused seconds.
         self.assertLess(len(after) - before, 3)
         self.assertGreater(after[-1] - after[-2], 2.0)
+
+
+class TestStallAcrossTheEndOfThePour(unittest.TestCase):
+    """Shot 78 through the classifier: the loop stalls and the pump stops in it.
+
+    The close only comes once the not-brewing candidate has held for the
+    dwell, so the curve has to be brought up to the last pulse on the
+    first sample after the stall, not at the close.
+    """
+
+    def setUp(self):
+        from baristaos.analog_sensor.analog_sensor import ADCInterface
+        from baristaos.analog_sensor.water_flow_sensor import WaterFlowAnalogSensor
+
+        class IdleADC(ADCInterface):
+            def read(self):
+                return 0.0
+
+            @property
+            def voltage(self):
+                return 0.0
+
+        self.clock = FakeClock()
+        patcher = mock.patch("baristaos.machine_state.monotonic", self.clock)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.meter = WaterFlowAnalogSensor(
+            adc=IdleADC(), name="Brew", pulses_per_liter=5880
+        )
+        self.history = ShotHistory(state_path=None, now=lambda: 1_700_000_000.0)
+        self.classifier = MachineStateClassifier(shot_history=self.history)
+
+    def pulses(self, seconds, hz=33):
+        count = int(round(seconds * hz))
+        start = self.clock.now
+        for index in range(count):
+            self.meter._note_pulse(start + seconds * (index + 1) / count)
+        return count
+
+    def tick(self, head, step=0.2, pulsing=False, flow=5.6):
+        counted = self.pulses(step) if pulsing else 0
+        self.clock.advance(step)
+        total = self.meter.pulses * 1000.0 / self.meter.pulses_per_liter
+        return self.classifier.update(
+            head, 1.2, flow if counted else 0.0, total, flow_sensor=self.meter
+        )
+
+    def test_the_curve_reaches_the_last_pulse_not_the_close(self):
+        for _ in range(10):
+            self.tick(0.0)
+        for _ in range(8):
+            self.tick(9.0, pulsing=True)
+        start = self.classifier._shot_start
+        # The loop stalls 2.2 s. The pump runs for the first 2.0 s of it.
+        self.pulses(2.0)
+        last_pulse = self.clock.now + 2.0
+        self.clock.advance(2.2)
+        for _ in range(15):
+            self.tick(0.2)
+        self.assertEqual(self.history.list_payload()["count"], 1)
+        shot = self.history._shots[-1]
+        times = [point["t"] for point in shot["samples"]]
+        self.assertAlmostEqual(times[-1], last_pulse - start, delta=0.05)
+        gaps = [b - a for a, b in zip(times, times[1:])]
+        self.assertLess(max(gaps), 1.0, times)
+        # Nothing is painted after the pump stopped.
+        self.assertLess(times[-1], self.clock.now - start - 2.0)
+
+    def test_a_pour_that_ends_on_time_is_not_extended(self):
+        for _ in range(10):
+            self.tick(0.0)
+        for _ in range(20):
+            self.tick(9.0, pulsing=True)
+        start = self.classifier._shot_start
+        stopped = self.clock.now
+        for _ in range(15):
+            self.tick(0.2)
+        shot = self.history._shots[-1]
+        self.assertLessEqual(shot["samples"][-1]["t"], stopped - start + 0.01)

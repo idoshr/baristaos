@@ -291,6 +291,14 @@ class _OpenShot:
         if not self.samples or interval <= 0:
             return
         last = self.samples[-1]
+        # The newest raw reading can sit between stored points when the
+        # store is throttled to ``interval``. Hold that one, not an older one.
+        if self.latest is not None and self.latest["t"] > last["t"]:
+            if len(self.samples) >= max_samples:
+                return
+            self.samples.append(self.latest)
+            self._last_stored_elapsed = self.latest["t"]
+            last = self.latest
         if elapsed - last["t"] <= 1.0 + 1e-9:
             return
         cursor = last["t"] + interval

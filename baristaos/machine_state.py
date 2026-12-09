@@ -338,7 +338,6 @@ class MachineStateClassifier:
             self._update_boiler_rate(boiler_bar, now)
             self._note_shot_head(head_bar)
             if self._suspension_ended(now, flow_mls, flow_known):
-                self._cover_to(now)
                 outcome = self._take_shot_outcome(now)
                 self._clear_open_shot()
             candidate = self._classify(head_bar, boiler_bar, flow_mls, now)
@@ -399,8 +398,10 @@ class MachineStateClassifier:
                 )
                 self._brew_sample_at = now
             else:
-                # Not brewing. Forget the last brew tick so a pause is not
-                # filled in as if the loop had stalled.
+                # The loop may have stalled across the end of the pour. Draw
+                # the curve up to the last pulse, then forget the last brew
+                # tick so a later pause is not filled in as a stall.
+                self._cover_to(now)
                 self._brew_sample_at = None
                 if (
                     self._shot_start is not None
@@ -666,20 +667,33 @@ class MachineStateClassifier:
         return seconds, ml
 
     def _cover_to(self, now: float) -> None:
-        """Bring the curve up to this instant when a shot closes.
+        """Bring the curve up to the last pulse after a stalled loop.
 
-        A stall since the last brewing sample is filled first. A pause has
-        already cleared that marker, so it is not painted in.
+        Runs on the first sample after brewing, which is the one that
+        lands after a stall straddling the end of the pour (shot 78), and
+        when the process closes an open pull. A pause has already cleared
+        the brewing marker, so it is not painted in.
         """
         if (
             self.shot_history is None
             or self._shot_start is None
             or self._brew_sample_at is None
+            or now - self._brew_sample_at <= self.STALL_GAP_SECONDS
         ):
             return
-        elapsed = now - self._shot_start
-        if now - self._brew_sample_at > self.STALL_GAP_SECONDS:
-            self.shot_history.bridge_stall(elapsed)
+        sensor = self._flow_sensor
+        if sensor is None:
+            # Without pulses the saved seconds come from these same brewing
+            # samples, so the curve already covers them.
+            return
+        # The pump stopped somewhere inside the stall. The last pulse says
+        # where; holding the reading out to ``now`` would draw flow over
+        # the seconds after the pour.
+        end = sensor.last_pulse_at(now)
+        if end is None or end <= self._brew_sample_at:
+            return
+        elapsed = end - self._shot_start
+        self.shot_history.bridge_stall(elapsed)
         self.shot_history.extend_to(elapsed)
 
     def _bridge_stall(self, now: float) -> None:

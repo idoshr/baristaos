@@ -4,11 +4,14 @@ Shot 78 was 3.8 s and 21.6 ml with samples only to t=1.6 and a peak head
 of 2.73 bar. Shot 79's curve jumps from t=2.21 to t=5.11.
 """
 
+import tempfile
 import unittest
+from pathlib import Path
 from unittest import mock
 
 from baristaos.machine_state import MachineStateClassifier
 from baristaos.shot_history import ShotHistory
+from baristaos.volume_guard import shot_volume_suspect
 
 
 class FakeClock:
@@ -102,6 +105,50 @@ class TestCurveCoverage(unittest.TestCase):
         self.assertEqual(shot["samples"][-1]["t"], 10.2)
         self.assertEqual(shot["samples"][-1]["flow_mls"], 2.5)
         self.assertTrue(shot["samples"][-1].get("filled"))
+
+    def test_a_bridge_keeps_the_next_raw_reading_and_the_one_it_would_pass(self):
+        history = self.history()
+        history.open()
+        history.sample(0.0, 9.0, 1.2, 12.0)
+        history.bridge_stall(3.2)
+        history.sample(3.2, 9.0, 1.2, 1.0)
+        history.sample(3.5, 9.0, 1.2, 12.0)
+        shot = history.commit(3.5, 40.0)
+        raw_low = [
+            point
+            for point in shot["samples"]
+            if point.get("flow_mls") == 1.0 and point.get("filled") is not True
+        ]
+        self.assertEqual(
+            raw_low, [{"t": 3.2, "head_bar": 9.0, "boiler_bar": 1.2, "flow_mls": 1.0}]
+        )
+        self.assertFalse(shot_volume_suspect(shot["ml"], shot["samples"]))
+
+        history = self.history()
+        history.open()
+        history.sample(10.0, 9.0, 1.2, 1.0)
+        history.sample(10.1, 8.0, 1.1, 2.5)
+        history.bridge_stall(12.0)
+        bridged = history.commit(12.0, 20.0)
+        pending = next(point for point in bridged["samples"] if point["t"] == 10.1)
+        self.assertEqual(pending["head_bar"], 8.0)
+        self.assertNotIn("filled", pending)
+
+    def test_filled_marks_survive_a_reload(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        path = str(Path(folder.name) / "shots.json")
+        history = ShotHistory(state_path=path, now=lambda: 1_700_000_000.0)
+        history.open()
+        history.sample(0.0, 9.0, 1.2, 12.0)
+        history.bridge_stall(3.5)
+        saved = history.commit(3.5, 40.0)
+        history.close()
+        again = ShotHistory(state_path=path, now=lambda: 1_700_000_000.0)
+        self.addCleanup(again.close)
+        loaded = again.get(saved["id"])
+        self.assertTrue(any(point.get("filled") is True for point in loaded["samples"]))
+        self.assertFalse(shot_volume_suspect(loaded["ml"], loaded["samples"]))
 
     def test_a_stall_while_brewing_is_filled_and_a_one_second_step_is_not(self):
         history = self.history()

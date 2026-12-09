@@ -38,12 +38,13 @@ there. The service log prints the value and the path at start.
 and does not rewrite it. To check it, take the portafilter out, run
 the pump into a jug for about ten seconds and weigh all the water that
 came out (1 g of water is about 1 ml). Do not weigh an espresso: the
-puck keeps part of the water that passed the meter. A flush is not
-saved as a shot. Run the pump for more than five seconds so the run
-is saved, and read its volume in the shot list. Then set
-<code>pulses_per_liter</code> to the current value × (shot list ml ÷
-weighed ml), and restart the service. From 5880, a run listed as
-200 ml that weighs 100 g gives 11760.
+puck keeps part of the water that passed the meter. Read the meter
+before and after the run: open <code>/api/status</code> and note
+<code>total_ml</code> under <code>flow</code>. That total counts every
+pulse, whether or not the run is saved as a shot. Then set
+<code>pulses_per_liter</code> to the current value × (metered ml ÷
+weighed ml), and restart the service. From 5880, a run that moved the
+total by 200 ml and weighs 100 g gives 11760.
 </p>
 </body>
 </html>

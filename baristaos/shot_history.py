@@ -704,9 +704,19 @@ class ShotHistory:
         return count, ml, omitted
 
     def open_volume_suspect(self, ml: float) -> bool:
-        """Whether the shot still open would be flagged from its curve."""
+        """Whether the shot still open would be flagged from its curve.
+
+        Includes the newest reading that ``finish`` will add, so the live
+        flag and the saved record agree.
+        """
         with self._lock:
-            samples = None if self._active is None else self._active.samples
+            active = self._active
+            if active is None:
+                return shot_volume_suspect(ml, None)
+            samples = list(active.samples)
+            latest = active.latest
+            if latest is not None and (not samples or latest["t"] > samples[-1]["t"]):
+                samples.append(latest)
             return shot_volume_suspect(ml, samples)
 
     def observe_clock(self) -> bool:

@@ -353,6 +353,7 @@ class TestUnreliableTotals(unittest.TestCase):
                 owner.classifier = calls.classifier
                 owner.all_sensors = []
                 owner._lock = mock.MagicMock()
+                owner._feed_lock = mock.MagicMock()
                 owner._started_at = 0.0
                 with mock.patch(
                     module + ".collect_sensor_readings", return_value=readings
@@ -360,6 +361,43 @@ class TestUnreliableTotals(unittest.TestCase):
                     getattr(owner_class, method)(owner, *args)
                 order = [name for name, _, _ in calls.mock_calls]
                 self.assertEqual(order[:2], ["tank.update", "classifier.update"])
+
+    def test_a_suspect_discount_uses_the_live_meter_total(self):
+        # The tick fed the tank 30 ml. The meter has since reached 200 ml,
+        # and the pull it closed measured 180 ml from the live count.
+        from baristaos.web.status_server import StatusServer
+
+        tank = WaterTank(capacity_ml=2000.0, state_path=None)
+        server = StatusServer(
+            port=8097, tank=tank, shot_history=ShotHistory(state_path=None)
+        )
+        meter = mock.Mock(spec=WaterFlowAnalogSensor)
+        meter.liter = 0.0
+        tank.update(0.0)
+        tank.update(30.0)
+        server._flow_sensors = [meter]
+        meter.liter = 0.2
+        server._discount_suspect(180.0)
+        self.assertAlmostEqual(tank.used_ml, 20.0)
+
+    def test_a_refill_closes_the_open_pull_under_the_feed_lock(self):
+        from baristaos.web.status_server import StatusServer
+
+        server = StatusServer(
+            port=8096,
+            tank=WaterTank(state_path=None),
+            shot_history=ShotHistory(state_path=None),
+        )
+        held = []
+        server.classifier.close_open_pull = lambda: held.append(
+            server._feed_lock.locked()
+        )
+        client = server.app.test_client()
+        headers = {"X-Espresso-Dashboard": "1"}
+        self.assertEqual(
+            client.post("/api/tank/reset", headers=headers).status_code, 200
+        )
+        self.assertEqual(held, [True])
 
 
 class TestFlowCalibrationFile(unittest.TestCase):

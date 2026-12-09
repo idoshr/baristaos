@@ -343,7 +343,13 @@ class _OpenShot:
         end = round(float(elapsed), 2)
         if end <= self.samples[-1]["t"] + 0.05:
             return
-        closing = dict(self.samples[-1])
+        # Hold the newest raw reading. Once the curve is full, the last
+        # stored point can be well behind it, and finish() would then drop
+        # the newer reading as earlier than this closing point.
+        held = self.samples[-1]
+        if self.latest is not None and self.latest["t"] > held["t"]:
+            held = self.latest
+        closing = dict(held)
         closing["t"] = end
         self.samples.append(closing)
         self._last_stored_elapsed = end

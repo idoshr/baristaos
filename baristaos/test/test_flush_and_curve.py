@@ -115,6 +115,26 @@ class TestCurveCoverage(unittest.TestCase):
         self.assertEqual([point["t"] for point in shot["samples"]], [0.0, 1.0])
 
 
+class TestFullCurve(unittest.TestCase):
+    def test_a_full_curve_closes_on_the_newest_reading(self):
+        # A forgotten pump fills the curve. The closing point must carry
+        # the newest reading, not the last point stored before the cap.
+        history = ShotHistory(
+            state_path=None, now=lambda: 1_700_000_000.0, max_samples=4
+        )
+        history.open()
+        for step in range(4):
+            history.sample(step * 0.5, 9.0, 1.2, 1.0)
+        history.sample(3.0, 6.5, 1.1, 2.5)
+        history.extend_to(5.0)
+        shot = history.commit(5.0, 30.0)
+        last = shot["samples"][-1]
+        self.assertEqual(last["t"], 5.0)
+        self.assertEqual(last["head_bar"], 6.5)
+        self.assertEqual(last["flow_mls"], 2.5)
+        self.assertLessEqual(len(shot["samples"]), 5)
+
+
 class TestStallVersusPause(unittest.TestCase):
     def setUp(self):
         self.clock = FakeClock()

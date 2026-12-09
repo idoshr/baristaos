@@ -203,12 +203,16 @@ def _parse_sample(raw) -> Optional[dict]:
     elapsed = _finite_float(raw.get("t"))
     if elapsed is None or elapsed < 0:
         return None
-    return {
+    point = {
         "t": round(elapsed, 2),
         "head_bar": _optional_round(raw.get("head_bar")),
         "boiler_bar": _optional_round(raw.get("boiler_bar")),
         "flow_mls": _optional_round(raw.get("flow_mls")),
     }
+    # Only an exact true mark. A missing field stays a real observation.
+    if raw.get("filled") is True:
+        point["filled"] = True
+    return point
 
 
 class _OpenShot:
@@ -273,17 +277,84 @@ class _OpenShot:
             self._last_stored_elapsed is None
             or elapsed_value - self._last_stored_elapsed >= interval - 1e-9
         )
-        if not due or len(self.samples) >= max_samples:
+        if not due:
             return
         if self.samples and self.samples[-1]["t"] == point["t"]:
+            # A filled point at this instant is not an observation. The raw
+            # reading replaces it so the guard can see the pour change.
+            if self.samples[-1].get("filled") is True:
+                self.samples[-1] = point
+                self._last_stored_elapsed = elapsed_value
+            return
+        if not self._room_for_raw(max_samples):
             return
         self.samples.append(point)
         self._last_stored_elapsed = elapsed_value
 
+    def _room_for_raw(self, max_samples: int) -> bool:
+        """True when a real reading can be stored without raising the cap.
+
+        A filled point may be dropped to make that room. Real points are not.
+        """
+        if len(self.samples) < max_samples:
+            return True
+        for index in range(len(self.samples) - 1, -1, -1):
+            if self.samples[index].get("filled") is True:
+                del self.samples[index]
+                return True
+        return False
+
+    def _store_pending_raw(self, max_samples: int) -> None:
+        """Keep the newest raw reading before a bridge can step past it."""
+        if self.latest is None:
+            return
+        if self.samples and self.latest["t"] <= self.samples[-1]["t"]:
+            return
+        if not self._room_for_raw(max_samples):
+            return
+        pending = dict(self.latest)
+        pending.pop("filled", None)
+        self.samples.append(pending)
+        self._last_stored_elapsed = pending["t"]
+
+    def bridge_stall(self, elapsed: float, interval: float, max_samples: int) -> None:
+        """Repeat the last stored reading across a hole longer than 1 s.
+
+        The render loop stalled while the shot was still brewing, so the
+        next real sample lands seconds later. Hold the last reading at
+        each ``interval`` until just before ``elapsed``. A pause is not
+        passed here: the classifier only calls this when the previous
+        tick was already brewing. One second is a slow tick, not a hole.
+        """
+        if interval <= 0:
+            return
+        # Store the pending raw reading first. Filled timestamps must not
+        # become the clock that decides when the next raw sample is due,
+        # or a dip just after the bridge never lands in the curve.
+        self._store_pending_raw(max_samples)
+        if not self.samples:
+            return
+        last = self.samples[-1]
+        if elapsed - last["t"] <= 1.0 + 1e-9:
+            return
+        cursor = last["t"] + interval
+        while cursor < elapsed - interval * 0.5 and len(self.samples) < max_samples:
+            held = dict(last)
+            held.pop("filled", None)
+            held["t"] = round(cursor, 2)
+            # Not a sensor reading. The volume guard must not treat the
+            # held values as time the pour was actually observed up there.
+            held["filled"] = True
+            if held["t"] != self.samples[-1]["t"]:
+                self.samples.append(held)
+            cursor += interval
+
     def finish(self, shot_id: int, seconds: float, ml: float) -> dict:
         """Close the buffer into a shot record, keeping the final reading."""
+        # The closing extension can sit past the last raw reading. Do not
+        # put that older reading back on the end of the curve.
         if self.latest is not None and (
-            not self.samples or self.samples[-1]["t"] != self.latest["t"]
+            not self.samples or self.latest["t"] > self.samples[-1]["t"]
         ):
             self.samples.append(self.latest)
         return {
@@ -297,6 +368,39 @@ class _OpenShot:
             "samples": self.samples,
             "clock_synced": bool(self.clock_synced),
         }
+
+    def extend_to(self, elapsed: float, max_samples: int) -> None:
+        """Repeat the last reading at ``elapsed`` when the curve ends early.
+
+        Used when a shot closes after the last stored point. A curve that
+        already reaches ``elapsed`` is left alone. This does not rewrite
+        ``seconds`` or ``ml``; those stay the pulse totals.
+        """
+        # A reading inside the store interval lives only in ``latest``.
+        # Keep it before the closing point, and copy its values forward,
+        # so the extension does not freeze the older stored sample.
+        if self.latest is not None and (
+            not self.samples or self.latest["t"] > self.samples[-1]["t"]
+        ):
+            if self._room_for_raw(max_samples):
+                pending = dict(self.latest)
+                pending.pop("filled", None)
+                self.samples.append(pending)
+                self._last_stored_elapsed = pending["t"]
+        if not self.samples:
+            return
+        end = round(float(elapsed), 2)
+        if end <= self.samples[-1]["t"] + 0.05:
+            return
+        # A filled endpoint is not the final-reading exception. That one
+        # extra point is added by finish when the shot actually closes.
+        if len(self.samples) >= max_samples:
+            return
+        closing = dict(self.samples[-1])
+        closing.pop("filled", None)
+        closing["t"] = end
+        closing["filled"] = True
+        self.samples.append(closing)
 
 
 class ShotHistory:
@@ -420,6 +524,20 @@ class ShotHistory:
                 self.sample_interval,
                 self.max_samples,
             )
+
+    def bridge_stall(self, elapsed: float) -> None:
+        """Hold the last brewing reading across a stalled stretch."""
+        with self._lock:
+            if self._active is None:
+                return
+            self._active.bridge_stall(elapsed, self.sample_interval, self.max_samples)
+
+    def extend_to(self, elapsed: float) -> None:
+        """Hold the last reading out to ``elapsed`` if the curve ends sooner."""
+        with self._lock:
+            if self._active is None:
+                return
+            self._active.extend_to(elapsed, self.max_samples)
 
     def commit(self, seconds: float, ml: float, wait: bool = True) -> Optional[dict]:
         """

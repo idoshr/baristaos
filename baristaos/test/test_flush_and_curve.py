@@ -153,11 +153,92 @@ class TestCurveCoverage(unittest.TestCase):
         history.sample(0.25, 9.0, 1.2, 1.0)
         history.sample(0.4, 8.0, 1.1, 2.5)
         history.extend_to(2.0)
-        self.assertLessEqual(len(history._active.samples), 2)
+        history.extend_to(4.0)
+        # The raw reading at 0.4 and the closing point: two past the cap.
+        self.assertLessEqual(len(history._active.samples), 4)
         shot = history.commit(2.0, 5.0)
-        # finish may keep the one pending raw reading past the cap.
+        self.assertLessEqual(len(shot["samples"]), 4)
+        self.assertIn(0.4, [point["t"] for point in shot["samples"]])
+        self.assertEqual(shot["samples"][-1]["head_bar"], 8.0)
+        self.assertEqual(shot["samples"][-1]["t"], 2.0)
+
+    def test_a_full_curve_keeps_the_newest_raw_reading_for_the_guard(self):
+        # The last stored point and the newest reading are both high, 3.25 s
+        # apart, under 150 ml. A filled closing copy of the newest reading
+        # would hide it from the guard and clear the shot.
+        history = ShotHistory(
+            state_path=None, now=lambda: 1_700_000_000.0, max_samples=2
+        )
+        history.open()
+        history.sample(0.0, 2.0, 1.2, 1.0)
+        history.sample(0.25, 9.0, 1.2, 12.0)
+        history.sample(3.5, 9.0, 1.2, 12.0)
+        history.extend_to(5.0)
+        shot = history.commit(5.0, 40.0)
+        self.assertLessEqual(len(shot["samples"]), 4)
+        raw = next(point for point in shot["samples"] if point["t"] == 3.5)
+        self.assertNotIn("filled", raw)
+        self.assertEqual(shot["samples"][-1]["t"], 5.0)
+        self.assertTrue(history.list_payload()["shots"][0]["volume_suspect"])
+
+    def test_a_reading_on_the_closing_instant_does_not_stretch_the_cap(self):
+        history = ShotHistory(
+            state_path=None, now=lambda: 1_700_000_000.0, max_samples=2
+        )
+        history.open()
+        history.sample(0.0, 9.0, 1.2, 1.0)
+        history.sample(0.25, 9.0, 1.2, 1.0)
+        history.sample(0.4, 8.0, 1.1, 2.0)
+        history.extend_to(2.0)
+        # The raw reading lands on the closing point's instant and takes
+        # its place. A later one is held in latest until the commit.
+        history.sample(2.0, 7.0, 1.1, 2.5)
+        history.sample(3.0, 6.0, 1.1, 3.0)
+        shot = history.commit(3.0, 5.0)
+        self.assertLessEqual(len(shot["samples"]), 4)
+        self.assertEqual(shot["samples"][-1]["t"], 3.0)
+        self.assertEqual(shot["samples"][-1]["flow_mls"], 3.0)
+
+    def test_the_live_flag_sees_the_reading_the_commit_will_add(self):
+        # 3.0 falls inside the store interval after 2.8, so it lives only in
+        # latest. The commit adds it, and so must the live check.
+        history = self.history()
+        history.open()
+        history.sample(0.0, 9.0, 1.2, 12.0)
+        history.sample(2.8, 9.0, 1.2, 12.0)
+        history.sample(3.0, 9.0, 1.2, 12.0)
+        self.assertTrue(history.open_volume_suspect(40.0))
+        shot = history.commit(3.0, 40.0)
+        self.assertTrue(history.list_payload()["shots"][0]["volume_suspect"])
+        self.assertEqual(shot["samples"][-1]["t"], 3.0)
+
+    def test_the_live_flag_judges_the_volume_the_record_keeps(self):
+        # 150.01 ml saves as 150.0, which is not over the limit. The live
+        # flag must say the same, or the daily tally and the tank
+        # discount disagree with the saved record.
+        history = self.history()
+        history.open()
+        history.sample(0.0, 9.0, 1.2, 2.0)
+        self.assertFalse(history.open_volume_suspect(150.01))
+        history.commit(1.0, 150.01)
+        self.assertFalse(history.list_payload()["shots"][0]["volume_suspect"])
+        self.assertTrue(history.open_volume_suspect(150.06))
+
+    def test_sampling_after_a_closing_point_stays_within_the_cap(self):
+        history = ShotHistory(
+            state_path=None, now=lambda: 1_700_000_000.0, max_samples=2
+        )
+        history.open()
+        history.sample(0.0, 9.0, 1.2, 1.0)
+        history.sample(0.25, 9.0, 1.2, 1.0)
+        history.extend_to(2.0)
+        self.assertEqual(len(history._active.samples), 3)
+        # Sampling resumes on the same pull after the closing point.
+        history.sample(2.5, 8.0, 1.1, 2.0)
+        history.sample(3.0, 7.0, 1.1, 2.5)
+        shot = history.commit(3.0, 5.0)
         self.assertLessEqual(len(shot["samples"]), 3)
-        self.assertTrue(any(point["t"] == 0.4 for point in shot["samples"]))
+        self.assertEqual(shot["samples"][-1]["t"], 3.0)
 
     def test_a_bridge_keeps_the_next_raw_reading_and_the_one_it_would_pass(self):
         history = self.history()
@@ -231,6 +312,29 @@ class TestCurveCoverage(unittest.TestCase):
         self.assertEqual([point["t"] for point in shot["samples"]], [0.0, 1.0])
 
 
+class TestFullCurve(unittest.TestCase):
+    def test_a_full_curve_closes_on_the_newest_reading(self):
+        # A forgotten pump fills the curve. The closing point must carry
+        # the newest reading, not the last point stored before the cap.
+        history = ShotHistory(
+            state_path=None, now=lambda: 1_700_000_000.0, max_samples=4
+        )
+        history.open()
+        for step in range(4):
+            history.sample(step * 0.5, 9.0, 1.2, 1.0)
+        history.sample(3.0, 6.5, 1.1, 2.5)
+        history.extend_to(5.0)
+        shot = history.commit(5.0, 30.0)
+        last = shot["samples"][-1]
+        raw = next(point for point in shot["samples"] if point["t"] == 3.0)
+        self.assertIsNot(raw.get("filled"), True)
+        self.assertEqual(raw["head_bar"], 6.5)
+        self.assertEqual(last["t"], 5.0)
+        self.assertEqual(last["head_bar"], 6.5)
+        self.assertEqual(last["flow_mls"], 2.5)
+        self.assertLessEqual(len(shot["samples"]), 6)
+
+
 class TestStallVersusPause(unittest.TestCase):
     def setUp(self):
         self.clock = FakeClock()
@@ -301,3 +405,82 @@ class TestStallVersusPause(unittest.TestCase):
             self.clock.advance(0.2)
             self.classifier.update(0.2, 1.2, flow_mls=0.0, total_ml=total)
         self.assertLessEqual(open_shot.samples[-1]["t"], covered_to + 0.05)
+
+
+class TestStallAcrossTheEndOfThePour(unittest.TestCase):
+    """Shot 78 through the classifier: the loop stalls and the pump stops in it.
+
+    The close only comes once the not-brewing candidate has held for the
+    dwell, so the curve has to be brought up to the last pulse on the
+    first sample after the stall, not at the close.
+    """
+
+    def setUp(self):
+        from baristaos.analog_sensor.analog_sensor import ADCInterface
+        from baristaos.analog_sensor.water_flow_sensor import WaterFlowAnalogSensor
+
+        class IdleADC(ADCInterface):
+            def read(self):
+                return 0.0
+
+            @property
+            def voltage(self):
+                return 0.0
+
+        self.clock = FakeClock()
+        patcher = mock.patch("baristaos.machine_state.monotonic", self.clock)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.meter = WaterFlowAnalogSensor(
+            adc=IdleADC(), name="Brew", pulses_per_liter=5880
+        )
+        self.history = ShotHistory(state_path=None, now=lambda: 1_700_000_000.0)
+        self.classifier = MachineStateClassifier(shot_history=self.history)
+
+    def pulses(self, seconds, hz=33):
+        count = int(round(seconds * hz))
+        start = self.clock.now
+        for index in range(count):
+            self.meter._note_pulse(start + seconds * (index + 1) / count)
+        return count
+
+    def tick(self, head, step=0.2, pulsing=False, flow=5.6):
+        counted = self.pulses(step) if pulsing else 0
+        self.clock.advance(step)
+        total = self.meter.pulses * 1000.0 / self.meter.pulses_per_liter
+        return self.classifier.update(
+            head, 1.2, flow if counted else 0.0, total, flow_sensor=self.meter
+        )
+
+    def test_the_curve_reaches_the_last_pulse_not_the_close(self):
+        for _ in range(10):
+            self.tick(0.0)
+        for _ in range(8):
+            self.tick(9.0, pulsing=True)
+        start = self.classifier._shot_start
+        # The loop stalls 2.2 s. The pump runs for the first 2.0 s of it.
+        self.pulses(2.0)
+        last_pulse = self.clock.now + 2.0
+        self.clock.advance(2.2)
+        for _ in range(15):
+            self.tick(0.2)
+        self.assertEqual(self.history.list_payload()["count"], 1)
+        shot = self.history._shots[-1]
+        times = [point["t"] for point in shot["samples"]]
+        self.assertAlmostEqual(times[-1], last_pulse - start, delta=0.05)
+        gaps = [b - a for a, b in zip(times, times[1:])]
+        self.assertLess(max(gaps), 1.0, times)
+        # Nothing is painted after the pump stopped.
+        self.assertLess(times[-1], self.clock.now - start - 2.0)
+
+    def test_a_pour_that_ends_on_time_is_not_extended(self):
+        for _ in range(10):
+            self.tick(0.0)
+        for _ in range(20):
+            self.tick(9.0, pulsing=True)
+        start = self.classifier._shot_start
+        stopped = self.clock.now
+        for _ in range(15):
+            self.tick(0.2)
+        shot = self.history._shots[-1]
+        self.assertLessEqual(shot["samples"][-1]["t"], stopped - start + 0.01)

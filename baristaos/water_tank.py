@@ -96,6 +96,12 @@ class WaterTank:
 
         self._lock = threading.Lock()
         self._used_ml = 0.0
+        self._legacy_suspect_settled = False
+        self._suspect_adjusted = False
+        # While a refill's write is pending: discount that found no usage
+        # to take, because the refill had zeroed it. A failed refill puts
+        # the old usage back and takes this off it.
+        self._unapplied_discount: Optional[float] = None
         self._baseline_ml: Optional[float] = None
         self._last_total_ml = 0.0
         self._refills = 0
@@ -185,6 +191,74 @@ class WaterTank:
         self._maybe_save()
         return used
 
+    def discount(self, ml: float) -> float:
+        """Take ``ml`` back out of the water used since the last refill.
+
+        For a shot whose volume is not trusted (a meter scale that is off).
+        The baseline moves with it, so later readings stay net of the
+        discount and a refill still starts from zero. Never goes below zero.
+        Returns the millilitres actually taken off.
+        """
+        if isinstance(ml, bool) or not isinstance(ml, (int, float)):
+            return 0.0
+        if not math.isfinite(ml) or ml <= 0:
+            return 0.0
+        with self._lock:
+            taken = max(min(float(ml), self._used_ml), 0.0)
+            if self._unapplied_discount is not None:
+                self._unapplied_discount += float(ml) - taken
+            if taken <= 0:
+                return 0.0
+            self._used_ml -= taken
+            if self._baseline_ml is not None:
+                self._baseline_ml += taken
+            self._suspect_adjusted = True
+        self._maybe_save()
+        return taken
+
+    def discount_at_total(self, ml: float, total_ml: Optional[float]) -> float:
+        """Bring the tank up to ``total_ml``, then take ``ml`` back out.
+
+        The shot's pulse read can be ahead of the snapshot already fed to
+        :meth:`update`. Discounting against the older figure clamps and
+        leaves the rest of that shot counted. A total behind the last
+        reading is ignored, so a second meter cannot rewind the sum.
+        """
+        if (
+            isinstance(total_ml, (int, float))
+            and not isinstance(total_ml, bool)
+            and math.isfinite(total_ml)
+        ):
+            with self._lock:
+                last = self._last_total_ml
+            if total_ml >= last:
+                self.update(float(total_ml))
+        return self.discount(ml)
+
+    def settle_legacy_suspect(self, omitted_ml: float) -> float:
+        """Mark an old tank file as taken over by this accounting.
+
+        The daily suspect total is not subtracted. A refill earlier the
+        same day cannot be told from water that is still in the tank, and
+        subtracting it would wipe water drawn after that refill. The next
+        refill starts the counter clean. The argument is ignored; it is
+        kept so callers can pass the daily figure they used to subtract.
+        """
+        # A same-day refill cannot be told apart from water that is still
+        # in this tank period, so the daily suspect total is not subtracted.
+        # The flag only records that this build has taken over the file.
+        # The next refill starts the counter clean.
+        _ = omitted_ml
+        with self._lock:
+            if self._legacy_suspect_settled:
+                return 0.0
+            self._legacy_suspect_settled = True
+            try:
+                self._enqueue_locked()
+            except TankSaveError:
+                pass
+        return 0.0
+
     def reset(self, timeout: float = 5.0) -> None:
         """Mark the tank as refilled: zero the used volume from now on.
 
@@ -196,14 +270,17 @@ class WaterTank:
         with self._reset_lock:
             with self._lock:
                 used_before = self._used_ml
+                adjusted_before = self._suspect_adjusted
                 self._baseline_ml = self._last_total_ml
                 self._used_ml = 0.0
+                self._suspect_adjusted = False
+                self._unapplied_discount = 0.0
                 self._refills += 1
                 try:
                     self._enqueue_locked()
                 except TankSaveError:
                     # Written inline, after close(), and that failed.
-                    self._undo_refill_locked(used_before)
+                    self._undo_refill_locked(used_before, adjusted_before)
                     raise
                 with self._cv:
                     target = self._generation
@@ -214,12 +291,19 @@ class WaterTank:
                 # the dashboard request should not fail because the card is
                 # slow.
                 print(f"Water tank refill is not on disk yet: {error}")
+                with self._lock:
+                    self._unapplied_discount = 0.0
             except TankSaveError:
                 with self._lock:
-                    self._undo_refill_locked(used_before)
+                    self._undo_refill_locked(used_before, adjusted_before)
                 raise
+            finally:
+                with self._lock:
+                    self._unapplied_discount = None
 
-    def _undo_refill_locked(self, used_before: float) -> None:
+    def _undo_refill_locked(
+        self, used_before: float, adjusted_before: bool = False
+    ) -> None:
         """Take back a refill whose write failed. Caller holds ``_lock``.
 
         Water drawn since the refill is added to what was used before it. The
@@ -229,6 +313,17 @@ class WaterTank:
         self._used_ml += used_before
         if self._baseline_ml is not None:
             self._baseline_ml -= used_before
+        # A discount the zeroed refill could not absorb comes off the
+        # usage that is back.
+        extra = min(self._unapplied_discount or 0.0, self._used_ml)
+        if extra > 0:
+            self._used_ml -= extra
+            if self._baseline_ml is not None:
+                self._baseline_ml += extra
+            self._suspect_adjusted = True
+        self._unapplied_discount = None
+        # A discount that landed while the refill waited still stands.
+        self._suspect_adjusted = adjusted_before or self._suspect_adjusted
         self._refills -= 1
         try:
             self._enqueue_locked()
@@ -313,6 +408,7 @@ class WaterTank:
             capacity = self.capacity_ml
             status = self.capacity_status
             refill_required = self.refill_required
+            suspect_adjusted = self._suspect_adjusted
 
         # Everything below is derived from that one reading, so the figures in
         # a payload always agree with each other. No capacity means shots-left
@@ -325,6 +421,7 @@ class WaterTank:
                 "remaining_ml": None,
                 "percent": None,
                 "low": None,
+                "suspect_adjusted": suspect_adjusted,
                 "empty": None,
                 "shots_left": None,
                 "refills": refills,
@@ -343,6 +440,7 @@ class WaterTank:
             "remaining_ml": round(remaining, 1),
             "percent": round(percent, 1),
             "low": remaining <= capacity * self.low_fraction,
+            "suspect_adjusted": suspect_adjusted,
             "empty": remaining <= 0.0,
             "shots_left": None if refill_required else int(remaining // self.SHOT_ML),
             "refills": refills,
@@ -449,7 +547,13 @@ class WaterTank:
                 print(error)
 
     def _state_key_locked(self) -> tuple:
-        return (self._used_ml, self._refills, self.capacity_ml)
+        return (
+            self._used_ml,
+            self._refills,
+            self.capacity_ml,
+            self._legacy_suspect_settled,
+            self._suspect_adjusted,
+        )
 
     def _unchanged_locked(self) -> bool:
         return self._state_key_locked() == self._queued
@@ -469,11 +573,13 @@ class WaterTank:
         if not self.state_path:
             return
         key = self._state_key_locked()
-        used, refills, capacity = key
+        used, refills, capacity, _legacy, _adjusted = key
         payload = {
             "used_ml": round(used, 3),
             "refills": refills,
             "capacity_ml": capacity,
+            "legacy_suspect_settled": self._legacy_suspect_settled,
+            "suspect_adjusted": self._suspect_adjusted,
         }
         self._queued = key
         with self._cv:
@@ -584,17 +690,35 @@ class WaterTank:
             # calculation, so treat them like any other unreadable file.
             if not math.isfinite(used):
                 raise ValueError(f"used_ml is not a finite number: {used}")
-            return used, int(payload.get("refills", 0)), payload.get("capacity_ml")
+            return (
+                used,
+                int(payload.get("refills", 0)),
+                payload.get("capacity_ml"),
+                payload.get("legacy_suspect_settled") is True,
+                payload.get("suspect_adjusted") is True,
+            )
 
         loaded = load_with_backup(self.state_path, parse)
         if loaded is None:
             return
-        self._used_ml, self._refills, saved_capacity = loaded
+        (
+            self._used_ml,
+            self._refills,
+            saved_capacity,
+            self._legacy_suspect_settled,
+            self._suspect_adjusted,
+        ) = loaded
         # A value restored only from the backup is not in the main file yet,
         # so the next save has to write it. A capacity that differs from this
         # tank's is written on the next save too.
         if os.path.exists(self.state_path):
-            self._queued = (self._used_ml, self._refills, saved_capacity)
+            self._queued = (
+                self._used_ml,
+                self._refills,
+                saved_capacity,
+                self._legacy_suspect_settled,
+                self._suspect_adjusted,
+            )
 
         # The flow sensor restarts at zero, so the restored volume becomes the
         # starting offset rather than a baseline against a lifetime total.

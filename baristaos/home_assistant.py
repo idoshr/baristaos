@@ -94,6 +94,7 @@ def machine_states(machine, tank):
                 "friendly_name": "BaristaOS Water Tank",
                 "used_ml": tank["used_ml"],
                 "percent": tank["percent"],
+                "suspect_adjusted": tank.get("suspect_adjusted") is True,
             },
         ),
     ]

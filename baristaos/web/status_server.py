@@ -3,7 +3,7 @@ import math
 import mimetypes
 import os
 import threading
-from time import monotonic
+from time import localtime, monotonic
 from typing import Optional
 
 from flask import Flask, jsonify, request, send_from_directory
@@ -16,33 +16,35 @@ from baristaos.shot_history import ShotHistory
 from baristaos.water_tank import TankSaveError, WaterTank
 
 
-def omit_unreliable_volume(tank: dict, omitted_ml: float) -> dict:
-    """Drop suspect shot volume from the tank's used figure.
+def flow_total_ml(sensors) -> Optional[float]:
+    """The flow meters' lifetime total now, in ml. None without a meter.
 
-    The shot count stays. ``omitted_ml`` is the volume of today's shots
-    whose scale is not trusted. A refill that already zeroed the tank
-    is left at zero.
+    Read at the moment it is called, so a discount and the tank figure it
+    comes off are taken from the same pulse count.
     """
-    if not omitted_ml or omitted_ml <= 0:
+    total = None
+    for sensor in sensors or ():
+        if isinstance(sensor, WaterFlowAnalogSensor):
+            total = (total or 0.0) + sensor.liter * 1000
+    return total
+
+
+def mark_unreliable_volume(tank: dict, today: Optional[dict]) -> dict:
+    """Flag the tank figure while it carries a suspect-shot discount.
+
+    The suspect water itself is already out of ``used_ml``: the tank
+    takes it back when the shot is saved (``WaterTank.discount``) and
+    reports ``suspect_adjusted`` until the next refill. ``today`` is not
+    used: the daily tally has its own ``volume_unreliable`` flag.
+    """
+    # The daily tally has its own flag. The tank note follows the
+    # adjustment written into the tank, and a refill clears that.
+    _ = today
+    if not tank.get("suspect_adjusted"):
         return tank
-    adjusted = dict(tank)
-    used = max(0.0, float(adjusted.get("used_ml") or 0.0) - float(omitted_ml))
-    adjusted["used_ml"] = round(used, 1)
-    adjusted["volume_unreliable"] = True
-    capacity = adjusted.get("capacity_ml")
-    if (
-        isinstance(capacity, (int, float))
-        and not isinstance(capacity, bool)
-        and capacity > 0
-    ):
-        remaining = max(0.0, float(capacity) - used)
-        adjusted["remaining_ml"] = round(remaining, 1)
-        adjusted["percent"] = round(remaining / float(capacity) * 100.0, 1)
-        if adjusted.get("refill_required"):
-            adjusted["shots_left"] = None
-        else:
-            adjusted["shots_left"] = int(remaining // 36.0)
-    return adjusted
+    flagged = dict(tank)
+    flagged["volume_unreliable"] = True
+    return flagged
 
 
 PATH = os.path.dirname(os.path.abspath(__file__))
@@ -122,6 +124,15 @@ class StatusServer:
             else MachineStateClassifier(shot_history=self.shot_history)
         )
         self.classifier.on_shot_closed = self._on_shot_closed
+        self.classifier.on_suspect_shot = self._discount_suspect
+        # The render loop's tank and classifier feed, and a refill closing
+        # the open pull, run one at a time.
+        self._feed_lock = threading.Lock()
+        self._flow_sensors: list = []
+        _count, _reliable, omitted = self.shot_history.totals_on_local_day(
+            localtime()[:3]
+        )
+        self.tank.settle_legacy_suspect(omitted)
         if profiles is not None:
             self.profiles.apply(self.tank)
 
@@ -333,6 +344,27 @@ class StatusServer:
             self.profiles.apply(self.tank)
         return jsonify(state)
 
+    def _discount_suspect(self, ml: float) -> float:
+        """Take a suspect shot's volume off the tank.
+
+        The shot measured its volume from the live pulse count, which can
+        be ahead of this tick's tank reading. The tank gets that count
+        first, so the discount is not clamped to an older figure.
+        """
+        return self.tank.discount_at_total(ml, flow_total_ml(self._flow_sensors))
+
+    def _close_open_pull(self) -> None:
+        """Settle an open pull before a refill zeros its tank period.
+
+        Under the feed lock: a render tick cannot open the next pull while
+        this one is still being committed to the shot log.
+        """
+        close = getattr(self.classifier, "close_open_pull", None)
+        if close is None:
+            return
+        with self._feed_lock:
+            close()
+
     def _reset_tank(self):
         """
         Called by the dashboard's Tank filled button after a refill.
@@ -346,6 +378,9 @@ class StatusServer:
             return jsonify({"error": "missing dashboard header"}), 403
 
         try:
+            # Settle an open pull against the water it was drawn from
+            # before the refill zeros that period.
+            self._close_open_pull()
             self.tank.reset()
         except TankSaveError as error:
             # The dashboard shows "Couldn't save the refill. Try again" for
@@ -363,6 +398,7 @@ class StatusServer:
         if request.headers.get("X-Espresso-Dashboard") != "1":
             return jsonify({"error": "missing dashboard header"}), 403
         try:
+            self._close_open_pull()
             self.tank.reset()
         except TankSaveError as error:
             # Keep the refill flag set so the user can confirm again;
@@ -413,15 +449,25 @@ class StatusServer:
         """
         now = monotonic()
         readings = collect_sensor_readings(sensors, health)
-        self.classifier.update(
-            readings["head_bar"],
-            readings["boiler_bar"],
-            readings["flow_mls"],
-            readings["total_ml"],
-            flow_sensor=readings["flow_sensor"],
-        )
-        if readings["tank_ml"] is not None:
-            self.tank.update(readings["tank_ml"])
+        with self._feed_lock:
+            # The tank first: a shot the classifier closes as suspect is
+            # discounted from usage that already includes its water.
+            if readings["tank_ml"] is not None:
+                self.tank.update(readings["tank_ml"])
+                self._flow_sensors = [
+                    sensor
+                    for sensor in sensors
+                    if isinstance(sensor, WaterFlowAnalogSensor)
+                ]
+            else:
+                self._flow_sensors = []
+            self.classifier.update(
+                readings["head_bar"],
+                readings["boiler_bar"],
+                readings["flow_mls"],
+                readings["total_ml"],
+                flow_sensor=readings["flow_sensor"],
+            )
         for name, liters in readings["flow_points"]:
             self._record_flow(name, now, liters)
 
@@ -476,9 +522,8 @@ class StatusServer:
         # elapsed time keeps counting between render ticks, and a tank reset
         # must show up in the very next response.
         snapshot["machine"] = self.classifier.snapshot()
-        snapshot["tank"] = omit_unreliable_volume(
-            self.tank.snapshot(),
-            float((snapshot["machine"].get("today") or {}).get("omitted_ml") or 0),
+        snapshot["tank"] = mark_unreliable_volume(
+            self.tank.snapshot(), snapshot["machine"].get("today")
         )
         snapshot["machine_profile"] = self.profiles.public()
         snapshot["globals"] = global_settings()

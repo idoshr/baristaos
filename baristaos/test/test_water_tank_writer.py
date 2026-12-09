@@ -155,6 +155,80 @@ class TestWaterTankWriter(unittest.TestCase):
         self.assertEqual(saved["refills"], 1)
         self.assertEqual(saved["used_ml"], 0.0)
 
+    def test_a_failed_refill_keeps_a_discount_made_while_it_waited(self):
+        tank = self.tank()
+        tank.update(0.0)
+        tank.update(300.0)
+        tank.flush()
+        started = threading.Event()
+        release = threading.Event()
+
+        def refills_fail(path, payload):
+            if payload["refills"]:
+                started.set()
+                release.wait(timeout=10)
+                raise OSError("card went away")
+            REAL_WRITE(path, payload)
+
+        with mock.patch("baristaos.water_tank.atomic_write_json", refills_fail):
+            thread, done, errors = run_in_thread(tank.reset)
+            self.assertTrue(started.wait(timeout=2))
+            # A suspect shot is saved while the refill's write is on the card.
+            tank.update(320.0)
+            tank.discount(20.0)
+            release.set()
+            thread.join(timeout=5)
+            tank.flush()
+        self.assertEqual(len(errors), 1)
+        self.assertEqual(tank.refills, 0)
+        self.assertTrue(tank.snapshot()["suspect_adjusted"])
+        self.assertTrue(read(self.path)["suspect_adjusted"])
+
+    def test_a_failed_refill_takes_off_a_discount_the_refill_absorbed(self):
+        # 300 ml used, 200 of it an open suspect pull. The refill zeroes
+        # usage, 20 ml more flows, and the pull closes at 220 ml: only 20
+        # can come off then. The refill fails, so the other 200 come off
+        # the restored usage: 300 + 20 - 220 = 100.
+        tank = self.tank()
+        tank.update(0.0)
+        tank.update(300.0)
+        tank.flush()
+        started = threading.Event()
+        release = threading.Event()
+
+        def refills_fail(path, payload):
+            if payload["refills"]:
+                started.set()
+                release.wait(timeout=10)
+                raise OSError("card went away")
+            REAL_WRITE(path, payload)
+
+        with mock.patch("baristaos.water_tank.atomic_write_json", refills_fail):
+            thread, done, errors = run_in_thread(tank.reset)
+            self.assertTrue(started.wait(timeout=2))
+            tank.update(320.0)
+            self.assertAlmostEqual(tank.discount(220.0), 20.0)
+            release.set()
+            thread.join(timeout=5)
+            tank.flush()
+        self.assertEqual(len(errors), 1)
+        self.assertAlmostEqual(tank.used_ml, 100.0)
+        self.assertAlmostEqual(read(self.path)["used_ml"], 100.0)
+        # Later readings stay net of the whole discount.
+        tank.update(330.0)
+        self.assertAlmostEqual(tank.used_ml, 110.0)
+
+    def test_a_refill_that_lands_drops_the_absorbed_discount(self):
+        tank = self.tank()
+        tank.update(0.0)
+        tank.update(300.0)
+        tank.reset()
+        tank.update(320.0)
+        tank.discount(220.0)
+        self.assertAlmostEqual(tank.used_ml, 0.0)
+        tank.update(330.0)
+        self.assertAlmostEqual(tank.used_ml, 10.0)
+
     def test_a_failed_refill_keeps_the_water_drawn_since(self):
         tank = self.tank()
         tank.update(0.0)

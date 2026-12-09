@@ -219,6 +219,8 @@ class BaristaOS:
     def _feed_headless(self, health) -> None:
         """Advance state, tank and history when no web server is running."""
         readings = collect_sensor_readings(self.all_sensors, health)
+        # The tank first: a shot the classifier closes as suspect is
+        # discounted from usage that already includes its water.
         if readings["tank_ml"] is not None:
             self.tank.update(readings["tank_ml"])
         self.classifier.update(

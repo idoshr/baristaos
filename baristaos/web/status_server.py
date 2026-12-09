@@ -407,9 +407,8 @@ class StatusServer:
         """
         now = monotonic()
         readings = collect_sensor_readings(sensors, health)
-        # The tank total has to be current before a suspect shot can
-        # discount it. Otherwise the discount clamps to yesterday's usage
-        # and the water drawn during the pour stays on the counter.
+        # The tank first: a shot the classifier closes as suspect is
+        # discounted from usage that already includes its water.
         if readings["tank_ml"] is not None:
             self.tank.update(readings["tank_ml"])
         self.classifier.update(

@@ -707,8 +707,11 @@ class ShotHistory:
         """Whether the shot still open would be flagged from its curve.
 
         Includes the newest reading that ``finish`` will add, so the live
-        flag and the saved record agree.
+        flag and the saved record agree. The volume is rounded the way
+        ``finish`` saves it, so a shot just over the limit is judged on
+        the same figure the record keeps.
         """
+        ml = round(ml, 1)
         with self._lock:
             active = self._active
             if active is None:

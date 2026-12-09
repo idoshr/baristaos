@@ -212,6 +212,18 @@ class TestCurveCoverage(unittest.TestCase):
         self.assertTrue(history.list_payload()["shots"][0]["volume_suspect"])
         self.assertEqual(shot["samples"][-1]["t"], 3.0)
 
+    def test_the_live_flag_judges_the_volume_the_record_keeps(self):
+        # 150.01 ml saves as 150.0, which is not over the limit. The live
+        # flag must say the same, or the daily tally and the tank
+        # discount disagree with the saved record.
+        history = self.history()
+        history.open()
+        history.sample(0.0, 9.0, 1.2, 2.0)
+        self.assertFalse(history.open_volume_suspect(150.01))
+        history.commit(1.0, 150.01)
+        self.assertFalse(history.list_payload()["shots"][0]["volume_suspect"])
+        self.assertTrue(history.open_volume_suspect(150.06))
+
     def test_sampling_after_a_closing_point_stays_within_the_cap(self):
         history = ShotHistory(
             state_path=None, now=lambda: 1_700_000_000.0, max_samples=2

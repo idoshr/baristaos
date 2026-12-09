@@ -155,9 +155,10 @@ pip3 install -e .
 The first start writes `~/.baristaos/flow.json` with `pulses_per_liter`
 when that file is missing. The path is in the home directory of the
 user the service runs as (for a `pi` user,
-`/home/pi/.baristaos/flow.json`). An existing file is kept, including across a reinstall of
-`/opt/baristaos`. Issue #21's installer is not in this repo yet. When
-it is built, it must write that file and must not replace it.
+`/home/pi/.baristaos/flow.json`). An existing file is kept, including
+across a reinstall of `/opt/baristaos`. Issue #21's installer is not in
+this repo yet. When it is built, it must write that file and must not
+replace it.
 
 On 32-bit Raspberry Pi OS (armv7l, including a Pi 4; check with
 `uname -m`), cbor2 6.x, which luma.core pulls in, has no wheel, and

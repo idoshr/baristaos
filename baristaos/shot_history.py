@@ -398,6 +398,10 @@ class _OpenShot:
                 pending.pop("filled", None)
                 self.samples.append(pending)
                 self._last_stored_elapsed = pending["t"]
+            elif not self.samples or self.latest["t"] > self.samples[-1]["t"]:
+                # A filled copy would hide this raw reading from the
+                # volume guard. finish() keeps the reading itself.
+                return
         if not self.samples:
             return
         end = round(float(elapsed), 2)

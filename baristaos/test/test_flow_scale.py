@@ -245,6 +245,17 @@ class TestUnreliableTotals(unittest.TestCase):
         tank.update(810.9)
         self.assertAlmostEqual(tank.used_ml, 100.0)
 
+    def test_a_failed_refill_keeps_the_discount_that_could_not_land(self):
+        tank = WaterTank(capacity_ml=2000.0, state_path=None)
+        tank.update(0.0)
+        tank.update(20.0)
+        self.assertAlmostEqual(tank.discount(220.0), 20.0)
+        self.assertAlmostEqual(tank.used_ml, 0.0)
+        with tank._lock:
+            tank._undo_refill_locked(300.0, False)
+        self.assertAlmostEqual(tank.used_ml, 100.0)
+        self.assertTrue(tank.snapshot()["suspect_adjusted"])
+
     def test_legacy_usage_is_not_rewritten_when_a_refill_cannot_be_placed(self):
         tank = WaterTank(capacity_ml=2000.0, state_path=None)
         tank.update(0.0)

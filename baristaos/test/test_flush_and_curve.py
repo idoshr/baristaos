@@ -158,7 +158,8 @@ class TestCurveCoverage(unittest.TestCase):
         shot = history.commit(2.0, 5.0)
         self.assertLessEqual(len(shot["samples"]), 3)
         self.assertEqual(shot["samples"][-1]["head_bar"], 8.0)
-        self.assertTrue(shot["samples"][-1].get("filled"))
+        self.assertEqual(shot["samples"][-1]["t"], 0.4)
+        self.assertIsNot(shot["samples"][-1].get("filled"), True)
 
     def test_sampling_after_a_closing_point_stays_one_past_the_cap(self):
         history = ShotHistory(
@@ -262,9 +263,12 @@ class TestFullCurve(unittest.TestCase):
         history.extend_to(5.0)
         shot = history.commit(5.0, 30.0)
         last = shot["samples"][-1]
-        self.assertEqual(last["t"], 5.0)
+        # The cap is full of raw points, so the newest reading stays a
+        # real sample. A filled copy at the close would hide it.
+        self.assertEqual(last["t"], 3.0)
         self.assertEqual(last["head_bar"], 6.5)
         self.assertEqual(last["flow_mls"], 2.5)
+        self.assertIsNot(last.get("filled"), True)
         self.assertLessEqual(len(shot["samples"]), 5)
 
 

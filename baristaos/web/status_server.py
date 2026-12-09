@@ -339,6 +339,11 @@ class StatusServer:
             return jsonify({"error": "missing dashboard header"}), 403
 
         try:
+            # Settle an open pull against the water it was drawn from
+            # before the refill zeros that period.
+            close = getattr(self.classifier, "close_open_pull", None)
+            if close is not None:
+                close()
             self.tank.reset()
         except TankSaveError as error:
             # The dashboard shows "Couldn't save the refill. Try again" for
@@ -356,6 +361,9 @@ class StatusServer:
         if request.headers.get("X-Espresso-Dashboard") != "1":
             return jsonify({"error": "missing dashboard header"}), 403
         try:
+            close = getattr(self.classifier, "close_open_pull", None)
+            if close is not None:
+                close()
             self.tank.reset()
         except TankSaveError as error:
             # Keep the refill flag set so the user can confirm again;

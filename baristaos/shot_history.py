@@ -369,7 +369,7 @@ class _OpenShot:
             "clock_synced": bool(self.clock_synced),
         }
 
-    def extend_to(self, elapsed: float) -> None:
+    def extend_to(self, elapsed: float, max_samples: int) -> None:
         """Repeat the last reading at ``elapsed`` when the curve ends early.
 
         Used when a shot closes after the last stored point. A curve that
@@ -382,14 +382,19 @@ class _OpenShot:
         if self.latest is not None and (
             not self.samples or self.latest["t"] > self.samples[-1]["t"]
         ):
-            pending = dict(self.latest)
-            pending.pop("filled", None)
-            self.samples.append(pending)
-            self._last_stored_elapsed = pending["t"]
+            if self._room_for_raw(max_samples):
+                pending = dict(self.latest)
+                pending.pop("filled", None)
+                self.samples.append(pending)
+                self._last_stored_elapsed = pending["t"]
         if not self.samples:
             return
         end = round(float(elapsed), 2)
         if end <= self.samples[-1]["t"] + 0.05:
+            return
+        # A filled endpoint is not the final-reading exception. That one
+        # extra point is added by finish when the shot actually closes.
+        if len(self.samples) >= max_samples:
             return
         closing = dict(self.samples[-1])
         closing.pop("filled", None)
@@ -532,7 +537,7 @@ class ShotHistory:
         with self._lock:
             if self._active is None:
                 return
-            self._active.extend_to(elapsed)
+            self._active.extend_to(elapsed, self.max_samples)
 
     def commit(self, seconds: float, ml: float, wait: bool = True) -> Optional[dict]:
         """

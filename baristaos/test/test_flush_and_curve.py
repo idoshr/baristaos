@@ -68,6 +68,26 @@ class TestFlush(unittest.TestCase):
         self.pour(8, head=2.5)
         self.assertEqual(self.history.list_payload()["count"], 1)
 
+    def test_pressure_during_the_flow_debounce_counts_toward_the_peak(self):
+        self.settle(0.0, 1.2)
+        total = 0.0
+        # Flow starts here. The one-second debounce has not opened the shot.
+        total += 4.0
+        self.clock.advance(1.0)
+        self.classifier.update(9.0, 1.2, flow_mls=4.0, total_ml=total)
+        # The head has fallen by the time the shot opens. The 9 bar still counts.
+        for _ in range(3):
+            total += 4.0
+            self.clock.advance(1.0)
+            self.classifier.update(2.5, 1.2, flow_mls=4.0, total_ml=total)
+        self.settle(0.2, 1.2, total_ml=total)
+        self.assertEqual(self.history.list_payload()["count"], 1)
+
+    def test_idle_pressure_does_not_keep_a_later_flush(self):
+        self.settle(12.0, 1.2, flow=0.0)
+        self.pour(4, head=2.5)
+        self.assertEqual(self.history.list_payload()["count"], 0)
+
 
 class TestCurveCoverage(unittest.TestCase):
     def history(self):
@@ -105,6 +125,21 @@ class TestCurveCoverage(unittest.TestCase):
         self.assertEqual(shot["samples"][-1]["t"], 10.2)
         self.assertEqual(shot["samples"][-1]["flow_mls"], 2.5)
         self.assertTrue(shot["samples"][-1].get("filled"))
+
+    def test_an_extension_does_not_grow_past_the_sample_cap(self):
+        history = ShotHistory(
+            state_path=None, now=lambda: 1_700_000_000.0, max_samples=2
+        )
+        history.open()
+        history.sample(0.0, 9.0, 1.2, 1.0)
+        history.sample(0.25, 9.0, 1.2, 1.0)
+        history.sample(0.4, 8.0, 1.1, 2.5)
+        history.extend_to(2.0)
+        self.assertLessEqual(len(history._active.samples), 2)
+        shot = history.commit(2.0, 5.0)
+        # finish may keep the one pending raw reading past the cap.
+        self.assertLessEqual(len(shot["samples"]), 3)
+        self.assertTrue(any(point["t"] == 0.4 for point in shot["samples"]))
 
     def test_a_bridge_keeps_the_next_raw_reading_and_the_one_it_would_pass(self):
         history = self.history()

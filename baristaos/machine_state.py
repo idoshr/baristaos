@@ -262,6 +262,10 @@ class MachineStateClassifier:
         self._shot_prev: Optional[float] = None
         self._shot_prev_ml: float = 0.0
         self._shot_peak_head: Optional[float] = None
+        # Highest head seen while flow is up, before the shot actually opens.
+        # The debounce window is part of the pour. Idle pressure must not
+        # stay here once the flow stops.
+        self._pending_peak_head: Optional[float] = None
         # Set when brewing ends but the head is still charged, so a bloom
         # can continue this same pull instead of starting another.
         self._shot_suspended_at: Optional[float] = None
@@ -347,6 +351,7 @@ class MachineStateClassifier:
                 total_ml = self._shot_prev_ml
             self._roll_day_if_needed()
             self._update_boiler_rate(boiler_bar, now)
+            self._note_pending_peak(head_bar, flow_mls)
             self._note_shot_head(head_bar)
             if self._suspension_ended(now, flow_mls, flow_known):
                 self._cover_to(now)
@@ -571,6 +576,22 @@ class MachineStateClassifier:
 
         return MachineState.READY
 
+    def _note_pending_peak(self, head_bar: Optional[float], flow_mls: float) -> None:
+        """Remember head pressure during the flow debounce, before a shot opens.
+
+        Keyed off the flow reading. The pulse path does not clear
+        ``_flow_above_since``, so that field cannot decide this.
+        """
+        if self._shot_start is not None:
+            return
+        if flow_mls < self.brew_flow_mls:
+            self._pending_peak_head = None
+            return
+        if head_bar is None:
+            return
+        if self._pending_peak_head is None or head_bar > self._pending_peak_head:
+            self._pending_peak_head = head_bar
+
     def _note_shot_head(self, head_bar: Optional[float]) -> None:
         """Track the peak, and whether the group has vented, for the open pull."""
         if self._shot_start is None:
@@ -618,7 +639,13 @@ class MachineStateClassifier:
         self._shot_ml = 0.0
         self._shot_prev = now
         self._shot_prev_ml = total_ml
-        self._shot_peak_head = head_bar
+        peak = head_bar
+        if self._pending_peak_head is not None and (
+            peak is None or self._pending_peak_head > peak
+        ):
+            peak = self._pending_peak_head
+        self._pending_peak_head = None
+        self._shot_peak_head = peak
         self._shot_head_vented = head_bar is None or (head_bar <= self.shot_vent_bar)
         self._shot_suspended_at = None
         self._shot_pulse_from = None

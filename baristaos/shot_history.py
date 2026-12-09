@@ -296,13 +296,16 @@ class _OpenShot:
 
         A filled point may be dropped to make that room. Real points are not.
         """
-        if len(self.samples) < max_samples:
-            return True
-        for index in range(len(self.samples) - 1, -1, -1):
-            if self.samples[index].get("filled") is True:
-                del self.samples[index]
-                return True
-        return False
+        # A closing point can already sit one past the cap, so dropping a
+        # single filled point is not always enough.
+        while len(self.samples) >= max_samples:
+            for index in range(len(self.samples) - 1, -1, -1):
+                if self.samples[index].get("filled") is True:
+                    del self.samples[index]
+                    break
+            else:
+                return False
+        return True
 
     def _store_pending_raw(self, max_samples: int) -> None:
         """Keep the newest raw reading before a bridge can step past it."""

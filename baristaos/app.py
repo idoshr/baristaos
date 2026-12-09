@@ -261,6 +261,9 @@ class BaristaOS:
         self._stop_sensors()
         close = getattr(self.classifier, "close_open_pull", None)
         if close is not None:
+            # Closing a suspect pull discounts the tank, so the tank needs
+            # the flow total the pull was measured against.
+            self._quiet("Could not update the water tank", self._feed_tank_final)
             self._quiet("Could not close the open pull", close)
         self._flush_history()
         # close() does the final save and stops the writer under one
@@ -274,6 +277,14 @@ class BaristaOS:
                 self._quiet("Could not save the water tank", save)
         if self._publisher is not None:
             self._publisher.stop()
+
+    def _feed_tank_final(self) -> None:
+        """Give the tank the last flow total, once the sensors have stopped."""
+        now = monotonic()
+        health = {name: item.snapshot(now) for name, item in self._health.items()}
+        readings = collect_sensor_readings(self.all_sensors, health)
+        if readings["tank_ml"] is not None:
+            self.tank.update(readings["tank_ml"])
 
     def _stop_sensors(self) -> None:
         for sensor in list(self.all_sensors):

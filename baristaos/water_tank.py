@@ -284,7 +284,8 @@ class WaterTank:
         self._used_ml += used_before
         if self._baseline_ml is not None:
             self._baseline_ml -= used_before
-        self._suspect_adjusted = adjusted_before
+        # A discount that landed while the refill waited still stands.
+        self._suspect_adjusted = adjusted_before or self._suspect_adjusted
         self._refills -= 1
         try:
             self._enqueue_locked()

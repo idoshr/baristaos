@@ -160,6 +160,22 @@ class TestCurveCoverage(unittest.TestCase):
         self.assertEqual(shot["samples"][-1]["head_bar"], 8.0)
         self.assertTrue(shot["samples"][-1].get("filled"))
 
+    def test_sampling_after_a_closing_point_stays_one_past_the_cap(self):
+        history = ShotHistory(
+            state_path=None, now=lambda: 1_700_000_000.0, max_samples=2
+        )
+        history.open()
+        history.sample(0.0, 9.0, 1.2, 1.0)
+        history.sample(0.25, 9.0, 1.2, 1.0)
+        history.extend_to(2.0)
+        self.assertEqual(len(history._active.samples), 3)
+        # Sampling resumes on the same pull after the closing point.
+        history.sample(2.5, 8.0, 1.1, 2.0)
+        history.sample(3.0, 7.0, 1.1, 2.5)
+        shot = history.commit(3.0, 5.0)
+        self.assertLessEqual(len(shot["samples"]), 3)
+        self.assertEqual(shot["samples"][-1]["t"], 3.0)
+
     def test_a_bridge_keeps_the_next_raw_reading_and_the_one_it_would_pass(self):
         history = self.history()
         history.open()

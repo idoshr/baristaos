@@ -181,6 +181,24 @@ class TestCurveCoverage(unittest.TestCase):
         self.assertEqual(shot["samples"][-1]["t"], 5.0)
         self.assertTrue(history.list_payload()["shots"][0]["volume_suspect"])
 
+    def test_a_reading_on_the_closing_instant_does_not_stretch_the_cap(self):
+        history = ShotHistory(
+            state_path=None, now=lambda: 1_700_000_000.0, max_samples=2
+        )
+        history.open()
+        history.sample(0.0, 9.0, 1.2, 1.0)
+        history.sample(0.25, 9.0, 1.2, 1.0)
+        history.sample(0.4, 8.0, 1.1, 2.0)
+        history.extend_to(2.0)
+        # The raw reading lands on the closing point's instant and takes
+        # its place. A later one is held in latest until the commit.
+        history.sample(2.0, 7.0, 1.1, 2.5)
+        history.sample(3.0, 6.0, 1.1, 3.0)
+        shot = history.commit(3.0, 5.0)
+        self.assertLessEqual(len(shot["samples"]), 4)
+        self.assertEqual(shot["samples"][-1]["t"], 3.0)
+        self.assertEqual(shot["samples"][-1]["flow_mls"], 3.0)
+
     def test_sampling_after_a_closing_point_stays_within_the_cap(self):
         history = ShotHistory(
             state_path=None, now=lambda: 1_700_000_000.0, max_samples=2

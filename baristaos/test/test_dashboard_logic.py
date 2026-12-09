@@ -935,7 +935,8 @@ class TestHeroCurve:
             " {t:15, head_bar:9, boiler_bar:1.2},"
             " {t:26, head_bar:9, boiler_bar:1.2}])"
         )
-        assert figure["yLabel"] == "9.0"
+        assert figure["guideY"] == 25
+        assert "yLabel" not in figure
         assert figure["tMax"] == 40
         assert figure["axis"] == ["0 s", "10", "20", "30", "40 s"]
         assert figure["dot"]["x"] == 195
@@ -993,8 +994,7 @@ class TestHeroCurve:
         assert ready["label"] == "Last shot's pressure"
         assert ready["samples"][-1] == kept[-1]
         figure = call("logic.heroCurveFigure(%s)" % json.dumps(ready["samples"]))
-        assert figure["yLabel"] == "9.0"
-        assert figure["yLabelAt"] == 25
+        assert figure["guideY"] == 25
         assert figure["dot"]["x"] == 195
         assert figure["dot"]["y"] == 25
         assert "L195.00 100.00" not in figure["line"]
@@ -1775,3 +1775,65 @@ class TestShotCard:
         ).read_text(encoding="utf-8")
         for label in ("Dose (g)", "Bean", "Grind", "Note", "Rating"):
             assert label in page
+
+
+class TestCalibrationHint:
+    def test_now_and_shot_views_name_the_bad_scale(self):
+        shot = call(
+            "logic.shotCalibrationHint(%s)"
+            % json.dumps({"volume_suspect": True, "ml": 710.9})
+        )
+        assert shot["text"] == (
+            "Flow calibration looks off. This shot volume is not reliable."
+        )
+        assert shot["link"] == "How to fix"
+        assert shot["href"] == "/calibration"
+        assert "pull" not in shot["text"].lower()
+        idle = call(
+            "logic.nowCalibrationHint(%s, %s)"
+            % (
+                json.dumps({"volume_suspect": True, "shot": {"ml": 12}}),
+                json.dumps([{"id": 76, "volume_suspect": False, "ml": 17.5}]),
+            )
+        )
+        assert idle is None
+        latest = call(
+            "logic.nowCalibrationHint(%s, %s)"
+            % (
+                json.dumps({"volume_suspect": False}),
+                json.dumps([{"volume_suspect": True, "ml": 328.1}]),
+            )
+        )
+        assert latest["link"] == "How to fix"
+        quiet = call(
+            "logic.nowCalibrationHint(%s, %s)"
+            % (
+                json.dumps({"volume_suspect": False}),
+                json.dumps([{"volume_suspect": False, "ml": 17.5}]),
+            )
+        )
+        assert quiet is None
+
+    def test_a_suspect_shot_has_no_verdict_and_today_keeps_the_count(self):
+        tile = call("logic.recentTile(29.4, 328.1, 25, 30, true)")
+        assert tile["label"] == ""
+        assert tile["bar"] == 0
+        assert tile["unreliable"] is True
+        assert (
+            call(
+                "logic.todayLine(%s, false)"
+                % json.dumps({"shots": 2, "ml": 0, "volume_unreliable": True})
+            )
+            == "2 shots"
+        )
+        assert (
+            call("logic.unreliableHint(%s)" % json.dumps({"volume_unreliable": True}))
+            == "volume unreliable"
+        )
+        assert (
+            call(
+                "logic.todayLine(%s, false)"
+                % json.dumps({"shots": 2, "ml": 18, "volume_unreliable": True})
+            )
+            == "2 shots · 18 ml today"
+        )

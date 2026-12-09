@@ -20,6 +20,8 @@ LIGHT = {
     "mute": "#735E4D",
     "acc": "#A04620",
     "alert": "#8E2F1C",
+    "notice": "#8A6230",
+    "notice-bg": "#F4E4C4",
 }
 DARK = {
     "bg": "#1B1511",
@@ -28,6 +30,8 @@ DARK = {
     "mute": "#B5A08C",
     "acc": "#E58A5C",
     "alert": "#FFB09A",
+    "notice": "#E6C27A",
+    "notice-bg": "#3A2C1A",
 }
 
 # Rounded to two decimals. Card on accent is the pill. Page on accent is
@@ -158,7 +162,7 @@ class TestDashboardContrast:
         assert "fonts.googleapis.com" not in self.worker
         assert "fonts.gstatic.com" not in self.worker
         assert "/fonts/manrope.woff2" in self.worker
-        assert "espresso-shell-v105" in self.worker
+        assert "espresso-shell-v107" in self.worker
         font = PAGE.parent / "fonts" / "manrope.woff2"
         assert font.is_file()
         assert font.read_bytes()[:4] == b"wOF2"

@@ -16,6 +16,19 @@ from baristaos.shot_history import ShotHistory
 from baristaos.water_tank import TankSaveError, WaterTank
 
 
+def flow_total_ml(sensors) -> Optional[float]:
+    """The flow meters' lifetime total now, in ml. None without a meter.
+
+    Read at the moment it is called, so a discount and the tank figure it
+    comes off are taken from the same pulse count.
+    """
+    total = None
+    for sensor in sensors or ():
+        if isinstance(sensor, WaterFlowAnalogSensor):
+            total = (total or 0.0) + sensor.liter * 1000
+    return total
+
+
 def mark_unreliable_volume(tank: dict, today: Optional[dict]) -> dict:
     """Flag the tank figure while it carries a suspect-shot discount.
 
@@ -111,9 +124,11 @@ class StatusServer:
             else MachineStateClassifier(shot_history=self.shot_history)
         )
         self.classifier.on_shot_closed = self._on_shot_closed
-        self.classifier.on_suspect_shot = lambda ml: self.tank.discount_at_total(
-            ml, self.classifier.meter_total_ml
-        )
+        self.classifier.on_suspect_shot = self._discount_suspect
+        # The render loop's tank and classifier feed, and a refill closing
+        # the open pull, run one at a time.
+        self._feed_lock = threading.Lock()
+        self._flow_sensors: list = []
         _count, _reliable, omitted = self.shot_history.totals_on_local_day(
             localtime()[:3]
         )
@@ -329,6 +344,27 @@ class StatusServer:
             self.profiles.apply(self.tank)
         return jsonify(state)
 
+    def _discount_suspect(self, ml: float) -> float:
+        """Take a suspect shot's volume off the tank.
+
+        The shot measured its volume from the live pulse count, which can
+        be ahead of this tick's tank reading. The tank gets that count
+        first, so the discount is not clamped to an older figure.
+        """
+        return self.tank.discount_at_total(ml, flow_total_ml(self._flow_sensors))
+
+    def _close_open_pull(self) -> None:
+        """Settle an open pull before a refill zeros its tank period.
+
+        Under the feed lock: a render tick cannot open the next pull while
+        this one is still being committed to the shot log.
+        """
+        close = getattr(self.classifier, "close_open_pull", None)
+        if close is None:
+            return
+        with self._feed_lock:
+            close()
+
     def _reset_tank(self):
         """
         Called by the dashboard's Tank filled button after a refill.
@@ -344,9 +380,7 @@ class StatusServer:
         try:
             # Settle an open pull against the water it was drawn from
             # before the refill zeros that period.
-            close = getattr(self.classifier, "close_open_pull", None)
-            if close is not None:
-                close()
+            self._close_open_pull()
             self.tank.reset()
         except TankSaveError as error:
             # The dashboard shows "Couldn't save the refill. Try again" for
@@ -364,9 +398,7 @@ class StatusServer:
         if request.headers.get("X-Espresso-Dashboard") != "1":
             return jsonify({"error": "missing dashboard header"}), 403
         try:
-            close = getattr(self.classifier, "close_open_pull", None)
-            if close is not None:
-                close()
+            self._close_open_pull()
             self.tank.reset()
         except TankSaveError as error:
             # Keep the refill flag set so the user can confirm again;
@@ -417,17 +449,25 @@ class StatusServer:
         """
         now = monotonic()
         readings = collect_sensor_readings(sensors, health)
-        # The tank first: a shot the classifier closes as suspect is
-        # discounted from usage that already includes its water.
-        if readings["tank_ml"] is not None:
-            self.tank.update(readings["tank_ml"])
-        self.classifier.update(
-            readings["head_bar"],
-            readings["boiler_bar"],
-            readings["flow_mls"],
-            readings["total_ml"],
-            flow_sensor=readings["flow_sensor"],
-        )
+        with self._feed_lock:
+            # The tank first: a shot the classifier closes as suspect is
+            # discounted from usage that already includes its water.
+            if readings["tank_ml"] is not None:
+                self.tank.update(readings["tank_ml"])
+                self._flow_sensors = [
+                    sensor
+                    for sensor in sensors
+                    if isinstance(sensor, WaterFlowAnalogSensor)
+                ]
+            else:
+                self._flow_sensors = []
+            self.classifier.update(
+                readings["head_bar"],
+                readings["boiler_bar"],
+                readings["flow_mls"],
+                readings["total_ml"],
+                flow_sensor=readings["flow_sensor"],
+            )
         for name, liters in readings["flow_points"]:
             self._record_flow(name, now, liters)
 

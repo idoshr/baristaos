@@ -14,6 +14,7 @@ from baristaos.water_tank import WaterTank
 from baristaos.web.status_server import (
     StatusServer,
     collect_sensor_readings,
+    flow_total_ml,
     sensor_text,
 )
 
@@ -114,11 +115,7 @@ class BaristaOS:
             if getattr(self.classifier, "on_suspect_shot", False) is None:
                 # Same as the web server: a suspect shot's water comes back
                 # out of the tank, so Home Assistant sees the same figure.
-                self.classifier.on_suspect_shot = (
-                    lambda ml: self.tank.discount_at_total(
-                        ml, self.classifier.meter_total_ml
-                    )
-                )
+                self.classifier.on_suspect_shot = self._discount_suspect
             _count, _reliable, omitted = self.shot_history.totals_on_local_day(
                 localtime()[:3]
             )
@@ -281,6 +278,10 @@ class BaristaOS:
                 self._quiet("Could not save the water tank", save)
         if self._publisher is not None:
             self._publisher.stop()
+
+    def _discount_suspect(self, ml: float) -> float:
+        """Same as the web server: feed the live meter total, then discount."""
+        return self.tank.discount_at_total(ml, flow_total_ml(self.all_sensors))
 
     def _feed_tank_final(self) -> None:
         """Give the tank the last flow total, once the sensors have stopped."""

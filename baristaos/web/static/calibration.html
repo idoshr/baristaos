@@ -36,17 +36,18 @@ there. The service log prints the value and the path at start.
 <p>
 <code>FLOW_PULSES_PER_LITER</code> overrides the file for one process
 and does not rewrite it. To check it, take the portafilter out, run
-the pump into a jug and weigh all the water that came out (1 g of
-water is about 1 ml). Do not weigh an espresso: the puck keeps part
-of the water that passed the meter. A run is saved only when the
-group reaches the 2 bar brew threshold. Longer than five seconds only
-skips the short-flush rule; it does not save a run that stayed under
-2 bar. When the run is saved, read its ml from <code>GET /api/shots</code>.
-The shot list shows ? when the volume is suspect, which a long open
-pour usually is. When the run is not saved, read how much the tank's
-used figure rose. Then set <code>pulses_per_liter</code> to the current
-value × (shown ml ÷ weighed ml), and restart the service. From 5880,
-200 ml through the meter that weighs 100 g gives 11760.
+the pump into a jug for about ten seconds and weigh all the water that
+came out (1 g of water is about 1 ml). Do not weigh an espresso: the
+puck keeps part of the water that passed the meter. A run is saved
+only when the group reaches the 2 bar brew threshold. Longer than five
+seconds only skips the short-flush rule. Read the meter before and
+after the run: open <code>/api/status</code> and note
+<code>total_ml</code> under <code>flow</code>. That total counts every
+pulse, whether or not the run is saved as a shot, and it stays a
+number when the shot list shows ?. Then set
+<code>pulses_per_liter</code> to the current value × (metered ml ÷
+weighed ml), and restart the service. From 5880, a run that moved the
+total by 200 ml and weighs 100 g gives 11760.
 </p>
 </body>
 </html>

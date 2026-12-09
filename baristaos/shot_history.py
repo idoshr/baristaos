@@ -390,22 +390,31 @@ class _OpenShot:
         # A reading inside the store interval lives only in ``latest``.
         # Keep it before the closing point, and copy its values forward,
         # so the extension does not freeze the older stored sample.
+        raw_past_cap = False
         if self.latest is not None and (
             not self.samples or self.latest["t"] > self.samples[-1]["t"]
         ):
+            pending = dict(self.latest)
+            pending.pop("filled", None)
             if self._room_for_raw(max_samples):
-                pending = dict(self.latest)
-                pending.pop("filled", None)
                 self.samples.append(pending)
                 self._last_stored_elapsed = pending["t"]
+            elif len(self.samples) <= max_samples:
+                # A full curve. Keep this raw reading past the cap: the
+                # volume guard skips filled points, so the filled closing
+                # copy below would not stand in for it.
+                self.samples.append(pending)
+                self._last_stored_elapsed = pending["t"]
+                raw_past_cap = True
         if not self.samples:
             return
         end = round(float(elapsed), 2)
         if end <= self.samples[-1]["t"] + 0.05:
             return
-        # One closing point may sit past the cap. A second extension does
-        # not. finish() will not add latest again once this point is later.
-        if len(self.samples) > max_samples:
+        # The newest raw reading and one closing point may sit past the
+        # cap, two points at most. A second extension adds nothing. finish()
+        # will not add latest again once this point is later.
+        if len(self.samples) > max_samples and not raw_past_cap:
             return
         # Hold the newest raw reading. Once the curve is full, the last
         # stored point can be well behind it, and finish() would then drop

@@ -98,6 +98,10 @@ class WaterTank:
         self._used_ml = 0.0
         self._legacy_suspect_settled = False
         self._suspect_adjusted = False
+        # While a refill's write is pending: discount that found no usage
+        # to take, because the refill had zeroed it. A failed refill puts
+        # the old usage back and takes this off it.
+        self._unapplied_discount: Optional[float] = None
         self._baseline_ml: Optional[float] = None
         self._last_total_ml = 0.0
         self._refills = 0
@@ -200,7 +204,9 @@ class WaterTank:
         if not math.isfinite(ml) or ml <= 0:
             return 0.0
         with self._lock:
-            taken = min(float(ml), self._used_ml)
+            taken = max(min(float(ml), self._used_ml), 0.0)
+            if self._unapplied_discount is not None:
+                self._unapplied_discount += float(ml) - taken
             if taken <= 0:
                 return 0.0
             self._used_ml -= taken
@@ -249,6 +255,7 @@ class WaterTank:
                 self._baseline_ml = self._last_total_ml
                 self._used_ml = 0.0
                 self._suspect_adjusted = False
+                self._unapplied_discount = 0.0
                 self._refills += 1
                 try:
                     self._enqueue_locked()
@@ -269,6 +276,9 @@ class WaterTank:
                 with self._lock:
                     self._undo_refill_locked(used_before, adjusted_before)
                 raise
+            finally:
+                with self._lock:
+                    self._unapplied_discount = None
 
     def _undo_refill_locked(
         self, used_before: float, adjusted_before: bool = False
@@ -282,6 +292,15 @@ class WaterTank:
         self._used_ml += used_before
         if self._baseline_ml is not None:
             self._baseline_ml -= used_before
+        # A discount the zeroed refill could not absorb comes off the
+        # usage that is back.
+        extra = min(self._unapplied_discount or 0.0, self._used_ml)
+        if extra > 0:
+            self._used_ml -= extra
+            if self._baseline_ml is not None:
+                self._baseline_ml += extra
+            self._suspect_adjusted = True
+        self._unapplied_discount = None
         # A discount that landed while the refill waited still stands.
         self._suspect_adjusted = adjusted_before or self._suspect_adjusted
         self._refills -= 1

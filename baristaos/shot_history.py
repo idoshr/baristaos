@@ -30,6 +30,7 @@ from typing import Callable, Optional
 
 from baristaos.json_store import atomic_write_text, dumps_compact, load_with_backup
 from baristaos.state_home import expand_state_path
+from baristaos.volume_guard import shot_volume_suspect
 
 DEFAULT_STATE_PATH = "~/.baristaos/shot_history.json"
 
@@ -573,22 +574,35 @@ class ShotHistory:
                 }
             )
 
-    def totals_on_local_day(self, day_stamp) -> tuple[int, float]:
-        """Shots and volume whose ``started_at`` falls on ``day_stamp``.
+    def totals_on_local_day(self, day_stamp) -> tuple[int, float, float]:
+        """Shots, reliable volume, and volume left out as unreliable.
 
         ``day_stamp`` is ``(year, month, day)`` in local time, the same
-        tuple ``time.localtime()[:3]`` uses.
+        tuple ``time.localtime()[:3]`` uses. The count includes a shot
+        whose volume is suspect. That volume is the third number, not
+        part of the reliable total.
         """
         wanted = tuple(day_stamp)
         count = 0
         ml = 0.0
+        omitted = 0.0
         with self._lock:
             for shot in self._shots:
                 if _local_day(shot.get("started_at", "")) != wanted:
                     continue
                 count += 1
-                ml += float(shot["ml"])
-        return count, ml
+                volume = float(shot["ml"])
+                if shot_volume_suspect(volume, shot.get("samples")):
+                    omitted += volume
+                else:
+                    ml += volume
+        return count, ml, omitted
+
+    def open_volume_suspect(self, ml: float) -> bool:
+        """Whether the shot still open would be flagged from its curve."""
+        with self._lock:
+            samples = None if self._active is None else self._active.samples
+            return shot_volume_suspect(ml, samples)
 
     def observe_clock(self) -> bool:
         """Re-stamp unsynced shots when the wall clock steps forward.
@@ -931,6 +945,9 @@ def _public_shot(shot: dict, with_samples: bool) -> dict:
         "peak_flow_mls": shot["peak_flow_mls"],
         "clock_synced": shot.get("clock_synced", True) is True,
         "simulated": shot.get("simulated") is True,
+        # Derived for the API. Not stored on the record, so loading a shot
+        # and saving a later one does not rewrite the older file entry.
+        "volume_suspect": shot_volume_suspect(shot.get("ml"), shot.get("samples")),
     }
     for key in _DETAIL_FIELDS:
         if key in shot:

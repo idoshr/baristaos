@@ -15,6 +15,36 @@ from baristaos.machine_state import MachineStateClassifier
 from baristaos.shot_history import ShotHistory
 from baristaos.water_tank import TankSaveError, WaterTank
 
+
+def omit_unreliable_volume(tank: dict, omitted_ml: float) -> dict:
+    """Drop suspect shot volume from the tank's used figure.
+
+    The shot count stays. ``omitted_ml`` is the volume of today's shots
+    whose scale is not trusted. A refill that already zeroed the tank
+    is left at zero.
+    """
+    if not omitted_ml or omitted_ml <= 0:
+        return tank
+    adjusted = dict(tank)
+    used = max(0.0, float(adjusted.get("used_ml") or 0.0) - float(omitted_ml))
+    adjusted["used_ml"] = round(used, 1)
+    adjusted["volume_unreliable"] = True
+    capacity = adjusted.get("capacity_ml")
+    if (
+        isinstance(capacity, (int, float))
+        and not isinstance(capacity, bool)
+        and capacity > 0
+    ):
+        remaining = max(0.0, float(capacity) - used)
+        adjusted["remaining_ml"] = round(remaining, 1)
+        adjusted["percent"] = round(remaining / float(capacity) * 100.0, 1)
+        if adjusted.get("refill_required"):
+            adjusted["shots_left"] = None
+        else:
+            adjusted["shots_left"] = int(remaining // 36.0)
+    return adjusted
+
+
 PATH = os.path.dirname(os.path.abspath(__file__))
 STATIC_DIR = f"{PATH}/static"
 mimetypes.add_type("font/woff2", ".woff2")
@@ -114,6 +144,10 @@ class StatusServer:
         @self.app.route("/")
         def index():
             return send_from_directory(STATIC_DIR, "index.html")
+
+        @self.app.route("/calibration")
+        def calibration():
+            return send_from_directory(STATIC_DIR, "calibration.html")
 
         @self.app.route("/manifest.webmanifest")
         def manifest():
@@ -442,7 +476,10 @@ class StatusServer:
         # elapsed time keeps counting between render ticks, and a tank reset
         # must show up in the very next response.
         snapshot["machine"] = self.classifier.snapshot()
-        snapshot["tank"] = self.tank.snapshot()
+        snapshot["tank"] = omit_unreliable_volume(
+            self.tank.snapshot(),
+            float((snapshot["machine"].get("today") or {}).get("omitted_ml") or 0),
+        )
         snapshot["machine_profile"] = self.profiles.public()
         snapshot["globals"] = global_settings()
         # In memory, same as the machine and tank blocks. The curves are

@@ -77,6 +77,7 @@ def machine_states(machine, tank):
                 "friendly_name": "BaristaOS Shot Timer",
                 "ml": shot.get("ml", 0.0),
                 "active": machine.get("state") == "brewing",
+                "volume_suspect": machine.get("volume_suspect") is True,
             },
         ),
         State(

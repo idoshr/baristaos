@@ -47,6 +47,12 @@ class WaterFlowAnalogSensor(AnalogSensor):
       * a pulse is counted when the voltage rises above ``high_threshold``
       * the detector re-arms only once the voltage falls below ``low_threshold``
 
+    There is no time-based debounce. Extra ADS1115 samples while the line
+    stays high, or stays low, do not add counts. A second count requires
+    the voltage to cross both thresholds again. The meter is not read from
+    a GPIO edge interrupt; ``main.py`` samples ADS1115 A2 (gain 1) on a
+    background thread.
+
     Two sensor wirings exist in the wild and both are supported. The first
     sample latches the idle level (without counting it) and decides the
     polarity:

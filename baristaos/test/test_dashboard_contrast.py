@@ -162,7 +162,9 @@ class TestDashboardContrast:
         assert "fonts.googleapis.com" not in self.worker
         assert "fonts.gstatic.com" not in self.worker
         assert "/fonts/manrope.woff2" in self.worker
-        assert "espresso-shell-v107" in self.worker
+        assert "espresso-shell-v109" in self.worker
+        assert "const REQUIRED = ['/', '/dashboard_logic.js'];" in self.worker
+        assert self.worker.index("REQUIRED.map") < self.worker.index("skipWaiting")
         font = PAGE.parent / "fonts" / "manrope.woff2"
         assert font.is_file()
         assert font.read_bytes()[:4] == b"wOF2"

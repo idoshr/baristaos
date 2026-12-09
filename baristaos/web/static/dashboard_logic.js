@@ -380,25 +380,22 @@
     return Math.abs(n - Math.round(n)) < 0.05 ? String(Math.round(n)) : n.toFixed(1);
   }
 
-  // A suspect volume reads "?", the same as the tile and the shot view.
-  function recentFigure(seconds, ml, suspect) {
-    const volume = suspect ? "?" : recentAmount(ml) + " ml";
-    return recentAmount(seconds) + " s · " + volume;
+  function recentFigure(seconds, ml) {
+    return recentAmount(seconds) + " s · " + recentAmount(ml) + " ml";
   }
 
-  // The newest saved shot. ``machine.last_shot`` lives only in memory and
-  // is null after every restart, which is when Heating is on screen, so
-  // the saved list comes first and carries ``volume_suspect`` too.
-  function newestShot(recent, fallback) {
-    const saved = Array.isArray(recent) && recent.length ? recent[0] : null;
-    return saved || fallback || null;
+  function recentSuspectFigure(seconds) {
+    return recentAmount(seconds) + " s · ?";
   }
 
-  function lastShotLine(shot) {
+  function lastShotLine(shot, suspect) {
     if (!shot || typeof shot.seconds !== "number" || typeof shot.ml !== "number") {
       return "";
     }
-    return "Last shot " + recentFigure(shot.seconds, shot.ml, shot.volume_suspect === true);
+    const figure = suspect
+      ? recentSuspectFigure(shot.seconds)
+      : recentFigure(shot.seconds, shot.ml);
+    return "Last shot " + figure;
   }
 
   function recentTile(seconds, ml, windowLow, windowHigh, suspect) {
@@ -1233,8 +1230,8 @@
     shotWhenLine: shotWhenLine,
     recentTile: recentTile,
     recentFigure: recentFigure,
+    recentSuspectFigure: recentSuspectFigure,
     lastShotLine: lastShotLine,
-    newestShot: newestShot,
     recentRowsThatFit: recentRowsThatFit,
     allShotsLink: allShotsLink,
     flowBars: flowBars,

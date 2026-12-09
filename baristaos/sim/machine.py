@@ -28,12 +28,15 @@ def boiler_voltage(bar: float) -> float:
     return 0.5 + max(bar, 0.0) / _BOILER_BAR_PER_VOLT
 
 
-def flow_square(t: float, ml_s: float, phase: float) -> float:
-    """Idle-low pulse train. 3.3 V while the pulse is high, else 0 V."""
-    if ml_s <= 0:
+def flow_level(pulses: float) -> float:
+    """Idle-low square wave from a continuous pulse count.
+
+    The high half of each pulse is 3.3 V. The count is the integral of
+    flow, so a ramp does not retune the period and sprinkle extra edges.
+    """
+    if pulses <= 0:
         return 0.0
-    period = 1000.0 / (ml_s * PULSES_PER_LITER)
-    if ((t + phase) % period) < (period * 0.5):
+    if pulses % 1.0 < 0.5:
         return 3.3
     return 0.0
 
@@ -49,6 +52,7 @@ class Segment:
     boiler_bar: float = 1.2
     boiler_from: Optional[float] = None
     flow_mls: float = 0.0
+    flow_from: Optional[float] = None
     fault: bool = False
 
 
@@ -199,6 +203,45 @@ class SimulatedMachine:
         frac = min(max(frac, 0.0), 1.0)
         return segment.boiler_from + (segment.boiler_bar - segment.boiler_from) * frac
 
+    def integrated_ml(self, t: float) -> float:
+        """Millilitres the script has delivered from 0 to ``t``.
+
+        A segment with ``flow_from`` ramps linearly to ``flow_mls``.
+        The integral is that ramp, not the final rate times the whole
+        stretch, and it does not jump when the rate changes.
+        """
+        if not self.segments or t <= 0:
+            return 0.0
+        if self.loop and self.duration > 0:
+            cycles = int(t // self.duration)
+            local = t - cycles * self.duration
+            ml = cycles * self._cycle_ml()
+        else:
+            local = t
+            ml = 0.0
+        for segment in self.segments:
+            if local <= segment.start:
+                break
+            ml += self._segment_ml(segment, min(local, segment.end))
+        return ml
+
+    def _cycle_ml(self) -> float:
+        ml = 0.0
+        for segment in self.segments:
+            ml += self._segment_ml(segment, segment.end)
+        return ml
+
+    def _segment_ml(self, segment: Segment, end: float) -> float:
+        span = end - segment.start
+        if span <= 0:
+            return 0.0
+        if segment.flow_from is None or segment.end <= segment.start:
+            return span * segment.flow_mls
+        duration = segment.end - segment.start
+        # flow(u) = from + (to - from) * u / duration
+        added = (segment.flow_mls - segment.flow_from) * span * span / (2.0 * duration)
+        return segment.flow_from * span + added
+
     def voltage(self, channel: int, t: float) -> float:
         segment = self.segment_at(t)
         if segment is None:
@@ -213,7 +256,11 @@ class SimulatedMachine:
         if channel == self.BOILER:
             return boiler_voltage(self._boiler_bar(segment, local_t))
         if channel == self.FLOW:
-            return flow_square(t, segment.flow_mls, self.phase)
+            delivered = self.integrated_ml(t)
+            if delivered <= 0:
+                return 0.0
+            pulses = delivered * PULSES_PER_LITER / 1000.0 + self.phase
+            return flow_level(pulses)
         raise ValueError(f"unknown channel {channel}")
 
     def climate(self, t: float):

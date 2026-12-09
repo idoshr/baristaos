@@ -2,7 +2,7 @@
 // still opens (slightly stale, clearly marked so by the page itself) when
 // the machine's server hiccups. Sensor data is never cached: /api/* always
 // goes to the network.
-const CACHE = 'espresso-shell-v106';
+const CACHE = 'espresso-shell-v109';
 const SHELL = [
   '/',
   '/calibration',
@@ -14,17 +14,22 @@ const SHELL = [
   '/icon-512.png',
   '/apple-touch-icon.png',
 ];
+// The page and its script have to land together. Icons and the manifest
+// can miss without throwing away the previous shell.
+const REQUIRED = ['/', '/dashboard_logic.js'];
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
-    caches
-      .open(CACHE)
-      .then((cache) =>
-        // addAll fails as a batch if one request fails; cache the shell
-        // one file at a time so a missing icon cannot break the page.
-        Promise.allSettled(SHELL.map((url) => cache.add(url)))
+    caches.open(CACHE).then((cache) =>
+      Promise.all(REQUIRED.map((url) => cache.add(url))).then(
+        () => Promise.allSettled(
+          SHELL.filter((url) => REQUIRED.indexOf(url) < 0).map((url) => cache.add(url))
+        ),
+        (error) => caches.delete(CACHE).then(() => {
+          throw error;
+        })
       )
-      .then(() => self.skipWaiting())
+    ).then(() => self.skipWaiting())
   );
 });
 

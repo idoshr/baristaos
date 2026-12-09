@@ -410,9 +410,7 @@ class MachineStateClassifier:
                 )
                 self._brew_sample_at = now
             else:
-                # Not brewing. Forget the last brew tick so a pause is not
-                # filled in as if the loop had stalled.
-                self._brew_sample_at = None
+                self._end_brew_tick(now)
                 if (
                     self._shot_start is not None
                     and flow_known
@@ -678,6 +676,19 @@ class MachineStateClassifier:
         ml = count * 1000.0 / sensor.pulses_per_liter
         seconds = sensor.flowing_seconds(start, now, self.flow_gap_seconds)
         return seconds, ml
+
+    def _end_brew_tick(self, now: float) -> None:
+        """Cover a stall that ended on this tick, then forget the brew marker.
+
+        The pause after this observation must not be painted into the curve.
+        Once the marker is cleared, a later close cannot recover the stall.
+        """
+        if (
+            self._brew_sample_at is not None
+            and now - self._brew_sample_at > self.STALL_GAP_SECONDS
+        ):
+            self._cover_to(now)
+        self._brew_sample_at = None
 
     def _cover_to(self, now: float) -> None:
         """Bring the curve up to this instant when a shot closes.

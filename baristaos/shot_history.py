@@ -297,7 +297,11 @@ class _OpenShot:
         cursor = last["t"] + interval
         while cursor < elapsed - interval * 0.5 and len(self.samples) < max_samples:
             held = dict(last)
+            held.pop("filled", None)
             held["t"] = round(cursor, 2)
+            # Not a sensor reading. The volume guard must not treat the
+            # held values as time the pour was actually observed up there.
+            held["filled"] = True
             if held["t"] != self.samples[-1]["t"]:
                 self.samples.append(held)
                 self._last_stored_elapsed = held["t"]
@@ -330,13 +334,25 @@ class _OpenShot:
         already reaches ``elapsed`` is left alone. This does not rewrite
         ``seconds`` or ``ml``; those stay the pulse totals.
         """
+        # A reading inside the store interval lives only in ``latest``.
+        # Keep it before the closing point, and copy its values forward,
+        # so the extension does not freeze the older stored sample.
+        if self.latest is not None and (
+            not self.samples or self.latest["t"] > self.samples[-1]["t"]
+        ):
+            pending = dict(self.latest)
+            pending.pop("filled", None)
+            self.samples.append(pending)
+            self._last_stored_elapsed = pending["t"]
         if not self.samples:
             return
         end = round(float(elapsed), 2)
         if end <= self.samples[-1]["t"] + 0.05:
             return
         closing = dict(self.samples[-1])
+        closing.pop("filled", None)
         closing["t"] = end
+        closing["filled"] = True
         self.samples.append(closing)
         self._last_stored_elapsed = end
 

@@ -86,6 +86,22 @@ class TestCurveCoverage(unittest.TestCase):
         self.assertEqual(shot["samples"][-1]["t"], 3.8)
         self.assertEqual(shot["samples"][-1]["flow_mls"], 5.6)
         self.assertEqual(shot["samples"][2]["t"], 1.6)
+        self.assertTrue(shot["samples"][-1].get("filled"))
+
+    def test_extend_keeps_a_reading_that_was_not_stored_yet(self):
+        history = self.history()
+        history.open()
+        history.sample(10.0, 9.0, 1.2, 1.0)
+        # Inside the 0.25 s store interval: remembered, not stored yet.
+        history.sample(10.1, 8.0, 1.1, 2.5)
+        history.extend_to(10.2)
+        shot = history.commit(10.2, 20.0)
+        pending = next(point for point in shot["samples"] if point["t"] == 10.1)
+        self.assertEqual(pending["head_bar"], 8.0)
+        self.assertNotIn("filled", pending)
+        self.assertEqual(shot["samples"][-1]["t"], 10.2)
+        self.assertEqual(shot["samples"][-1]["flow_mls"], 2.5)
+        self.assertTrue(shot["samples"][-1].get("filled"))
 
     def test_a_stall_while_brewing_is_filled_and_a_one_second_step_is_not(self):
         history = self.history()
@@ -160,3 +176,28 @@ class TestStallVersusPause(unittest.TestCase):
         # The resume adds its own point. It does not fill the paused seconds.
         self.assertLess(len(after) - before, 3)
         self.assertGreater(after[-1] - after[-2], 2.0)
+
+    def test_a_stall_seen_only_when_the_shot_stops_is_still_filled(self):
+        self.classifier.update(0.0, 1.2, flow_mls=0.0, total_ml=0.0)
+        self.clock.advance(1.0)
+        self.classifier.update(0.0, 1.2, flow_mls=0.0, total_ml=0.0)
+        total = 0.0
+        for _ in range(3):
+            total += 1.4
+            self.clock.advance(1.0)
+            self.classifier.update(9.0, 1.2, flow_mls=1.4, total_ml=total)
+        # The loop was gone, and the next observation is a vented group.
+        # Dwell has not closed the shot yet. The stall still has to be covered.
+        self.clock.advance(3.0)
+        self.classifier.update(0.2, 1.2, flow_mls=0.0, total_ml=total)
+        open_shot = self.history._active
+        self.assertIsNotNone(open_shot)
+        times = [point["t"] for point in open_shot.samples]
+        gaps = [b - a for a, b in zip(times, times[1:])]
+        self.assertTrue(times)
+        self.assertLess(max(gaps), 1.05)
+        covered_to = times[-1]
+        for _ in range(3):
+            self.clock.advance(0.2)
+            self.classifier.update(0.2, 1.2, flow_mls=0.0, total_ml=total)
+        self.assertLessEqual(open_shot.samples[-1]["t"], covered_to + 0.05)

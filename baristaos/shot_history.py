@@ -360,13 +360,28 @@ class _OpenShot:
                 self.samples.append(held)
             cursor += interval
 
-    def finish(self, shot_id: int, seconds: float, ml: float) -> dict:
-        """Close the buffer into a shot record, keeping the final reading."""
+    def finish(
+        self, shot_id: int, seconds: float, ml: float, max_samples: Optional[int] = None
+    ) -> dict:
+        """Close the buffer into a shot record, keeping the final reading.
+
+        With ``max_samples``, the curve ends at most two points past it,
+        whichever path put points there.
+        """
         # The closing extension can sit past the last raw reading. Do not
         # put that older reading back on the end of the curve.
         if self.latest is not None and (
             not self.samples or self.latest["t"] > self.samples[-1]["t"]
         ):
+            if max_samples is not None and len(self.samples) >= max_samples + 2:
+                # Make room by dropping a filled point. With none left, the
+                # newest reading replaces the last one, which it supersedes.
+                for index in range(len(self.samples) - 1, -1, -1):
+                    if self.samples[index].get("filled") is True:
+                        del self.samples[index]
+                        break
+                else:
+                    self.samples.pop()
             self.samples.append(self.latest)
         return {
             "id": shot_id,
@@ -595,7 +610,9 @@ class ShotHistory:
                     f"seconds={seconds_value}, ml={ml_value}"
                 )
                 return None
-            shot = active.finish(self._next_id, seconds_value, ml_value)
+            shot = active.finish(
+                self._next_id, seconds_value, ml_value, self.max_samples
+            )
             shot["simulated"] = self.simulated
             self._next_id += 1
             self._shots.append(shot)

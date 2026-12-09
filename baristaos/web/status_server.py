@@ -17,11 +17,12 @@ from baristaos.water_tank import TankSaveError, WaterTank
 
 
 def mark_unreliable_volume(tank: dict, today: Optional[dict]) -> dict:
-    """Flag the tank figure when today has a shot whose volume is suspect.
+    """Flag the tank figure while it carries a suspect-shot discount.
 
     The suspect water itself is already out of ``used_ml``: the tank
-    takes it back when the shot is saved (``WaterTank.discount``), so a
-    refill after that shot still starts from zero.
+    takes it back when the shot is saved (``WaterTank.discount``) and
+    reports ``suspect_adjusted`` until the next refill. ``today`` is not
+    used: the daily tally has its own ``volume_unreliable`` flag.
     """
     # The daily tally has its own flag. The tank note follows the
     # adjustment written into the tank, and a refill clears that.

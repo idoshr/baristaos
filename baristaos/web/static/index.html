@@ -2552,8 +2552,13 @@ function renderState(machine, pressure, recent) {
   }
   paintWarm(machine, boilerBar);
   const lastLine = document.getElementById('last-shot-line');
-  const lastShot = machine && machine.last_shot;
   const newest = recent && recent[0];
+  // last_shot is only this process. After a restart the saved shot is in recent.
+  const lastShot = (machine && machine.last_shot) || (
+    newest && typeof newest.seconds === 'number' && typeof newest.ml === 'number'
+      ? newest
+      : null
+  );
   const sameShot = !!(
     lastShot && newest
     && Math.abs(Number(newest.seconds) - Number(lastShot.seconds)) < 0.05
@@ -2746,15 +2751,14 @@ function paintRecentTiles(tiles) {
     const unit = document.createElement('small');
     const row = document.createElement('span');
     row.className = 'ml-row';
-    if (suspect) {
-      short.textContent = '?';
-      row.textContent = '?';
+    short.textContent = suspect ? '?' : Number(shot.ml).toFixed(0);
+    if (!suspect) unit.textContent = ' ml';
+    if (suspect && typeof DashboardLogic.recentSuspectFigure === 'function') {
+      row.textContent = DashboardLogic.recentSuspectFigure(shot.seconds);
+    } else if (typeof DashboardLogic.recentFigure === 'function') {
+      row.textContent = DashboardLogic.recentFigure(shot.seconds, shot.ml);
     } else {
-      short.textContent = Number(shot.ml).toFixed(0);
-      unit.textContent = ' ml';
-      row.textContent = typeof DashboardLogic.recentFigure === 'function'
-        ? DashboardLogic.recentFigure(shot.seconds, shot.ml)
-        : `${Number(shot.ml).toFixed(0)} ml`;
+      row.textContent = `${Number(shot.ml).toFixed(0)} ml`;
     }
     ml.append(short, unit, row);
 

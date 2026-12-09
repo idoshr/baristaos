@@ -538,9 +538,11 @@ class TestShippedShell:
         assert call("logic.lastShotLine({seconds: 36.7, ml: 17.5})") == (
             "Last shot 36.7 s · 17.5 ml"
         )
+        assert call("logic.recentSuspectFigure(29.4)") == "29.4 s · ?"
         assert call("logic.lastShotLine({seconds: 29.4, ml: 328.1}, true)") == (
             "Last shot 29.4 s · ?"
         )
+        assert "recentSuspectFigure(shot.seconds)" in self.page
         assert call("logic.recentTile(26, 34, 25, 30)")["label"] == "On target"
         assert call("logic.recentTile(26, 34, 25, 30)")["bar"] == 34 / 45
         short = call("logic.recentTile(12, 22, 25, 30)")

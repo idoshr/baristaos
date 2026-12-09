@@ -384,12 +384,18 @@
     return recentAmount(seconds) + " s · " + recentAmount(ml) + " ml";
   }
 
+  function recentSuspectFigure(seconds) {
+    return recentAmount(seconds) + " s · ?";
+  }
+
   function lastShotLine(shot, suspect) {
     if (!shot || typeof shot.seconds !== "number" || typeof shot.ml !== "number") {
       return "";
     }
-    const volume = suspect ? "?" : recentAmount(shot.ml) + " ml";
-    return "Last shot " + recentAmount(shot.seconds) + " s · " + volume;
+    const figure = suspect
+      ? recentSuspectFigure(shot.seconds)
+      : recentFigure(shot.seconds, shot.ml);
+    return "Last shot " + figure;
   }
 
   function recentTile(seconds, ml, windowLow, windowHigh, suspect) {
@@ -1224,6 +1230,7 @@
     shotWhenLine: shotWhenLine,
     recentTile: recentTile,
     recentFigure: recentFigure,
+    recentSuspectFigure: recentSuspectFigure,
     lastShotLine: lastShotLine,
     recentRowsThatFit: recentRowsThatFit,
     allShotsLink: allShotsLink,

@@ -353,7 +353,7 @@ class MachineStateClassifier:
             self._roll_day_if_needed()
             self._update_boiler_rate(boiler_bar, now)
             self._note_pending_peak(head_bar, flow_mls, now)
-            self._note_shot_head(head_bar)
+            self._note_shot_head(head_bar, flow_mls)
             if self._suspension_ended(now, flow_mls, flow_known):
                 self._cover_to(now)
                 outcome = self._take_shot_outcome(now)
@@ -599,12 +599,18 @@ class MachineStateClassifier:
         if self._pending_peak_head is None or head_bar > self._pending_peak_head:
             self._pending_peak_head = head_bar
 
-    def _note_shot_head(self, head_bar: Optional[float]) -> None:
-        """Track the peak, and whether the group has vented, for the open pull."""
+    def _note_shot_head(self, head_bar: Optional[float], flow_mls: float) -> None:
+        """Track the peak, and whether the group has vented, for the open pull.
+
+        Venting does not depend on flow. The flush peak does: pressure
+        after the pump has stopped is not part of the pour.
+        """
         if self._shot_start is None:
             return
         if head_bar is None or head_bar <= self.shot_vent_bar:
             self._shot_head_vented = True
+            return
+        if flow_mls < self.brew_flow_mls:
             return
         if self._shot_peak_head is None or head_bar > self._shot_peak_head:
             self._shot_peak_head = head_bar
@@ -680,6 +686,11 @@ class MachineStateClassifier:
         whole event, so a five-second pour is not dropped for the one
         second it spent waiting to open.
         """
+        # Pulse totals already start at the pulse boundary, which is
+        # before the shot opens. Adding the pre-open gap again would
+        # count that stretch twice.
+        if self._shot_pulse_from is not None:
+            return self._shot_seconds
         onset = self._flow_onset_at
         start = self._shot_start
         if onset is None or start is None:

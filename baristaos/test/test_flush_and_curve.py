@@ -60,6 +60,18 @@ class TestFlush(unittest.TestCase):
         self.assertIn("Group flush, not saved as a shot", text)
         self.assertNotIn("pull", text.lower())
 
+    def test_pressure_after_the_flow_stops_does_not_save_a_flush(self):
+        self.settle(0.0, 1.2)
+        total = 0.0
+        for _ in range(5):
+            total += 4.0
+            self.clock.advance(1.0)
+            self.classifier.update(2.5, 1.2, flow_mls=4.0, total_ml=total)
+        self.clock.advance(0.2)
+        self.classifier.update(9.0, 1.2, flow_mls=0.0, total_ml=total)
+        self.settle(0.2, 1.2, total_ml=total)
+        self.assertEqual(self.history.list_payload()["count"], 0)
+
     def test_five_seconds_from_flow_onset_is_saved(self):
         self.pour(6, head=2.5)
         payload = self.history.list_payload()

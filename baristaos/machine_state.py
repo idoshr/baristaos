@@ -266,6 +266,7 @@ class MachineStateClassifier:
         # The debounce window is part of the pour. Idle pressure must not
         # stay here once the flow stops.
         self._pending_peak_head: Optional[float] = None
+        self._flow_onset_at: Optional[float] = None
         # Set when brewing ends but the head is still charged, so a bloom
         # can continue this same pull instead of starting another.
         self._shot_suspended_at: Optional[float] = None
@@ -351,7 +352,7 @@ class MachineStateClassifier:
                 total_ml = self._shot_prev_ml
             self._roll_day_if_needed()
             self._update_boiler_rate(boiler_bar, now)
-            self._note_pending_peak(head_bar, flow_mls)
+            self._note_pending_peak(head_bar, flow_mls, now)
             self._note_shot_head(head_bar)
             if self._suspension_ended(now, flow_mls, flow_known):
                 self._cover_to(now)
@@ -576,17 +577,23 @@ class MachineStateClassifier:
 
         return MachineState.READY
 
-    def _note_pending_peak(self, head_bar: Optional[float], flow_mls: float) -> None:
+    def _note_pending_peak(
+        self, head_bar: Optional[float], flow_mls: float, now: float
+    ) -> None:
         """Remember head pressure during the flow debounce, before a shot opens.
 
         Keyed off the flow reading. The pulse path does not clear
         ``_flow_above_since``, so that field cannot decide this.
+        The same window is when the flush clock starts.
         """
         if self._shot_start is not None:
             return
         if flow_mls < self.brew_flow_mls:
             self._pending_peak_head = None
+            self._flow_onset_at = None
             return
+        if self._flow_onset_at is None:
+            self._flow_onset_at = now
         if head_bar is None:
             return
         if self._pending_peak_head is None or head_bar > self._pending_peak_head:
@@ -664,6 +671,20 @@ class MachineStateClassifier:
         self._shot_suspended_at = None
         self._shot_pulse_from = None
         self._brew_sample_at = None
+        self._flow_onset_at = None
+
+    def _flush_seconds(self) -> float:
+        """How long this pump event ran, including the debounce before open.
+
+        Saved ``seconds`` stay the shot timer. The flush rule uses the
+        whole event, so a five-second pour is not dropped for the one
+        second it spent waiting to open.
+        """
+        onset = self._flow_onset_at
+        start = self._shot_start
+        if onset is None or start is None:
+            return self._shot_seconds
+        return self._shot_seconds + max(0.0, start - onset)
 
     @property
     def shot_is_open(self) -> bool:
@@ -753,7 +774,7 @@ class MachineStateClassifier:
         peak = self._shot_peak_head
         return (
             peak is not None
-            and self._shot_seconds < self.FLUSH_MAX_SECONDS
+            and self._flush_seconds() < self.FLUSH_MAX_SECONDS
             and peak < self.FLUSH_MAX_HEAD_BAR
         )
 

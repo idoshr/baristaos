@@ -54,11 +54,17 @@ class TestFlush(unittest.TestCase):
 
     def test_a_short_low_head_event_is_logged_and_not_saved(self):
         with mock.patch("builtins.print") as printed:
-            self.pour(6, head=2.5)
+            self.pour(5, head=2.5)
         self.assertEqual(self.history.list_payload()["count"], 0)
         text = " ".join(str(call.args[0]) for call in printed.call_args_list)
         self.assertIn("Group flush, not saved as a shot", text)
         self.assertNotIn("pull", text.lower())
+
+    def test_five_seconds_from_flow_onset_is_saved(self):
+        self.pour(6, head=2.5)
+        payload = self.history.list_payload()
+        self.assertEqual(payload["count"], 1)
+        self.assertLess(payload["shots"][0]["seconds"], 5)
 
     def test_a_short_shot_that_reaches_brew_pressure_is_saved(self):
         self.pour(6, head=9.0, rate=1.4)

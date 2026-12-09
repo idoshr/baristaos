@@ -270,6 +270,43 @@ class TestUnreliableTotals(unittest.TestCase):
         # Only what the shot itself saved comes back out of the tank.
         self.assertAlmostEqual(tank.used_ml, total - saved["ml"], places=1)
 
+    def test_the_tank_is_fed_before_the_classifier_closes_a_shot(self):
+        # A shot closed as suspect is discounted from current usage, so the
+        # tank must already hold this tick's total. Both feed paths.
+        from baristaos.app import BaristaOS
+        from baristaos.web.status_server import StatusServer
+
+        readings = {
+            "head_bar": 9.0,
+            "boiler_bar": 1.2,
+            "flow_mls": 2.0,
+            "total_ml": 200.0,
+            "flow_sensor": None,
+            "tank_ml": 200.0,
+            "flow_points": [],
+            "pressure": [],
+            "flow": [],
+            "other": [],
+        }
+        for owner_class, method, args, module in (
+            (StatusServer, "update", ([], None), "baristaos.web.status_server"),
+            (BaristaOS, "_feed_headless", (None,), "baristaos.app"),
+        ):
+            with self.subTest(owner=owner_class.__name__):
+                calls = mock.Mock()
+                owner = mock.Mock(spec=owner_class)
+                owner.tank = calls.tank
+                owner.classifier = calls.classifier
+                owner.all_sensors = []
+                owner._lock = mock.MagicMock()
+                owner._started_at = 0.0
+                with mock.patch(
+                    module + ".collect_sensor_readings", return_value=readings
+                ):
+                    getattr(owner_class, method)(owner, *args)
+                order = [name for name, _, _ in calls.mock_calls]
+                self.assertEqual(order[:2], ["tank.update", "classifier.update"])
+
 
 class TestFlowCalibrationFile(unittest.TestCase):
     def setUp(self):

@@ -399,6 +399,10 @@ class StatusServer:
         """
         now = monotonic()
         readings = collect_sensor_readings(sensors, health)
+        # The tank first: a shot the classifier closes as suspect is
+        # discounted from usage that already includes its water.
+        if readings["tank_ml"] is not None:
+            self.tank.update(readings["tank_ml"])
         self.classifier.update(
             readings["head_bar"],
             readings["boiler_bar"],
@@ -406,8 +410,6 @@ class StatusServer:
             readings["total_ml"],
             flow_sensor=readings["flow_sensor"],
         )
-        if readings["tank_ml"] is not None:
-            self.tank.update(readings["tank_ml"])
         for name, liters in readings["flow_points"]:
             self._record_flow(name, now, liters)
 

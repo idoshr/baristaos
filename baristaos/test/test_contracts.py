@@ -43,6 +43,11 @@ CONSTANTS = (
 )
 
 
+# The flush rule (#137). The C++ core already has it; the Python classifier
+# gets it when #137 lands, and from then on the two are compared here.
+FLUSH_CONSTANTS = ("FLUSH_MAX_SECONDS", "FLUSH_MAX_HEAD_BAR")
+
+
 def _fixture():
     path = ROOT / "tests" / "fixtures" / "appartamento_2026_12_08.py"
     spec = importlib.util.spec_from_file_location("appartamento", path)
@@ -64,6 +69,13 @@ class TestContracts(unittest.TestCase):
             self.assertEqual(
                 float(match.group(1)), float(getattr(MachineStateClassifier, name))
             )
+        for name in FLUSH_CONSTANTS:
+            match = re.search(rf"{name} = ([0-9.]+);", header)
+            self.assertIsNotNone(match, name)
+            if hasattr(MachineStateClassifier, name):
+                self.assertEqual(
+                    float(match.group(1)), float(getattr(MachineStateClassifier, name))
+                )
         dwell = re.search(r"DWELL_SECONDS = ([0-9.]+);", header)
         self.assertIsNotNone(dwell)
         self.assertEqual(float(dwell.group(1)), 0.8)

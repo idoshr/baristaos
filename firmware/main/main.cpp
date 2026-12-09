@@ -2,6 +2,7 @@
 #include "barista/machine.hpp"
 #include "barista/now_screen.hpp"
 #include "barista/sensors.hpp"
+#include "barista/thresholds.hpp"
 
 #include "esp_log.h"
 #include "esp_timer.h"
@@ -9,6 +10,7 @@
 #include "freertos/task.h"
 #include "lvgl.h"
 
+#include <algorithm>
 #include <cstdio>
 
 namespace {
@@ -49,7 +51,9 @@ void push_view(const barista::Machine& machine, const barista::Pressures& pressu
     view.detail = "";
   }
   static CurveSample curve[480];
-  const auto& points = machine.curve();
+  // Between shots, the last saved shot's curve. The working curve can be
+  // a flush or a blip that was not saved.
+  const auto& points = brewing ? machine.curve() : machine.last_curve();
   int count = static_cast<int>(points.size());
   if (count > 480) count = 480;
   const int start = static_cast<int>(points.size()) - count;
@@ -95,6 +99,7 @@ extern "C" void app_main(void) {
   now_screen_build();
 
   barista::Machine machine;
+  double last_total_ml = 0.0;
   while (true) {
     const barista::Pressures pressure = barista::sensors_read_pressure();
     const barista::Flow flow = barista::sensors_read_flow();
@@ -104,9 +109,16 @@ extern "C" void app_main(void) {
       reading.boiler_bar = pressure.boiler_bar;
     }
     if (flow.ok) {
-      reading.flow_mls = flow.ml_per_s;
-      reading.total_ml = flow.total_ml;
+      // Same gate as MachineStateClassifier._gate_flow: two pulses inside
+      // the window are flow, even before the rate catches up; none is none.
+      reading.flow_from_pulses = flow.window_pulses >= barista::BREW_PULSE_COUNT;
+      reading.flow_mls = reading.flow_from_pulses
+                             ? std::max<double>(flow.ml_per_s, barista::BREW_FLOW_MLS)
+                             : 0.0;
+      last_total_ml = flow.total_ml;
     }
+    // A failed read keeps the last total, so it is not a volume of zero.
+    reading.total_ml = last_total_ml;
     machine.update(esp_timer_get_time() / 1e6, reading);
     push_view(machine, pressure, flow.ml_per_s);
     lv_timer_handler();

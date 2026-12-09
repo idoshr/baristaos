@@ -93,6 +93,11 @@ components:
           type: boolean
         simulated:
           type: boolean
+        volume_suspect:
+          type: boolean
+          description: >-
+            Derived when served. The volume, or a sustained high pour, is not
+            plausible for an espresso, so the dashboard shows "?" for it.
     Shot:
       allOf:
         - $ref: "#/components/schemas/ShotSummary"
@@ -149,6 +154,18 @@ components:
           type: array
         today:
           type: object
+          properties:
+            shots:
+              type: integer
+              minimum: 0
+            ml:
+              type: number
+            omitted_ml:
+              type: number
+            volume_unreliable:
+              type: boolean
+        volume_suspect:
+          type: boolean
     Status:
       type: object
       required: [pressure, flow, machine, shots]

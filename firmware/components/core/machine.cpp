@@ -66,11 +66,14 @@ MachineState state_from_id(const std::string& id) { return parse_state(id); }
 MachineState Machine::update(double now_s, const Reading& reading) {
   const bool flow_known = true;
   note_boiler_rate(reading, now_s);
-  if (shot_start_ && reading.head_bar && *reading.head_bar <= SHOT_VENT_BAR) {
-    shot_head_vented_ = true;
-  }
-  if (shot_peak_head_ && reading.head_bar && *reading.head_bar > *shot_peak_head_) {
-    shot_peak_head_ = *reading.head_bar;
+  // Same as MachineStateClassifier._note_shot_head: no reading counts as
+  // vented, and the first head reading of a pull sets the peak.
+  if (shot_start_) {
+    if (!reading.head_bar || *reading.head_bar <= SHOT_VENT_BAR) {
+      shot_head_vented_ = true;
+    } else if (!shot_peak_head_ || *reading.head_bar > *shot_peak_head_) {
+      shot_peak_head_ = *reading.head_bar;
+    }
   }
 
   if (shot_suspended_at_) {
@@ -123,7 +126,10 @@ std::string Machine::classify(double now_s, const Reading& reading) {
   const bool sustained =
       flow_is_sustained(reading.flow_mls, now_s, reading.flow_from_pulses);
   const bool head_up = reading.head_bar && *reading.head_bar >= BREW_HEAD_BAR;
-  const bool boiler_ready = !reading.boiler_bar || *reading.boiler_bar >= READY_MIN_BAR;
+  // Only for opening a shot: one already running keeps going while the
+  // boiler sags under the draw, or it would end as Heating mid-pour.
+  const bool boiler_ready = !reading.boiler_bar || *reading.boiler_bar >= READY_MIN_BAR ||
+                            state_ == MachineState::Brewing;
   if (sustained && head_up && boiler_ready) return "brewing";
   return thermal(reading);
 }
@@ -209,6 +215,8 @@ void Machine::take_shot_outcome() {
   const bool qualifies = shot_seconds_ >= MIN_SHOT_SECONDS && shot_ml_ >= MIN_SHOT_ML &&
                          shot_peak_head_ && peak >= BREW_HEAD_BAR;
   if (!qualifies) return;
+  // A group flush: short, and the head never reached brew pressure.
+  if (shot_seconds_ < FLUSH_MAX_SECONDS && peak < FLUSH_MAX_HEAD_BAR) return;
   SavedShot shot;
   shot.seconds = round1(shot_seconds_);
   shot.ml = round1(shot_ml_);
@@ -216,6 +224,7 @@ void Machine::take_shot_outcome() {
   shot.peak_boiler_bar = shot_peak_boiler_;
   shot.peak_flow_mls = shot_peak_flow_;
   saved_.push_back(shot);
+  last_curve_ = curve_;
 }
 
 void Machine::clear_open_shot() {

@@ -11,8 +11,13 @@ struct Pressures {
 };
 
 struct Flow {
+  // Rate over the last second of pulses, like the Pi's 1 s window. A 100 ms
+  // loop tick sees zero pulses on many ticks of an espresso (about 9 per
+  // second at 5880 per litre), which would read as no flow.
   float ml_per_s = 0;
   float total_ml = 0;
+  // Pulses in the last second, for the classifier's two-pulse gate.
+  int window_pulses = 0;
   bool ok = false;
 };
 

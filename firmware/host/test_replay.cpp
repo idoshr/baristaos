@@ -136,3 +136,54 @@ TEST_CASE("appartamento replay: fill is not a shot, warm-up is never brewing") {
   CHECK(machine.state() == barista::MachineState::Ready);
   CHECK_FALSE(machine.shot_open());
 }
+
+namespace {
+
+// One reading per step. Volume follows flow, like the replay driver.
+void pour(barista::Machine& machine, Clock& clock, double& total, int steps, double step,
+          double head, double boiler, double flow) {
+  for (int i = 0; i < steps; ++i) {
+    clock.advance(step);
+    total += flow * step;
+    barista::Reading reading;
+    reading.head_bar = head;
+    reading.boiler_bar = boiler;
+    reading.flow_mls = flow;
+    reading.total_ml = total;
+    machine.update(clock.now(), reading);
+  }
+}
+
+}  // namespace
+
+TEST_CASE("a running shot keeps going while the boiler sags under the draw") {
+  barista::Machine machine;
+  Clock clock;
+  double total = 0.0;
+  pour(machine, clock, total, 10, 0.5, 0.0, 1.2, 0.0);
+  REQUIRE(machine.state() == barista::MachineState::Ready);
+  pour(machine, clock, total, 10, 0.5, 9.0, 1.2, 1.4);
+  REQUIRE(machine.state() == barista::MachineState::Brewing);
+  // The boiler drops under ready pressure mid-pour. Still the same shot.
+  pour(machine, clock, total, 40, 0.5, 9.0, 0.7, 1.4);
+  CHECK(machine.state() == barista::MachineState::Brewing);
+  CHECK(machine.shot_open());
+  pour(machine, clock, total, 10, 0.5, 0.2, 0.7, 0.0);
+  REQUIRE(machine.saved().size() == 1);
+  CHECK(machine.saved()[0].seconds > 20.0);
+}
+
+TEST_CASE("a short low-head pump event is a flush, not a shot") {
+  barista::Machine machine;
+  Clock clock;
+  double total = 0.0;
+  pour(machine, clock, total, 10, 0.5, 0.0, 1.2, 0.0);
+  // Shot 78: under 5 s with the head under 3 bar.
+  pour(machine, clock, total, 8, 0.5, 2.5, 1.2, 5.6);
+  pour(machine, clock, total, 10, 0.5, 0.2, 1.2, 0.0);
+  CHECK(machine.saved().empty());
+  // The same length at brew pressure is a shot.
+  pour(machine, clock, total, 8, 0.5, 9.0, 1.2, 5.6);
+  pour(machine, clock, total, 10, 0.5, 0.2, 1.2, 0.0);
+  CHECK(machine.saved().size() == 1);
+}

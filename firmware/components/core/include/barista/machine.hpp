@@ -56,6 +56,8 @@ class Machine {
   double shot_ml() const { return shot_ml_; }
   const std::vector<SavedShot>& saved() const { return saved_; }
   const std::vector<CurvePoint>& curve() const { return curve_; }
+  // The curve of the newest saved shot. A flush or blip does not replace it.
+  const std::vector<CurvePoint>& last_curve() const { return last_curve_; }
 
  private:
   std::string classify(double now_s, const Reading& reading);
@@ -90,6 +92,7 @@ class Machine {
   std::optional<double> shot_suspended_at_;
   std::vector<SavedShot> saved_;
   std::vector<CurvePoint> curve_;
+  std::vector<CurvePoint> last_curve_;
 };
 
 MachineState state_from_id(const std::string& id);

@@ -30,8 +30,36 @@ constexpr float kAdcFullScaleVolts = 4.096f;  // ADS1115 gain 1
 i2c_master_dev_handle_t adc = nullptr;
 pcnt_unit_handle_t counter = nullptr;
 int last_pulses = 0;
-int64_t last_us = 0;
+int64_t pulses_seen = 0;
 float total_ml = 0;
+
+// (time, pulses_seen) once per read, enough for a 1 s window at 100 ms reads.
+constexpr int64_t kWindowUs = 1000000;
+constexpr int kMarks = 32;
+struct Mark {
+  int64_t us;
+  int64_t pulses;
+};
+Mark marks[kMarks];
+int mark_next = 0;
+int mark_count = 0;
+
+void note_mark(int64_t now_us, int64_t pulses) {
+  marks[mark_next] = Mark{now_us, pulses};
+  mark_next = (mark_next + 1) % kMarks;
+  if (mark_count < kMarks) ++mark_count;
+}
+
+// The newest mark at or before the start of the window, else the oldest.
+Mark window_base(int64_t now_us) {
+  Mark base = marks[(mark_next - 1 + kMarks) % kMarks];
+  for (int i = 0; i < mark_count; ++i) {
+    const Mark& mark = marks[(mark_next - 1 - i + kMarks) % kMarks];
+    base = mark;
+    if (now_us - mark.us >= kWindowUs) break;
+  }
+  return base;
+}
 
 float volts_to_bar(float volts, float full_scale_bar) {
   const float span = kVoltageMax - kVoltageMin;
@@ -102,7 +130,7 @@ esp_err_t sensors_start() {
   if (err != ESP_OK) return err;
   pcnt_unit_clear_count(counter);
   err = pcnt_unit_start(counter);
-  last_us = esp_timer_get_time();
+  note_mark(esp_timer_get_time(), 0);
   ESP_LOGI(kTag, "ADS1115 on I2C 0x%02x, flow PCNT on GPIO%d", BARISTA_ADS1115_ADDR,
            BARISTA_PIN_FLOW);
   return err;
@@ -126,16 +154,21 @@ Flow sensors_read_flow() {
   int pulses = 0;
   if (pcnt_unit_get_count(counter, &pulses) != ESP_OK) return out;
   const int64_t now = esp_timer_get_time();
-  const double dt = (now - last_us) / 1e6;
   int delta = pulses - last_pulses;
   if (delta < 0) delta += 30000;  // the counter wrapped
-  if (dt > 0 && kPulsesPerLitre > 0) {
-    const float ml = static_cast<float>(delta) * (1000.0f / kPulsesPerLitre);
-    out.ml_per_s = static_cast<float>(ml / dt);
-    total_ml += ml;
-  }
   last_pulses = pulses;
-  last_us = now;
+  pulses_seen += delta;
+  const float ml_per_pulse = 1000.0f / kPulsesPerLitre;
+  total_ml += static_cast<float>(delta) * ml_per_pulse;
+
+  const Mark base = window_base(now);
+  note_mark(now, pulses_seen);
+  const int64_t in_window = pulses_seen - base.pulses;
+  const double span = (now - base.us) / 1e6;
+  out.window_pulses = static_cast<int>(in_window);
+  if (span > 0) {
+    out.ml_per_s = static_cast<float>(in_window * ml_per_pulse / span);
+  }
   out.total_ml = total_ml;
   out.ok = true;
   return out;

@@ -25,6 +25,10 @@
     "peak_flow_mls": { "type": ["number", "null"] },
     "clock_synced": { "type": "boolean" },
     "simulated": { "type": "boolean" },
+    "volume_suspect": {
+      "type": "boolean",
+      "description": "Derived when the shot is served: the volume or a sustained high pour is not plausible for an espresso. Not stored on the record."
+    },
     "dose": { "type": ["number", "null"] },
     "bean": { "type": ["string", "null"] },
     "grind": { "type": ["string", "null"] },

@@ -258,10 +258,12 @@ class BaristaOS:
             return
         self._shut_down = True
         self._stop.set()
-        self._catch_up_tank()
         self._stop_sensors()
         close = getattr(self.classifier, "close_open_pull", None)
         if close is not None:
+            # Closing a suspect pull discounts the tank, so the tank needs
+            # the flow total the pull was measured against.
+            self._quiet("Could not update the water tank", self._feed_tank_final)
             self._quiet("Could not close the open pull", close)
         self._flush_history()
         # close() does the final save and stops the writer under one
@@ -276,13 +278,8 @@ class BaristaOS:
         if self._publisher is not None:
             self._publisher.stop()
 
-    def _catch_up_tank(self) -> None:
-        """Apply the meter's latest total before a shutdown discount.
-
-        The render loop may have stalled, so the tank can be behind the
-        sensor. Closing the open pull first would discount that stale
-        figure.
-        """
+    def _feed_tank_final(self) -> None:
+        """Give the tank the last flow total, once the sensors have stopped."""
         now = monotonic()
         health = {name: item.snapshot(now) for name, item in self._health.items()}
         readings = collect_sensor_readings(self.all_sensors, health)

@@ -282,9 +282,8 @@ class WaterTank:
         self._used_ml += used_before
         if self._baseline_ml is not None:
             self._baseline_ml -= used_before
-        # A discount that landed while the refill write was in flight
-        # still belongs on the tank if that write is rolled back.
-        self._suspect_adjusted = bool(adjusted_before or self._suspect_adjusted)
+        # A discount that landed while the refill waited still stands.
+        self._suspect_adjusted = adjusted_before or self._suspect_adjusted
         self._refills -= 1
         try:
             self._enqueue_locked()

@@ -211,30 +211,28 @@ class WaterTank:
         return taken
 
     def settle_legacy_suspect(self, omitted_ml: float) -> float:
-        """Discount suspect volume that was only subtracted at read time.
+        """Mark an old tank file as taken over by this accounting.
 
-        Old builds left that water in the saved ``used_ml`` and took it
-        off in the dashboard response. This build writes the discount
-        into the tank, so the same shots must be taken off once. A later
-        start sees the flag and does not take them off again.
+        The daily suspect total is not subtracted. A refill earlier the
+        same day cannot be told from water that is still in the tank, and
+        subtracting it would wipe water drawn after that refill. The next
+        refill starts the counter clean. The argument is ignored; it is
+        kept so callers can pass the daily figure they used to subtract.
         """
+        # A same-day refill cannot be told apart from water that is still
+        # in this tank period, so the daily suspect total is not subtracted.
+        # The flag only records that this build has taken over the file.
+        # The next refill starts the counter clean.
+        _ = omitted_ml
         with self._lock:
             if self._legacy_suspect_settled:
                 return 0.0
             self._legacy_suspect_settled = True
-        taken = 0.0
-        if (
-            isinstance(omitted_ml, (int, float))
-            and not isinstance(omitted_ml, bool)
-            and omitted_ml > 0
-        ):
-            taken = self.discount(omitted_ml)
-        with self._lock:
             try:
                 self._enqueue_locked()
             except TankSaveError:
                 pass
-        return taken
+        return 0.0
 
     def reset(self, timeout: float = 5.0) -> None:
         """Mark the tank as refilled: zero the used volume from now on.
@@ -284,7 +282,9 @@ class WaterTank:
         self._used_ml += used_before
         if self._baseline_ml is not None:
             self._baseline_ml -= used_before
-        self._suspect_adjusted = adjusted_before
+        # A discount that landed while the refill write was in flight
+        # still belongs on the tank if that write is rolled back.
+        self._suspect_adjusted = bool(adjusted_before or self._suspect_adjusted)
         self._refills -= 1
         try:
             self._enqueue_locked()
@@ -508,7 +508,13 @@ class WaterTank:
                 print(error)
 
     def _state_key_locked(self) -> tuple:
-        return (self._used_ml, self._refills, self.capacity_ml)
+        return (
+            self._used_ml,
+            self._refills,
+            self.capacity_ml,
+            self._legacy_suspect_settled,
+            self._suspect_adjusted,
+        )
 
     def _unchanged_locked(self) -> bool:
         return self._state_key_locked() == self._queued
@@ -528,7 +534,7 @@ class WaterTank:
         if not self.state_path:
             return
         key = self._state_key_locked()
-        used, refills, capacity = key
+        used, refills, capacity, _legacy, _adjusted = key
         payload = {
             "used_ml": round(used, 3),
             "refills": refills,
@@ -667,7 +673,13 @@ class WaterTank:
         # so the next save has to write it. A capacity that differs from this
         # tank's is written on the next save too.
         if os.path.exists(self.state_path):
-            self._queued = (self._used_ml, self._refills, saved_capacity)
+            self._queued = (
+                self._used_ml,
+                self._refills,
+                saved_capacity,
+                self._legacy_suspect_settled,
+                self._suspect_adjusted,
+            )
 
         # The flow sensor restarts at zero, so the restored volume becomes the
         # starting offset rather than a baseline against a lifetime total.

@@ -301,7 +301,10 @@ class _OpenShot:
         for index in range(len(self.samples) - 1, -1, -1):
             if self.samples[index].get("filled") is True:
                 del self.samples[index]
-                return True
+                # At the cap, replacing the filled point keeps the length.
+                # Past the cap, dropping it must not free another slot.
+                # finish may add one reading, and no more.
+                return len(self.samples) < max_samples
         return False
 
     def _store_pending_raw(self, max_samples: int) -> None:

@@ -245,17 +245,14 @@ class TestUnreliableTotals(unittest.TestCase):
         tank.update(810.9)
         self.assertAlmostEqual(tank.used_ml, 100.0)
 
-    def test_legacy_suspect_usage_is_discounted_once(self):
+    def test_legacy_usage_is_not_rewritten_when_a_refill_cannot_be_placed(self):
         tank = WaterTank(capacity_ml=2000.0, state_path=None)
         tank.update(0.0)
         tank.update(1109.9)
-        self.assertAlmostEqual(tank.settle_legacy_suspect(710.9), 710.9)
-        self.assertAlmostEqual(tank.used_ml, 399.0)
         self.assertEqual(tank.settle_legacy_suspect(710.9), 0.0)
-        self.assertAlmostEqual(tank.used_ml, 399.0)
-        self.assertTrue(tank.snapshot()["suspect_adjusted"])
-        tank.reset()
-        self.assertFalse(tank.snapshot()["suspect_adjusted"])
+        self.assertAlmostEqual(tank.used_ml, 1109.9)
+        self.assertEqual(tank.settle_legacy_suspect(710.9), 0.0)
+        self.assertAlmostEqual(tank.used_ml, 1109.9)
 
     def test_the_unreliable_note_lasts_until_the_tank_is_refilled(self):
         flagged = mark_unreliable_volume(
@@ -282,11 +279,11 @@ class TestUnreliableTotals(unittest.TestCase):
         )
 
     def test_the_tank_payload_is_flagged_but_not_rewritten(self):
-        tank = {"used_ml": 399.0, "capacity_ml": 2000.0}
-        flagged = mark_unreliable_volume(tank, {"volume_unreliable": True})
+        tank = {"used_ml": 399.0, "capacity_ml": 2000.0, "suspect_adjusted": True}
+        flagged = mark_unreliable_volume(tank, {"volume_unreliable": False})
         self.assertTrue(flagged["volume_unreliable"])
         self.assertEqual(flagged["used_ml"], 399.0)
-        plain = mark_unreliable_volume(tank, {"volume_unreliable": False})
+        plain = mark_unreliable_volume({"used_ml": 399.0}, {"volume_unreliable": True})
         self.assertNotIn("volume_unreliable", plain)
 
     def test_a_saved_suspect_shot_is_discounted_from_the_tank(self):

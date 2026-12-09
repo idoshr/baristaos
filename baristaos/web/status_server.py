@@ -23,11 +23,10 @@ def mark_unreliable_volume(tank: dict, today: Optional[dict]) -> dict:
     takes it back when the shot is saved (``WaterTank.discount``), so a
     refill after that shot still starts from zero.
     """
-    # Today's tally expires at midnight. A discount already written into
-    # the tank stays until the next refill, and the note stays with it.
-    if (not today or not today.get("volume_unreliable")) and not tank.get(
-        "suspect_adjusted"
-    ):
+    # The daily tally has its own flag. The tank note follows the
+    # adjustment written into the tank, and a refill clears that.
+    _ = today
+    if not tank.get("suspect_adjusted"):
         return tank
     flagged = dict(tank)
     flagged["volume_unreliable"] = True

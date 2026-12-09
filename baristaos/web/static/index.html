@@ -2753,8 +2753,10 @@ function paintRecentTiles(tiles) {
     row.className = 'ml-row';
     short.textContent = suspect ? '?' : Number(shot.ml).toFixed(0);
     if (!suspect) unit.textContent = ' ml';
-    if (suspect && typeof DashboardLogic.recentSuspectFigure === 'function') {
-      row.textContent = DashboardLogic.recentSuspectFigure(shot.seconds);
+    if (suspect) {
+      row.textContent = typeof DashboardLogic.recentSuspectFigure === 'function'
+        ? DashboardLogic.recentSuspectFigure(shot.seconds)
+        : `${Number(shot.seconds).toFixed(0)} s · ?`;
     } else if (typeof DashboardLogic.recentFigure === 'function') {
       row.textContent = DashboardLogic.recentFigure(shot.seconds, shot.ml);
     } else {

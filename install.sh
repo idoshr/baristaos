@@ -118,7 +118,23 @@ install_uv() {
   fi
 }
 
+trust_checkout() {
+  local user="$1"
+  if [[ ! -e "${PREFIX}/.git" ]]; then
+    return
+  fi
+  local owner
+  owner="$(stat -c %U "${PREFIX}")"
+  if [[ "${owner}" != "root" && "${owner}" != "${user}" ]]; then
+    die "${PREFIX} is owned by ${owner}, not root or ${user}. Refusing to trust that checkout. Change the owner, or move the directory aside. Nothing under the service user's home was changed."
+  fi
+  if ! git config --global --get-all safe.directory 2>/dev/null | grep -qx "${PREFIX}"; then
+    git config --global --add safe.directory "${PREFIX}"
+  fi
+}
+
 sync_source() {
+  local user="$1"
   if [[ -n "${BARISTAOS_SOURCE:-}" ]]; then
     if [[ ! -d "${BARISTAOS_SOURCE}" ]]; then
       die "BARISTAOS_SOURCE is not a directory: ${BARISTAOS_SOURCE}"
@@ -133,6 +149,7 @@ sync_source() {
     return
   fi
   if [[ -d "${PREFIX}/.git" ]]; then
+    trust_checkout "${user}"
     log "Updating the git checkout at ${PREFIX} (${REF})."
     git -C "${PREFIX}" fetch origin "${REF}"
     git -C "${PREFIX}" checkout "${REF}"
@@ -243,12 +260,37 @@ migrate_legacy_state() {
   if [[ -z "${source}" ]]; then
     return
   fi
-  if [[ -d "${new}" ]]; then
-    rmdir "${new}" || die "${new} is not empty. Refusing to overwrite it. ${source} was not moved."
+  local stage="${new}.partial"
+  if [[ -e "${stage}" ]]; then
+    die "${stage} is left from a move that did not finish. Check it, remove it, and re-run. ${new} was not replaced."
   fi
-  mv "${source}" "${new}" || die "Could not move ${source} to ${new}. The old folder was not deleted."
-  chown -R "${user}:${group}" "${new}"
-  log "Moved saved state from ${source} to ${new} and gave it to ${user}."
+  chown -R "${user}:${group}" "${source}" || die "Could not give ${source} to ${user}. Nothing was moved."
+  local src_dev dest_dev
+  src_dev="$(stat -c %d "${source}")"
+  dest_dev="$(stat -c %d "${home}")"
+  if [[ "${src_dev}" == "${dest_dev}" ]]; then
+    if [[ -d "${new}" ]]; then
+      rmdir "${new}" || die "${new} is not empty. Refusing to overwrite it. ${source} was not moved."
+    fi
+    mv "${source}" "${new}" || die "Could not move ${source} to ${new}. The old folder was not deleted."
+    log "Moved saved state from ${source} to ${new} and gave it to ${user}."
+    return
+  fi
+  # A cross-filesystem mv copies, and a failed copy can leave a partial
+  # directory. Stage it under another name and publish only after it lands.
+  cp -a "${source}" "${stage}" || {
+    rm -rf "${stage}"
+    die "Could not copy ${source} to ${stage}. The old folder was not deleted, and any partial copy was removed."
+  }
+  if [[ -d "${new}" ]]; then
+    rmdir "${new}" || {
+      rm -rf "${stage}"
+      die "${new} is not empty. Refusing to overwrite it. ${source} was not moved."
+    }
+  fi
+  mv "${stage}" "${new}" || die "Could not publish ${new}. The staged copy is still ${stage}. ${source} was not deleted."
+  rm -rf "${source}" || die "Published ${new}, but could not remove ${source}. Remove that folder by hand."
+  log "Copied saved state from ${source} to ${new} and gave it to ${user}."
 }
 
 write_flow_json() {
@@ -403,12 +445,7 @@ main() {
   log "Service account is ${user} (home ${home}). Root is used only for the install steps."
   install_packages
   install_uv
-  sync_source
-  if [[ -d "${PREFIX}/.git" ]]; then
-    if ! git config --global --get-all safe.directory 2>/dev/null | grep -qx "${PREFIX}"; then
-      git config --global --add safe.directory "${PREFIX}"
-    fi
-  fi
+  sync_source "${user}"
   spec="$(choose_spec)"
   install_pi_build_tools "${spec}"
   install_python "${spec}"

@@ -35,6 +35,7 @@ jobs:
           path: install-logs/
           if-no-files-found: error
 
+  # QEMU user-mode runs debian:bookworm as arm/v7 and builds cbor2 from source.
   cbor-armv7:
     name: cbor2 armv7 (qemu)
     runs-on: ubuntu-latest

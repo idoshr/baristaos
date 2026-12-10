@@ -1,9 +1,15 @@
 #include "barista/sensors.hpp"
 
+#include "barista/ads1115.hpp"
 #include "barista/board_pins.hpp"
-
 #include "barista/i2c_bus.hpp"
 
+#if BARISTA_FLOW_GPIO_ASSIGNED
+#include "driver/pulse_cnt.h"
+#include "esp_timer.h"
+#endif
+
+#include "driver/gpio.h"
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -23,9 +29,38 @@ constexpr float kVoltageMin = 0.5f;
 constexpr float kVoltageMax = 4.5f;
 constexpr float kHeadFullScaleBar = 20.0f;  // 0–2 MPa head transducer
 constexpr float kBoilerFullScaleBar = 5.0f;  // 0–0.5 MPa boiler transducer
-constexpr float kAdcFullScaleVolts = 4.096f;  // ADS1115 gain 1
-
 i2c_master_dev_handle_t adc = nullptr;
+#if BARISTA_FLOW_GPIO_ASSIGNED
+pcnt_unit_handle_t counter = nullptr;
+int last_pulses = 0;
+int64_t pulses_seen = 0;
+float total_ml = 0;
+constexpr int64_t kWindowUs = 1000000;
+constexpr int kMarks = 32;
+struct Mark {
+  int64_t us;
+  int64_t pulses;
+};
+Mark marks[kMarks];
+int mark_next = 0;
+int mark_count = 0;
+
+void note_mark(int64_t now_us, int64_t pulses) {
+  marks[mark_next] = Mark{now_us, pulses};
+  mark_next = (mark_next + 1) % kMarks;
+  if (mark_count < kMarks) ++mark_count;
+}
+
+Mark window_base(int64_t now_us) {
+  Mark base = marks[(mark_next - 1 + kMarks) % kMarks];
+  for (int i = 0; i < mark_count; ++i) {
+    const Mark& mark = marks[(mark_next - 1 - i + kMarks) % kMarks];
+    base = mark;
+    if (now_us - mark.us >= kWindowUs) break;
+  }
+  return base;
+}
+#endif
 
 float volts_to_bar(float volts, float full_scale_bar) {
   const float span = kVoltageMax - kVoltageMin;
@@ -36,9 +71,9 @@ float volts_to_bar(float volts, float full_scale_bar) {
 }
 
 esp_err_t read_channel(int channel, float* volts) {
-  // Single-shot, PGA ±4.096 V (gain 1), 128 SPS. MUX 4 is AIN0, 5 is AIN1.
+  // Single-shot, PGA ±6.144 V, 128 SPS. MUX 4 is AIN0, 5 is AIN1.
   const uint8_t mux = channel == 0 ? 0x4 : 0x5;
-  const uint8_t msb = static_cast<uint8_t>(0x80 | (mux << 4) | (0x1 << 1) | 0x1);
+  const uint8_t msb = ads1115_config_msb(mux);
   const uint8_t cfg[3] = {0x01, msb, 0x83};
   esp_err_t err = i2c_master_transmit(adc, cfg, sizeof(cfg), 50);
   if (err != ESP_OK) return err;
@@ -48,7 +83,7 @@ esp_err_t read_channel(int channel, float* volts) {
   err = i2c_master_transmit_receive(adc, &reg, 1, raw, 2, 50);
   if (err != ESP_OK) return err;
   const int16_t counts = static_cast<int16_t>((raw[0] << 8) | raw[1]);
-  *volts = counts * (kAdcFullScaleVolts / 32768.0f);
+  *volts = ads1115_counts_to_volts(counts);
   return ESP_OK;
 }
 
@@ -65,11 +100,40 @@ esp_err_t sensors_start() {
   err = i2c_master_bus_add_device(i2c_bus(), &dev, &adc);
   if (err != ESP_OK) return err;
 
-  // Wiki pinout has no spare GPIO. GPIO6 is schematic net RTC_INT.
-  // The flow pulse is not assigned, including not to DI0. See README.
+#if !BARISTA_FLOW_GPIO_ASSIGNED
+  // Default. GPIO13 is the TF MISO candidate and is not wired. DI0 is
+  // not assigned either. See firmware/README.md.
   ESP_LOGW(kTag, "ADS1115 on I2C 0x%02x; flow PCNT is not started (%d pulses/L pending a pin)",
            BARISTA_ADS1115_ADDR, kPulsesPerLitre);
   return ESP_OK;
+#else
+  pcnt_unit_config_t unit = {};
+  unit.low_limit = -1;
+  unit.high_limit = 30000;
+  err = pcnt_new_unit(&unit, &counter);
+  if (err != ESP_OK) return err;
+  pcnt_chan_config_t chan = {};
+  chan.edge_gpio_num = static_cast<gpio_num_t>(BARISTA_PIN_FLOW);
+  chan.level_gpio_num = GPIO_NUM_NC;
+  pcnt_channel_handle_t channel = nullptr;
+  err = pcnt_new_channel(counter, &chan, &channel);
+  if (err != ESP_OK) return err;
+  err = pcnt_channel_set_edge_action(
+      channel, PCNT_CHANNEL_EDGE_ACTION_INCREASE, PCNT_CHANNEL_EDGE_ACTION_HOLD);
+  if (err != ESP_OK) return err;
+  pcnt_glitch_filter_config_t filter = {};
+  filter.max_glitch_ns = 1000;
+  err = pcnt_unit_set_glitch_filter(counter, &filter);
+  if (err != ESP_OK) return err;
+  err = pcnt_unit_enable(counter);
+  if (err != ESP_OK) return err;
+  pcnt_unit_clear_count(counter);
+  err = pcnt_unit_start(counter);
+  note_mark(esp_timer_get_time(), 0);
+  ESP_LOGI(kTag, "ADS1115 on I2C 0x%02x, flow PCNT on GPIO%d", BARISTA_ADS1115_ADDR,
+           BARISTA_PIN_FLOW);
+  return err;
+#endif
 }
 
 Pressures sensors_read_pressure() {
@@ -86,10 +150,33 @@ Pressures sensors_read_pressure() {
 }
 
 Flow sensors_read_flow() {
+  Flow out;
+#if !BARISTA_FLOW_GPIO_ASSIGNED
   // No pulse input is assigned. DI0 is on hold. The result stays not-ok
   // so a caller does not treat a zero as a measured stop.
-  Flow out;
   return out;
+#else
+  int pulses = 0;
+  if (pcnt_unit_get_count(counter, &pulses) != ESP_OK) return out;
+  const int64_t now = esp_timer_get_time();
+  int delta = pulses - last_pulses;
+  if (delta < 0) delta += 30000;
+  last_pulses = pulses;
+  pulses_seen += delta;
+  const float ml_per_pulse = 1000.0f / kPulsesPerLitre;
+  total_ml += static_cast<float>(delta) * ml_per_pulse;
+  const Mark base = window_base(now);
+  note_mark(now, pulses_seen);
+  const int64_t in_window = pulses_seen - base.pulses;
+  const double span = (now - base.us) / 1e6;
+  out.window_pulses = static_cast<int>(in_window);
+  if (span > 0) {
+    out.ml_per_s = static_cast<float>(in_window * ml_per_pulse / span);
+  }
+  out.total_ml = total_ml;
+  out.ok = true;
+  return out;
+#endif
 }
 
 }  // namespace barista

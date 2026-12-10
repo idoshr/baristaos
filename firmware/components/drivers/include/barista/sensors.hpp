@@ -21,9 +21,10 @@ struct Flow {
   bool ok = false;
 };
 
-// Grove ADS1115 at 5 V, channels A0 (head) and A1 (boiler), gain 1.
+// ADS1115 channels A0 (head) and A1 (boiler), PGA ±6.144 V.
 // TODO(hardware): V_MIN and V_MAX are the plan's nominal 0.5–4.5 V span.
-// Calibrate each transducer before trusting the bar reading.
+// Calibrate each transducer before trusting the bar reading. The
+// converter's absolute maximum still depends on its VDD.
 esp_err_t sensors_start();
 Pressures sensors_read_pressure();
 Flow sensors_read_flow();

@@ -76,27 +76,36 @@ where the wiki does not name the net. The URLs are at the top of this file.
   SDA and D_SDA, and between SCL and D_SCL, with pull-ups on both
   sides, so the terminal is already level-shifted. No external
   shifter is required for that connector.
-- The ADS1115 in this firmware uses gain 1, full scale about
-  ±4.096 V. A 0.5–4.5 V output that goes above about 4.096 V clips.
-  The top of that transducer range is not represented. Options that
-  stay inside the converter's published ranges are a wider PGA
-  (±6.144 V) or a divider in front of the pin. This firmware does
-  not add a divider, and Waveshare's docs do not specify one.
+- The ADS1115 in this firmware uses the ±6.144 V PGA (config
+  PGA[2:0] = 000). A 0.5–4.5 V signal fits in that code range, so
+  there is no divider. TI ADS1115 datasheet (SBAS444), Absolute
+  Maximum Ratings: an analog input must stay within GND−0.3 V to
+  VDD+0.3 V. 4.5 V is inside that window only if the converter's
+  VDD is high enough (a 5 V supply). The ±6.144 V range does not
+  raise the pin limit.
 - TF card SPI is GPIO11 MOSI, GPIO12 SCK, GPIO13 MISO, with CS on
-  CH422G EXIO4. Wiki, Pinouts, "TF card interface". Those pins are
-  reserved. The shot timer does not use them.
+  CH422G EXIO4. Wiki, Pinouts, "TF card interface". The schematic
+  shows 0 ohm R106, R107 and R108 in series on MOSI, SCK and MISO,
+  and 10k R50, R49 and R48 on those same nets. The text does not
+  name the other end of the 10k parts, so this is not called a
+  pull-up. GPIO13 (MISO) is the flow-pulse candidate: the TF
+  interface already uses it as an input, and Lite does not use the
+  card. MOSI and SCK are the host's outputs. `BARISTA_FLOW_ON_TF`
+  defaults off, so PCNT is not started and the pin is not wired.
 - Flow is not wired. Wiki, Pinouts does not list a spare GPIO.
   Schematic net IO6 / RTC_INT is GPIO6, which the plain 4.3 build
   used for the pulse, so that pin is not reused. DI0 is not assigned
-  either; that choice is on hold. The CH422G cannot make DI0 an
-  input while EXIO1–EXIO4 stay outputs: IO_OE is one bit for
-  IO0–IO7 (WCH CH422G datasheet, set-system-parameter command). The
-  panel config keeps IO_OE set so the backlight and resets stay
-  driven, and does not read DI0 or DI1.
+  either. The CH422G cannot make DI0 an input while EXIO1–EXIO4 stay
+  outputs: IO_OE is one bit for IO0–IO7 (WCH CH422G datasheet,
+  set-system-parameter command). The panel config keeps IO_OE set
+  so the backlight and resets stay driven, and does not read DI.
 - Power. Wiki, Specifications: USB-C 5 V, or DC 7–36 V.
 
-Open, because the 4.3B wiki does not say:
+Open, because the 4.3B docs do not confirm the ADS1115 supply:
 
-- Which way the I2C VOUT resistor is set as shipped. Overview item 14
-  says the terminal can be 5 V or 3.3 V. It does not say that a
-  0.5–4.5 V pressure transducer must use 5 V.
+- Wiki overview item 14 says the I2C terminal VOUT can be 5 V or
+  3.3 V, switched by an on-board resistor. It does not say which way
+  the board ships. The schematic names I2C_VCC on the terminal side
+  of the level shifter. It does not show an ADS1115, and it does not
+  say that VOUT is that converter's VDD. A 4.5 V sensor output is
+  therefore not claimed to be inside the ADS1115 absolute maximum.

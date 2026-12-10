@@ -1,0 +1,22 @@
+menu "BaristaOS Lite"
+
+    config BARISTA_FLOW_ON_TF
+        bool "Count flow pulses on TF-card MISO (GPIO13)"
+        default n
+        help
+            Off by default. Lite does not use the TF card. GPIO13 is
+            the MISO line (wiki, Pinouts, TF card interface; schematic
+            net IO13 / MISO through 0 ohm R108). Turn this on only
+            after that pin is accepted for the flow meter. GPIO11
+            (MOSI) and GPIO12 (SCK) stay with the socket.
+
+    config BARISTA_FLOW_GPIO
+        int "Flow pulse GPIO"
+        depends on BARISTA_FLOW_ON_TF
+        range 11 13
+        default 13
+        help
+            GPIO13 (TF MISO) is the candidate. 11 and 12 are MOSI and
+            SCK, which the TF interface uses as outputs.
+
+endmenu

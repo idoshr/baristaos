@@ -64,12 +64,22 @@
 #define BARISTA_EXIO_SD_CS 4
 #define BARISTA_EXIO_DI1 5
 
-// Wiki, Pinouts, "TF card interface". Reserved for the socket. Not used
-// by the shot timer. SD_CS is EXIO4, above.
+// Wiki, Pinouts, "TF card interface". SD_CS is EXIO4, above.
+// Schematic: 0 ohm R106 (MOSI), R107 (SCK) and R108 (MISO), and 10k
+// R50, R49 and R48 on those nets. GPIO13 (MISO) is the flow-pulse
+// candidate because the TF interface already treats it as an input.
+// The option is off until that pin is accepted. See Kconfig.
 #define BARISTA_PIN_TF_MOSI 11
 #define BARISTA_PIN_TF_SCK 12
 #define BARISTA_PIN_TF_MISO 13
 
-// No GPIO in the wiki pinout is spare, and the isolated inputs are not
-// a PCNT pin. Flow counting stays off until that choice is made.
+#if __has_include("sdkconfig.h")
+#include "sdkconfig.h"
+#endif
+
+#if defined(CONFIG_BARISTA_FLOW_ON_TF) && CONFIG_BARISTA_FLOW_ON_TF
+#define BARISTA_FLOW_GPIO_ASSIGNED 1
+#define BARISTA_PIN_FLOW CONFIG_BARISTA_FLOW_GPIO
+#else
 #define BARISTA_FLOW_GPIO_ASSIGNED 0
+#endif

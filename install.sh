@@ -511,15 +511,18 @@ on_exit() {
   fi
   if [[ -d /run/systemd/system ]]; then
     restore_moved_state
+    # Put the previous unit and its enabled state back even when it was
+    # not running: a failed install must not leave a stopped Pi with a
+    # new unit, or with baristaos disabled at boot.
+    if [[ -n "${UNIT_BACKUP:-}" && -f "${UNIT_BACKUP}" ]]; then
+      install -m 0644 "${UNIT_BACKUP}" "${UNIT_PATH}"
+      systemctl daemon-reload || log "Could not reload systemd after restoring ${UNIT_PATH}."
+      log "Restored the previous ${UNIT_PATH}."
+    fi
+    if [[ "${BARISTAOS_WAS_ENABLED:-0}" -eq 1 ]]; then
+      systemctl enable baristaos.service || log "Could not enable baristaos again."
+    fi
     if [[ "${BARISTAOS_WAS_ACTIVE:-0}" -eq 1 ]]; then
-      if [[ -n "${UNIT_BACKUP:-}" && -f "${UNIT_BACKUP}" ]]; then
-        install -m 0644 "${UNIT_BACKUP}" "${UNIT_PATH}"
-        systemctl daemon-reload || log "Could not reload systemd after restoring ${UNIT_PATH}."
-        log "Restored the previous ${UNIT_PATH}."
-      fi
-      if [[ "${BARISTAOS_WAS_ENABLED:-0}" -eq 1 ]]; then
-        systemctl enable baristaos.service || log "Could not enable baristaos again."
-      fi
       systemctl start baristaos.service || log "Could not restart the baristaos unit that was stopped."
     fi
     if [[ "${LEGACY_WAS_ACTIVE:-0}" -eq 1 ]]; then
@@ -555,32 +558,49 @@ stop_legacy_writer() {
   fi
 }
 
-web_enabled() {
-  [[ -f /etc/baristaos.env ]] || return 0
-  local line value
-  line="$(grep -E '^[[:space:]]*WEB_ENABLE=' /etc/baristaos.env | tail -n 1 || true)"
+env_value() {
+  # Last NAME= line in the env file, quotes and surrounding blanks removed.
+  local name="$1" line value
+  [[ -f "${ENV_PATH}" ]] || return 0
+  line="$(grep -E "^[[:space:]]*${name}=" "${ENV_PATH}" | tail -n 1 || true)"
   [[ -n "${line}" ]] || return 0
   value="${line#*=}"
   value="${value//\"/}"
   value="${value//\'/}"
-  case "${value}" in
-    [Ff]alse | [Ff] | 0 | [Nn]o) return 1 ;;
+  value="${value#"${value%%[![:space:]]*}"}"
+  value="${value%"${value##*[![:space:]]}"}"
+  printf '%s\n' "${value}"
+}
+
+web_enabled() {
+  # The same false words as baristaos.utils.strtobool, in any case.
+  local value
+  value="$(env_value WEB_ENABLE)"
+  case "${value,,}" in
+    false | no | 0 | off | n) return 1 ;;
   esac
   return 0
 }
 
 web_port() {
-  local line="8080"
-  if [[ -f /etc/baristaos.env ]]; then
-    local found
-    found="$(grep -E '^[[:space:]]*WEB_PORT=' /etc/baristaos.env | tail -n 1 || true)"
-    if [[ -n "${found}" ]]; then
-      line="${found#*=}"
-      line="${line//\"/}"
-      line="${line//\'/}"
-    fi
-  fi
-  printf '%s\n' "${line}"
+  local value
+  value="$(env_value WEB_PORT)"
+  printf '%s\n' "${value:-8080}"
+}
+
+web_host() {
+  # The dashboard binds WEB_HOST. A wildcard answers on loopback; a
+  # specific address may not.
+  local value
+  value="$(env_value WEB_HOST)"
+  case "${value}" in
+    "" | 0.0.0.0 | "::" | "[::]") printf '%s\n' "127.0.0.1" ;;
+    *:*)
+      value="${value#[}"
+      printf '[%s]\n' "${value%]}"
+      ;;
+    *) printf '%s\n' "${value}" ;;
+  esac
 }
 
 health_check() {
@@ -599,7 +619,7 @@ health_check() {
     done
     return 1
   fi
-  local url="${BARISTAOS_HEALTH_URL:-http://127.0.0.1:$(web_port)/api/status}"
+  local url="${BARISTAOS_HEALTH_URL:-http://$(web_host):$(web_port)/api/status}"
   while [[ "${i}" -lt "${timeout}" ]]; do
     if systemctl is-active --quiet baristaos.service \
       && curl -fsS --max-time 2 "${url}" >/dev/null; then

@@ -284,11 +284,13 @@ set_runtime_permissions() {
   if [[ -d "${PREFIX}/.venv" ]]; then
     find "${PREFIX}/.venv" -name '*.so' -exec chmod 755 {} +
   fi
+  # Add read access. Do not clear the execute bit: install.sh and other
+  # tracked scripts must stay executable or the next git pull refuses.
   find "${PREFIX}" \
     \( -path "${PREFIX}/.git" -o -path "${PREFIX}/.git/*" \
        -o -path "${PREFIX}/.venv" -o -path "${PREFIX}/.venv/*" \
        -o -path "${PREFIX}/.python" -o -path "${PREFIX}/.python/*" \) -prune -o \
-    -type f -exec chmod 644 {} +
+    -type f -exec chmod a+r {} +
 }
 
 occupied() {
@@ -340,6 +342,8 @@ migrate_legacy_state() {
       rmdir "${new}" || die "${new} is not empty. Refusing to overwrite it. ${source} was not moved."
     fi
     mv "${source}" "${new}" || die "Could not move ${source} to ${new}. The old folder was not deleted."
+    MOVED_FROM="${source}"
+    MOVED_TO="${new}"
     log "Moved saved state from ${source} to ${new} and gave it to ${user}."
     return
   fi
@@ -357,6 +361,8 @@ migrate_legacy_state() {
   fi
   mv "${stage}" "${new}" || die "Could not publish ${new}. The staged copy is still ${stage}. ${source} was not deleted."
   rm -rf "${source}" || die "Published ${new}, but could not remove ${source}. Remove that folder by hand."
+  MOVED_FROM="${source}"
+  MOVED_TO="${new}"
   log "Copied saved state from ${source} to ${new} and gave it to ${user}."
 }
 
@@ -382,7 +388,9 @@ write_flow_json() {
   fi
   # Open with O_NOFOLLOW and fchown the fd. A name swapped for a symlink
   # after this cannot redirect the owner change onto another file.
-  "${PREFIX}/.venv/bin/python" - "${flow}" "${uid}" "${gid}" <<'PY'
+  # Run as the service account. A user-owned venv can contain a .pth
+  # hook, and this process must not execute that hook as root.
+  runuser -u "${user}" -- "${PREFIX}/.venv/bin/python" - "${flow}" "${uid}" "${gid}" <<'PY'
 import os
 import sys
 
@@ -483,6 +491,25 @@ EOF
   install -m 0644 "${tmp}" "${UNIT_PATH}"
   rm -f "${tmp}"
   log "Wrote ${UNIT_PATH} with User=${user}."
+  UNIT_WRITTEN=1
+}
+
+on_exit() {
+  local status=$?
+  trap - EXIT
+  if [[ "${status}" -eq 0 ]]; then
+    exit 0
+  fi
+  if [[ -d /run/systemd/system ]]; then
+    restore_moved_state
+    if [[ "${BARISTAOS_WAS_ACTIVE:-0}" -eq 1 && "${UNIT_WRITTEN:-0}" -ne 1 ]]; then
+      systemctl start baristaos.service || log "Could not restart the baristaos unit that was stopped."
+    fi
+    if [[ "${LEGACY_WAS_ACTIVE:-0}" -eq 1 ]]; then
+      systemctl start smart-espresso.service || log "Could not restart smart-espresso."
+    fi
+  fi
+  exit "${status}"
 }
 
 stop_baristaos_for_move() {
@@ -490,15 +517,68 @@ stop_baristaos_for_move() {
     return
   fi
   if systemctl is-active --quiet baristaos.service; then
+    BARISTAOS_WAS_ACTIVE=1
     log "Stopping baristaos so it can flush saved state before that state is moved."
     systemctl stop baristaos.service || die "Could not stop baristaos. Saved state was not moved."
   fi
 }
 
+stop_legacy_writer() {
+  if [[ -n "${BARISTAOS_SKIP_START:-}" || ! -d /run/systemd/system ]]; then
+    return
+  fi
+  if systemctl is-active --quiet smart-espresso.service; then
+    LEGACY_WAS_ACTIVE=1
+    log "Stopping smart-espresso before saved state is moved. It stays enabled until baristaos passes the health check."
+    systemctl stop smart-espresso.service || die "Could not stop smart-espresso. It was not disabled."
+  fi
+}
+
+web_enabled() {
+  [[ -f /etc/baristaos.env ]] || return 0
+  local line value
+  line="$(grep -E '^[[:space:]]*WEB_ENABLE=' /etc/baristaos.env | tail -n 1 || true)"
+  [[ -n "${line}" ]] || return 0
+  value="${line#*=}"
+  value="${value//\"/}"
+  value="${value//\'/}"
+  case "${value}" in
+    [Ff]alse | [Ff] | 0 | [Nn]o) return 1 ;;
+  esac
+  return 0
+}
+
+web_port() {
+  local line="8080"
+  if [[ -f /etc/baristaos.env ]]; then
+    local found
+    found="$(grep -E '^[[:space:]]*WEB_PORT=' /etc/baristaos.env | tail -n 1 || true)"
+    if [[ -n "${found}" ]]; then
+      line="${found#*=}"
+      line="${line//\"/}"
+      line="${line//\'/}"
+    fi
+  fi
+  printf '%s\n' "${line}"
+}
+
 health_check() {
   local timeout="${BARISTAOS_HEALTH_TIMEOUT:-45}"
-  local url="${BARISTAOS_HEALTH_URL:-http://127.0.0.1:8080/api/status}"
   local i=0
+  if ! web_enabled; then
+    while [[ "${i}" -lt "${timeout}" ]]; do
+      if systemctl is-active --quiet baristaos.service; then
+        return 0
+      fi
+      if systemctl is-failed --quiet baristaos.service; then
+        return 1
+      fi
+      sleep 1
+      i=$((i + 1))
+    done
+    return 1
+  fi
+  local url="${BARISTAOS_HEALTH_URL:-http://127.0.0.1:$(web_port)/api/status}"
   while [[ "${i}" -lt "${timeout}" ]]; do
     if systemctl is-active --quiet baristaos.service \
       && curl -fsS --max-time 2 "${url}" >/dev/null; then
@@ -513,6 +593,21 @@ health_check() {
   return 1
 }
 
+restore_moved_state() {
+  if [[ -z "${MOVED_FROM:-}" || -z "${MOVED_TO:-}" ]]; then
+    return
+  fi
+  if [[ -d "${MOVED_TO}" && ! -e "${MOVED_FROM}" ]]; then
+    mv "${MOVED_TO}" "${MOVED_FROM}" || log "Could not move ${MOVED_TO} back to ${MOVED_FROM}."
+    if [[ "${MOVED_FROM}" == /root/* ]]; then
+      chown -R root:root "${MOVED_FROM}" || true
+    fi
+    log "Restored saved state to ${MOVED_FROM}."
+  fi
+  MOVED_FROM=""
+  MOVED_TO=""
+}
+
 enable_service() {
   if [[ -n "${BARISTAOS_SKIP_START:-}" ]]; then
     log "BARISTAOS_SKIP_START is set. The unit was not started and smart-espresso was not disabled."
@@ -524,9 +619,10 @@ enable_service() {
     log "smart-espresso was not disabled."
     return
   fi
-  local legacy_active=0
-  if systemctl is-active --quiet smart-espresso.service; then
+  local legacy_active="${LEGACY_WAS_ACTIVE:-0}"
+  if [[ "${legacy_active}" -eq 0 ]] && systemctl is-active --quiet smart-espresso.service; then
     legacy_active=1
+    LEGACY_WAS_ACTIVE=1
     log "Stopping smart-espresso so baristaos can take the port. It stays enabled until the health check passes."
     systemctl stop smart-espresso.service || die "Could not stop smart-espresso. It was not disabled."
   fi
@@ -539,7 +635,7 @@ enable_service() {
   fi
   if health_check; then
     if systemctl cat smart-espresso.service >/dev/null 2>&1; then
-      log "baristaos answered ${BARISTAOS_HEALTH_URL:-http://127.0.0.1:8080/api/status}. Disabling smart-espresso."
+      log "baristaos passed the health check. Disabling smart-espresso."
       systemctl disable --now smart-espresso.service
     fi
     log "baristaos is enabled and running as $(sed -n 's/^User=//p' "${UNIT_PATH}" | head -n 1)."
@@ -548,6 +644,7 @@ enable_service() {
   log "Health check failed. smart-espresso was not disabled."
   systemctl stop baristaos.service || true
   systemctl disable baristaos.service || true
+  restore_moved_state
   if [[ "${legacy_active}" -eq 1 ]]; then
     systemctl start smart-espresso.service || die "Health check failed and smart-espresso did not start again."
   fi
@@ -555,6 +652,7 @@ enable_service() {
 }
 
 main() {
+  trap on_exit EXIT
   local user home spec groups_line
   user="$(resolve_user)"
   home="$(require_user "${user}")"
@@ -565,6 +663,10 @@ main() {
   spec="$(choose_spec)"
   install_pi_build_tools "${spec}"
   install_python "${spec}" "${user}"
+  if [[ -e "${home}/.baristaos.partial" ]]; then
+    die "${home}/.baristaos.partial is left from a move that did not finish. Check it, remove it, and re-run. No service was stopped."
+  fi
+  stop_legacy_writer
   stop_baristaos_for_move
   migrate_legacy_state "${user}" "${home}"
   write_flow_json "${user}" "${home}"

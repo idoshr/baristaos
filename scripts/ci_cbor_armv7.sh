@@ -21,13 +21,13 @@ uv venv /tmp/v --python 3.13
 cd /src
 git config --global --add safe.directory /src || true
 export CBOR2_BUILD_C_EXTENSION=0
-uv pip install --python /tmp/v/bin/python -e ".[pi,dht]"
+uv pip install --python /tmp/v/bin/python --no-binary cbor2 -e ".[pi,dht]"
 
 /tmp/v/bin/python - <<'PY'
 import importlib.util
 import cbor2
 
-spec = importlib.util.find_spec("cbor2._cbor2")
+spec = importlib.util.find_spec("_cbor2")
 if spec is not None:
     raise SystemExit("cbor2 C extension was built: %s" % spec.origin)
 print("cbor2", getattr(cbor2, "__version__", "unknown"), "pure python")

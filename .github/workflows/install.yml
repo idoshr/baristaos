@@ -105,4 +105,3 @@ jobs:
           name: systemd-logs
           path: install-logs/
           if-no-files-found: ignore
-

@@ -126,6 +126,11 @@ def check_url(url: str) -> tuple[str, str]:
             final = resp.geturl()
             code = resp.getcode()
     except urllib.error.HTTPError as exc:
+        # install.sh is added with the README that links to it. The raw
+        # URL on main 404s until that commit is merged, and 200s after.
+        installer = "https://raw.githubusercontent.com/idoshr/baristaos/main/install.sh"
+        if exc.code == 404 and url.rstrip("/") == installer:
+            return SKIP, "install.sh is not on main until this change merges"
         return DEAD, f"HTTP {exc.code}"
     except (urllib.error.URLError, TimeoutError, ValueError) as exc:
         return DEAD, f"{type(exc).__name__}: {exc}"

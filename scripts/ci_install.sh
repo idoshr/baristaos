@@ -1,0 +1,109 @@
+#!/usr/bin/env bash
+# Run install.sh inside a Debian container. Never talks to a Raspberry Pi.
+#
+# armv7 is simulated with BARISTAOS_ARCH=armv7l. A fake uname would make uv
+# download an armv7 CPython into the amd64 venv. The flag under test is
+# CBOR2_BUILD_C_EXTENSION=0, which the script exports from that arch.
+set -euo pipefail
+
+if [[ "$(id -u)" -ne 0 ]]; then
+  printf 'ci_install: run this as root inside the container\n' >&2
+  exit 1
+fi
+
+export DEBIAN_FRONTEND=noninteractive
+apt-get update
+apt-get install -y ca-certificates curl sudo systemd git
+
+if ! id keily >/dev/null 2>&1; then
+  useradd --create-home --shell /bin/bash keily
+fi
+
+mkdir -p /logs
+install_sh=/src/install.sh
+
+if grep -n 'User=keily' "${install_sh}" /src/deploy/baristaos.service; then
+  printf 'ci_install: the unit must not hardcode User=keily\n' >&2
+  exit 1
+fi
+
+set +e
+BARISTAOS_USER=no-such-user BARISTAOS_SOURCE=/src bash "${install_sh}" >/logs/missing-user.log 2>&1
+status=$?
+set -e
+if [[ "${status}" -eq 0 ]]; then
+  printf 'ci_install: a missing user should fail the installer\n' >&2
+  exit 1
+fi
+if ! grep -q 'does not exist' /logs/missing-user.log; then
+  printf 'ci_install: missing-user failure was not explained\n' >&2
+  cat /logs/missing-user.log >&2
+  exit 1
+fi
+if [[ -e /opt/baristaos ]]; then
+  printf 'ci_install: a missing user must not create /opt/baristaos\n' >&2
+  exit 1
+fi
+
+export BARISTAOS_USER=keily
+export BARISTAOS_SOURCE=/src
+export BARISTAOS_EXTRAS=
+export BARISTAOS_SKIP_START=1
+
+bash "${install_sh}" 2>&1 | tee /logs/fresh-install.log
+
+python_bin=/opt/baristaos/.venv/bin/python
+test -x "${python_bin}"
+sudo -u keily "${python_bin}" -c 'import sys; assert sys.version_info[:2] == (3, 13), sys.version'
+sudo -u keily "${python_bin}" -c 'import baristaos'
+
+flow=/home/keily/.baristaos/flow.json
+test -f "${flow}"
+sudo -u keily "${python_bin}" - <<'PY'
+import json
+from pathlib import Path
+payload = json.loads(Path("/home/keily/.baristaos/flow.json").read_text(encoding="utf-8"))
+assert payload == {"pulses_per_liter": 5880.0}, payload
+PY
+grep -q '^User=keily$' /etc/systemd/system/baristaos.service
+grep -q '^ExecStart=/opt/baristaos/.venv/bin/python /opt/baristaos/main.py$' \
+  /etc/systemd/system/baristaos.service
+grep -q 'Wrote /home/keily/.baristaos/flow.json' /logs/fresh-install.log
+
+systemd-analyze verify /etc/systemd/system/baristaos.service
+
+sudo -u keily mkdir -p /home/keily/.baristaos/shots
+printf 'keep-flow-\x00\xff\n' | sudo -u keily tee /home/keily/.baristaos/flow.json >/dev/null
+printf 'keep-shots-\x01\n' | sudo -u keily tee /home/keily/.baristaos/shot_history.json >/dev/null
+printf 'keep-note-\x02\n' | sudo -u keily tee /home/keily/.baristaos/shots/note.json >/dev/null
+
+hash_files() {
+  sha256sum \
+    /home/keily/.baristaos/flow.json \
+    /home/keily/.baristaos/shot_history.json \
+    /home/keily/.baristaos/shots/note.json
+}
+
+before="$(hash_files)"
+bash "${install_sh}" 2>&1 | tee /logs/reinstall.log
+after="$(hash_files)"
+if [[ "${before}" != "${after}" ]]; then
+  printf 'ci_install: reinstall changed saved files\n' >&2
+  printf 'before:\n%s\nafter:\n%s\n' "${before}" "${after}" >&2
+  exit 1
+fi
+grep -q 'Keeping existing /home/keily/.baristaos/flow.json' /logs/reinstall.log
+cmp -s <(printf 'keep-flow-\x00\xff\n') /home/keily/.baristaos/flow.json
+cmp -s <(printf 'keep-shots-\x01\n') /home/keily/.baristaos/shot_history.json
+cmp -s <(printf 'keep-note-\x02\n') /home/keily/.baristaos/shots/note.json
+
+BARISTAOS_ARCH=armv7l bash "${install_sh}" 2>&1 | tee /logs/armv7-simulated.log
+if [[ "$(hash_files)" != "${before}" ]]; then
+  printf 'ci_install: armv7 simulated run changed saved files\n' >&2
+  exit 1
+fi
+grep -q 'CBOR2_BUILD_C_EXTENSION=0' /logs/armv7-simulated.log
+grep -q 'User=keily' /etc/systemd/system/baristaos.service
+systemd-analyze verify /etc/systemd/system/baristaos.service
+
+printf 'ci_install: fresh install, reinstall, and armv7 path passed\n'

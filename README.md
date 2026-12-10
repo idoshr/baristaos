@@ -126,64 +126,88 @@ output) → A2. See the usage example below.
 
 ## Installation
 
-baristaos is not published on PyPI yet. `pip install baristaos`
-fails. Clone the repository and install from that checkout.
+On Raspberry Pi OS (Bullseye or Bookworm) one command installs BaristaOS
+or updates an install that is already there. It puts a Python 3.13
+virtualenv at `/opt/baristaos/.venv` (uv), writes a systemd unit that
+starts on boot, and is safe to run again.
 
-On a Raspberry Pi, install the hardware extras from the clone. The `dht`
-extra is separate: it is `adafruit-circuitpython-dht` (Blinka, and libgpiod
-on the Pi) and is imported only when a DHT22 is constructed. The core
-package and CI do not install it. A machine that only serves the dashboard
-can install the core package, with no GPIO or ADC libraries.
+Run it as the account the service should use. The script asks for sudo
+for `/opt/baristaos`, uv, and the unit. The service itself does not run
+as root. Set `BARISTAOS_USER` when that account is not the one that
+invoked sudo. Nothing in the script is pinned to a username.
 
 ```bash
-# Enable interfaces
+curl -fsSL https://raw.githubusercontent.com/idoshr/baristaos/main/install.sh | sudo bash
+```
+
+From a checkout of this repository:
+
+```bash
+sudo ./install.sh
+sudo BARISTAOS_USER=keily ./install.sh
+```
+
+`keily` in that example is one Pi's account, not a default. A second
+run updates the checkout and the venv in place. It never deletes or
+replaces `~/.baristaos/flow.json`, shot history, or any other file
+already in `~/.baristaos`. A missing `flow.json` is created with
+`pulses_per_liter` 5880, for the home directory of the service user.
+
+Root is required to install uv, copy the checkout to `/opt/baristaos`,
+build the venv, and write `/etc/systemd/system/baristaos.service`.
+If you start `./install.sh` without root, it runs itself again under
+sudo and keeps `BARISTAOS_USER`. A piped script cannot do that. Use
+`sudo bash`, as in the command above.
+
+On 32-bit Raspberry Pi OS (`armv7l`) the script exports
+`CBOR2_BUILD_C_EXTENSION=0` before installing dependencies. The `[pi]`
+extra still pins `cbor2<6`, which ships a pure-Python wheel. The flag
+matters when that package is built from source.
+
+The script adds the service user to the `i2c`, `spi`, and `gpio` groups
+when those groups exist. Enable the interfaces once with
+`sudo raspi-config` if they are still off.
+
+What a successful run leaves behind:
+
+- `/opt/baristaos` and `/opt/baristaos/.venv`
+- `/etc/systemd/system/baristaos.service` with `User=` set
+- `/etc/baristaos.env` only when that file is missing (mode `0600`)
+- `~/.baristaos/flow.json` only when that file is missing
+
+### Install by hand
+
+baristaos is not published on PyPI yet. `pip install baristaos` fails.
+A machine that only serves the dashboard can install the core package.
+The `dht` extra is `adafruit-circuitpython-dht` (Blinka, and libgpiod
+on the Pi) and is imported only when a DHT22 is constructed.
+
+```bash
 sudo raspi-config  # Enable I2C and/or SPI
 
 git clone https://github.com/idoshr/baristaos.git
 cd baristaos
 
-# Pi and DHT drivers. `pip install .` and `pip install -e .` both work.
-# On 32-bit Raspberry Pi OS, see the cbor2 note below.
-pip3 install -e ".[pi,dht]"
-
-# Same pins, including DHT: pip3 install -r requirements.txt
-
-# Web stack only, from this checkout
-pip3 install -e .
-```
-
-The first start writes `~/.baristaos/flow.json` with `pulses_per_liter`
-when that file is missing. The path is in the home directory of the
-user the service runs as (for a `pi` user,
-`/home/pi/.baristaos/flow.json`). An existing file is kept, including
-across a reinstall of `/opt/baristaos`. Issue #21's installer is not in
-this repo yet. When it is built, it must write that file and must not
-replace it.
-
-On 32-bit Raspberry Pi OS (armv7l, including a Pi 4; check with
-`uname -m`), cbor2 6.x, which luma.core pulls in, has no wheel, and
-building it from source needs a Rust toolchain. The `[pi]` extra and
-`requirements.txt` pin `cbor2<6`, which ships a pure-Python wheel, so
-nothing is compiled. If pip builds cbor2 from source anyway (for example
-with `--no-binary`), add `CBOR2_BUILD_C_EXTENSION=0` to keep it
-pure Python:
-
-```bash
+# Pi and DHT drivers. On armv7l, export the cbor2 flag first.
 CBOR2_BUILD_C_EXTENSION=0 pip3 install -e ".[pi,dht]"
+
+# Web stack only
+pip3 install -e .
 ```
 
 ## Running on boot
 
-`deploy/baristaos.service` is a systemd unit with `Restart=always`
-and `RestartSec=2`, so the monitor comes back if it exits. `Type=notify`
-and `WatchdogSec=30` expect a ready ping and a watchdog ping from the
-render loop about every 10 s. `After=time-sync.target` and
-`Wants=time-sync.target` order startup after the time-sync service,
-because the Pi has no battery-backed clock.
+`install.sh` writes `/etc/systemd/system/baristaos.service` and enables
+it. `deploy/baristaos.service` is the same unit without a `User=` line,
+for a hand install. `Restart=always` and `RestartSec=2` bring the
+monitor back if it exits. `Type=notify` and `WatchdogSec=30` expect a
+ready ping and a watchdog ping from the render loop about every 10 s.
+`After=time-sync.target` and `Wants=time-sync.target` order startup
+after the time-sync service, because the Pi has no battery-backed clock.
 
-Copy the unit to `/etc/systemd/system/`, point `ExecStart` and
-`WorkingDirectory` at this checkout, and put secrets such as `HA_TOKEN`
-in `/etc/baristaos.env` (mode `0600`). Then:
+For a hand install, copy the unit, set `User=` to the Pi account, point
+`ExecStart` at the interpreter that has the dependencies, and put
+secrets such as `HA_TOKEN` in `/etc/baristaos.env` (mode `0600`). Then:
 
 ```bash
 sudo systemctl enable --now baristaos.service
@@ -196,6 +220,12 @@ absent.
 
 ## Upgrading from Smart Espresso
 
+Prefer `sudo ./install.sh` for a new install and for later updates.
+It stops `smart-espresso` when that unit is installed, so the two
+services do not share the port and the sensors. It does not delete
+`~/.baristaos` or an old checkout.
+
+The steps below are the hand move, if you are not using the script.
 An existing Pi install runs `smart-espresso.service` from
 `/opt/smart-espresso` and may read `/etc/smart-espresso.env`.
 `deploy/baristaos.service` runs `/usr/bin/python3 /opt/baristaos/main.py`
@@ -224,10 +254,11 @@ If any step fails before `/opt/smart-espresso` has been moved, run
 `sudo systemctl start smart-espresso`.
 
 Keep this terminal open, or note the commit that `echo "$OLD"` prints;
-the rollback needs it. The unit uses `/usr/bin/python3`, not a venv in
-the checkout. The install is editable, so it's reinstalled from the new
-folder after the move. Neither unit sets
-`User=`, so systemd runs them as root and shot history moves from
+the rollback needs it. The hand-copied unit uses `/usr/bin/python3`, not the uv
+venv. `install.sh` points `ExecStart` at
+`/opt/baristaos/.venv/bin/python` and sets `User=` to the Pi account,
+so shot history stays in that account's home. The hand-copied unit does
+not set `User=`, so systemd runs it as root and shot history moves from
 `/root/.smart_espresso` to `/root/.baristaos` on first start.
 
 When `systemctl status baristaos` shows it running, retire the old unit:

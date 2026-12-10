@@ -1,0 +1,38 @@
+name: Installer
+
+on:
+  push:
+    branches:
+      - main
+      - master
+  pull_request:
+
+jobs:
+  install:
+    name: installer (debian bookworm)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # setuptools_scm reads the git history while the installer builds.
+          fetch-depth: 0
+
+      # armv7 is simulated inside the container with BARISTAOS_ARCH=armv7l.
+      # uv selects a CPython build for the real CPU, so a QEMU rootfs
+      # would not exercise this install path.
+      - name: Run the installer in a Debian container
+        run: |
+          mkdir -p install-logs
+          docker run --rm \
+            -v "$GITHUB_WORKSPACE:/src:ro" \
+            -v "$GITHUB_WORKSPACE/install-logs:/logs" \
+            debian:bookworm \
+            bash /src/scripts/ci_install.sh
+
+      - name: Upload install logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: installer-logs
+          path: install-logs/
+          if-no-files-found: error

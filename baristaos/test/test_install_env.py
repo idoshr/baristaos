@@ -66,6 +66,12 @@ class TestInstallerEnvFile(unittest.TestCase):
         self.assertEqual(self.run_with(None, "web_enabled")[0], 0)
         self.assertEqual(self.run_with("# WEB_ENABLE=false\n", "web_enabled")[0], 0)
 
+    def test_blanks_around_the_name_still_count(self):
+        # systemd reads "WEB_PORT = 9000" as a setting.
+        self.assertEqual(self.run_with("WEB_PORT = 9000\n", "web_port")[1], "9000")
+        code, _ = self.run_with("  WEB_ENABLE =off\n", "web_enabled")
+        self.assertNotEqual(code, 0)
+
     def test_the_last_setting_wins(self):
         code, _ = self.run_with("WEB_ENABLE=false\nWEB_ENABLE=true\n", "web_enabled")
         self.assertEqual(code, 0)

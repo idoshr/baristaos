@@ -257,11 +257,15 @@ install_python() {
   export GIT_CONFIG_KEY_0=safe.directory
   export GIT_CONFIG_VALUE_0="${PREFIX}"
   if git -C "${PREFIX}" -c "safe.directory=${PREFIX}" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
-    unset SETUPTOOLS_SCM_PRETEND_VERSION
+    unset SETUPTOOLS_SCM_PRETEND_VERSION SETUPTOOLS_SCM_PRETEND_VERSION_FOR_BARISTAOS
     log "Package version comes from git history in ${PREFIX}."
   else
-    export SETUPTOOLS_SCM_PRETEND_VERSION="${SETUPTOOLS_SCM_PRETEND_VERSION:-0.0.0}"
-    log "This checkout has no usable git history. Using version ${SETUPTOOLS_SCM_PRETEND_VERSION}."
+    # Only baristaos takes the fallback. The global variable would also
+    # stamp a dependency built from source (cbor2 on armv7) with this
+    # version, and uv rejects that build.
+    export SETUPTOOLS_SCM_PRETEND_VERSION_FOR_BARISTAOS="${SETUPTOOLS_SCM_PRETEND_VERSION_FOR_BARISTAOS:-${SETUPTOOLS_SCM_PRETEND_VERSION:-0.0.0}}"
+    unset SETUPTOOLS_SCM_PRETEND_VERSION
+    log "This checkout has no usable git history. Using version ${SETUPTOOLS_SCM_PRETEND_VERSION_FOR_BARISTAOS}."
   fi
   log "Installing ${spec} into ${PREFIX}/.venv."
   (
@@ -276,25 +280,33 @@ set_runtime_permissions() {
   # The service user must walk the checkout and execute the venv.
   # .git is left alone. Source files are not marked executable.
   # -P and -type f: do not follow a symlink planted in the venv.
-  find -P "${PREFIX}" \
+  # Every repair runs as the checkout owner. chmod follows a symlink, and
+  # an owner who swaps a listed file for one between find and chmod must
+  # not get root to change the mode of a file outside the checkout.
+  # As that owner, only the owner's own entries can be changed.
+  local mine=()
+  if [[ "$(stat -c %U "${PREFIX}")" == "${user}" && "${user}" != "root" ]]; then
+    mine=(-user "${user}")
+  fi
+  run_as_checkout_owner "${user}" find -P "${PREFIX}" \
     \( -path "${PREFIX}/.git" -o -path "${PREFIX}/.git/*" \) -prune -o \
-    -type d -exec chmod 755 {} +
+    -type d "${mine[@]}" -exec chmod 755 {} +
   if [[ -d "${PREFIX}/.venv/bin" ]]; then
-    find -P "${PREFIX}/.venv/bin" -type f -exec chmod 755 {} +
+    run_as_checkout_owner "${user}" find -P "${PREFIX}/.venv/bin" -type f "${mine[@]}" -exec chmod 755 {} +
   fi
   if [[ -d "${PREFIX}/.python" ]]; then
-    run_as_checkout_owner "${user}" find -P "${PREFIX}/.python" -type f \( -name 'python*' -o -name '*.so' \) -exec chmod 755 {} +
+    run_as_checkout_owner "${user}" find -P "${PREFIX}/.python" -type f "${mine[@]}" \( -name 'python*' -o -name '*.so' \) -exec chmod 755 {} +
   fi
   if [[ -d "${PREFIX}/.venv" ]]; then
-    run_as_checkout_owner "${user}" find -P "${PREFIX}/.venv" -name '*.so' -type f -exec chmod 755 {} +
+    run_as_checkout_owner "${user}" find -P "${PREFIX}/.venv" -name '*.so' -type f "${mine[@]}" -exec chmod 755 {} +
   fi
   # Add read access. Do not clear the execute bit: install.sh and other
   # tracked scripts must stay executable or the next git pull refuses.
-  find "${PREFIX}" \
+  run_as_checkout_owner "${user}" find -P "${PREFIX}" \
     \( -path "${PREFIX}/.git" -o -path "${PREFIX}/.git/*" \
        -o -path "${PREFIX}/.venv" -o -path "${PREFIX}/.venv/*" \
        -o -path "${PREFIX}/.python" -o -path "${PREFIX}/.python/*" \) -prune -o \
-    -type f -exec chmod a+r {} +
+    -type f "${mine[@]}" -exec chmod a+r {} +
 }
 
 occupied() {
@@ -322,7 +334,7 @@ migrate_legacy_state() {
     return
   fi
   local source=""
-  if [[ -d "${old}" && ! -L "${old}" ]]; then
+  if occupied "${old}"; then
     source="${old}"
   elif [[ "${user}" != "root" ]] && occupied /root/.baristaos; then
     # The hand-installed unit had no User=, so the running state is root's.
@@ -510,6 +522,14 @@ on_exit() {
     exit 0
   fi
   if [[ -d /run/systemd/system ]]; then
+    # The new service may be running: it passed the health check and the
+    # legacy handoff failed after it. Stop it before its state moves back
+    # or another service starts on the same port and sensors.
+    if [[ "${BARISTAOS_STARTED:-0}" -eq 1 ]] && ! systemctl stop baristaos.service; then
+      log "Could not stop the new baristaos, so nothing was rolled back. Saved state stays where the new service has it."
+      rm -f "${UNIT_BACKUP:-}"
+      exit "${status}"
+    fi
     restore_moved_state
     # Put the previous unit and its enabled state back even when it was
     # not running: a failed install must not leave a stopped Pi with a
@@ -521,6 +541,8 @@ on_exit() {
     fi
     if [[ "${BARISTAOS_WAS_ENABLED:-0}" -eq 1 ]]; then
       systemctl enable baristaos.service || log "Could not enable baristaos again."
+    elif [[ "${UNIT_WRITTEN:-0}" -eq 1 ]]; then
+      systemctl disable baristaos.service || log "Could not disable the new baristaos unit."
     fi
     if [[ "${BARISTAOS_WAS_ACTIVE:-0}" -eq 1 ]]; then
       systemctl start baristaos.service || log "Could not restart the baristaos unit that was stopped."
@@ -562,7 +584,8 @@ env_value() {
   # Last NAME= line in the env file, quotes and surrounding blanks removed.
   local name="$1" line value
   [[ -f "${ENV_PATH}" ]] || return 0
-  line="$(grep -E "^[[:space:]]*${name}=" "${ENV_PATH}" | tail -n 1 || true)"
+  # systemd allows blanks around the name: WEB_PORT = 9000 is a setting.
+  line="$(grep -E "^[[:space:]]*${name}[[:space:]]*=" "${ENV_PATH}" | tail -n 1 || true)"
   [[ -n "${line}" ]] || return 0
   value="${line#*=}"
   value="${value//\"/}"
@@ -693,13 +716,19 @@ enable_service() {
     systemctl stop "${LEGACY_UNIT}" || die "Could not stop ${LEGACY_UNIT}. It was not disabled."
   fi
   systemctl daemon-reload
-  systemctl enable baristaos.service
+  # Enabled at boot only once it passes the health check, so an
+  # interrupted install does not leave two units enabled for the next boot.
+  BARISTAOS_STARTED=1
   if systemctl is-active --quiet baristaos.service; then
     systemctl restart baristaos.service
   else
     systemctl start baristaos.service || true
   fi
   if health_check; then
+    systemctl enable baristaos.service
+    if [[ "${BARISTAOS_FAIL_AFTER:-}" == "health" ]]; then
+      die "BARISTAOS_FAIL_AFTER=health. Stopping after the health check so the handoff is rolled back."
+    fi
     if systemctl cat "${LEGACY_UNIT}" >/dev/null 2>&1; then
       log "baristaos passed the health check. Disabling ${LEGACY_UNIT}."
       systemctl disable --now "${LEGACY_UNIT}"

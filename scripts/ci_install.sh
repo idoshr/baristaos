@@ -1,9 +1,8 @@
 #!/usr/bin/env bash
 # Run install.sh inside a Debian container. Never talks to a Raspberry Pi.
 #
-# armv7 is simulated with BARISTAOS_ARCH=armv7l. A fake uname would make uv
-# download an armv7 CPython into the amd64 venv. The flag under test is
-# CBOR2_BUILD_C_EXTENSION=0, which the script exports from that arch.
+# The arm/v7 cbor2 build is scripts/ci_cbor_armv7.sh, under QEMU.
+# The systemd handoff is scripts/ci_systemd.sh.
 set -euo pipefail
 
 if [[ "$(id -u)" -ne 0 ]]; then
@@ -54,6 +53,35 @@ if [[ -e /opt/baristaos ]]; then
   exit 1
 fi
 
+set +e
+BARISTAOS_USER=root BARISTAOS_SOURCE=/src bash "${install_sh}" >/logs/root-user.log 2>&1
+status=$?
+set -e
+if [[ "${status}" -eq 0 ]]; then
+  printf 'ci_install: BARISTAOS_USER=root should fail\n' >&2
+  exit 1
+fi
+grep -q 'must not run as root' /logs/root-user.log
+if [[ -e /opt/baristaos ]]; then
+  printf 'ci_install: rejecting root must not create /opt/baristaos\n' >&2
+  exit 1
+fi
+
+set +e
+env -u BARISTAOS_USER -u SUDO_USER bash "${install_sh}" >/logs/root-invoke.log 2>&1
+status=$?
+set -e
+if [[ "${status}" -eq 0 ]]; then
+  printf 'ci_install: root with no account should fail\n' >&2
+  exit 1
+fi
+grep -q 'must not run as root' /logs/root-invoke.log
+
+if grep -n 'chmod -R a+rX' "${install_sh}"; then
+  printf 'ci_install: recursive a+rX must stay out of the installer\n' >&2
+  exit 1
+fi
+
 export BARISTAOS_USER=keily
 export BARISTAOS_SOURCE=/src
 export BARISTAOS_EXTRAS=
@@ -65,6 +93,14 @@ python_bin=/opt/baristaos/.venv/bin/python
 test -x "${python_bin}"
 sudo -u keily "${python_bin}" -c 'import sys; assert sys.version_info[:2] == (3, 13), sys.version'
 sudo -u keily "${python_bin}" -c 'import baristaos'
+if git -C /opt/baristaos -c safe.directory=/opt/baristaos rev-parse HEAD >/dev/null 2>&1; then
+  ver="$(sudo -u keily "${python_bin}" -c 'import importlib.metadata as m; print(m.version("baristaos"))')"
+  printf 'ci_install: package version %s\n' "${ver}"
+  if [[ "${ver}" == "0.0.0" ]]; then
+    printf 'ci_install: git history was usable but the version fell back to 0.0.0\n' >&2
+    exit 1
+  fi
+fi
 
 flow=/home/keily/.baristaos/flow.json
 test -f "${flow}"
@@ -109,12 +145,6 @@ cmp -s <(printf 'keep-flow-\x00\xff\n') /home/keily/.baristaos/flow.json
 cmp -s <(printf 'keep-shots-\x01\n') /home/keily/.baristaos/shot_history.json
 cmp -s <(printf 'keep-note-\x02\n') /home/keily/.baristaos/shots/note.json
 
-BARISTAOS_ARCH=armv7l bash "${install_sh}" 2>&1 | tee /logs/armv7-simulated.log
-if [[ "$(hash_files)" != "${before}" ]]; then
-  printf 'ci_install: armv7 simulated run changed saved files\n' >&2
-  exit 1
-fi
-grep -q 'CBOR2_BUILD_C_EXTENSION=0' /logs/armv7-simulated.log
 grep -q 'User=keily' /etc/systemd/system/baristaos.service
 systemd-analyze verify /etc/systemd/system/baristaos.service
 test -f /root/.smart_espresso/marker
@@ -161,4 +191,4 @@ cmp -s <(printf 'root-baristaos\n') /home/keily/.baristaos/shot_history.json
 test ! -e /root/.baristaos
 test "$(stat -c %U /home/keily/.baristaos/shot_history.json)" = keily
 
-printf 'ci_install: fresh install, reinstall, armv7 path, and state move passed\n'
+printf 'ci_install: fresh install, reinstall, and state move passed\n'

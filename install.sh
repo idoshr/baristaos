@@ -45,7 +45,7 @@ if [[ "${EUID:-$(id -u)}" -ne 0 ]]; then
     die "sudo is not installed, and this step needs root for ${PREFIX}, uv, and systemd. Install sudo, or run this script as root."
   fi
   log "Root is required for ${PREFIX}, uv, and the systemd unit. Re-running with sudo."
-  exec sudo --preserve-env=BARISTAOS_USER,BARISTAOS_SOURCE,BARISTAOS_REF,BARISTAOS_REPO,BARISTAOS_EXTRAS,BARISTAOS_ARCH,BARISTAOS_PREFIX,BARISTAOS_SKIP_START \
+  exec sudo --preserve-env=BARISTAOS_USER,BARISTAOS_SOURCE,BARISTAOS_REF,BARISTAOS_REPO,BARISTAOS_EXTRAS,BARISTAOS_ARCH,BARISTAOS_PREFIX,BARISTAOS_SKIP_START,BARISTAOS_EXEC_START,BARISTAOS_SERVICE_TYPE,BARISTAOS_HEALTH_URL,BARISTAOS_HEALTH_TIMEOUT \
     bash "${BASH_SOURCE[0]}" "$@"
 fi
 
@@ -72,11 +72,14 @@ resolve_user() {
     printf '%s\n' "${SUDO_USER}"
     return
   fi
-  die "No service account. Run sudo ./install.sh as the Pi user, or set BARISTAOS_USER. The unit is not pinned to a username."
+  die "The service must not run as root, and no Pi account was given. Set BARISTAOS_USER to that account, or run sudo ./install.sh from it. Nothing was written."
 }
 
 require_user() {
   local user="$1"
+  if [[ "${user}" == "root" ]]; then
+    die "The service must not run as root. Shot history would be stored in /root. Set BARISTAOS_USER to the Pi account. Nothing was written."
+  fi
   if ! id "${user}" >/dev/null 2>&1; then
     die "User ${user} does not exist. Create that account, or set BARISTAOS_USER to an account that is already on this Pi. Nothing was written."
   fi
@@ -245,7 +248,16 @@ install_python() {
       ;;
   esac
   log "CBOR2_BUILD_C_EXTENSION=${CBOR2_BUILD_C_EXTENSION-<unset>}"
-  if ! run_git "${user}" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+  # setuptools-scm runs git as this user. A root-owned install of a
+  # checkout owned by someone else is "dubious" unless the directory is
+  # named. rev-parse does not run checkout hooks.
+  export GIT_CONFIG_COUNT=1
+  export GIT_CONFIG_KEY_0=safe.directory
+  export GIT_CONFIG_VALUE_0="${PREFIX}"
+  if git -C "${PREFIX}" -c "safe.directory=${PREFIX}" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+    unset SETUPTOOLS_SCM_PRETEND_VERSION
+    log "Package version comes from git history in ${PREFIX}."
+  else
     export SETUPTOOLS_SCM_PRETEND_VERSION="${SETUPTOOLS_SCM_PRETEND_VERSION:-0.0.0}"
     log "This checkout has no usable git history. Using version ${SETUPTOOLS_SCM_PRETEND_VERSION}."
   fi
@@ -254,7 +266,29 @@ install_python() {
     cd "${PREFIX}"
     run_as_checkout_owner "${user}" "${uv_bin}" pip install --python "${PREFIX}/.venv/bin/python" -e "${spec}"
   )
-  chmod -R a+rX "${PREFIX}"
+  set_runtime_permissions
+}
+
+set_runtime_permissions() {
+  # The service user must walk the checkout and execute the venv.
+  # .git is left alone. Source files are not marked executable.
+  find "${PREFIX}" \
+    \( -path "${PREFIX}/.git" -o -path "${PREFIX}/.git/*" \) -prune -o \
+    -type d -exec chmod 755 {} +
+  if [[ -d "${PREFIX}/.venv/bin" ]]; then
+    find "${PREFIX}/.venv/bin" -type f -exec chmod 755 {} +
+  fi
+  if [[ -d "${PREFIX}/.python" ]]; then
+    find "${PREFIX}/.python" -type f \( -name 'python*' -o -name '*.so' \) -exec chmod 755 {} +
+  fi
+  if [[ -d "${PREFIX}/.venv" ]]; then
+    find "${PREFIX}/.venv" -name '*.so' -exec chmod 755 {} +
+  fi
+  find "${PREFIX}" \
+    \( -path "${PREFIX}/.git" -o -path "${PREFIX}/.git/*" \
+       -o -path "${PREFIX}/.venv" -o -path "${PREFIX}/.venv/*" \
+       -o -path "${PREFIX}/.python" -o -path "${PREFIX}/.python/*" \) -prune -o \
+    -type f -exec chmod 644 {} +
 }
 
 occupied() {
@@ -423,18 +457,22 @@ After=network-online.target time-sync.target
 Wants=network-online.target time-sync.target
 
 [Service]
-Type=notify
-NotifyAccess=main
-WatchdogSec=30
 User=${user}
 EOF
     if [[ -n "${groups_line}" ]]; then
       printf '%s\n' "${groups_line}"
     fi
+    local service_type="${BARISTAOS_SERVICE_TYPE:-notify}"
+    cat <<EOF
+Type=${service_type}
+EOF
+    if [[ "${service_type}" == "notify" ]]; then
+      printf '%s\n' "NotifyAccess=main" "WatchdogSec=30"
+    fi
     cat <<EOF
 WorkingDirectory=${PREFIX}
 EnvironmentFile=-/etc/baristaos.env
-ExecStart=${PREFIX}/.venv/bin/python ${PREFIX}/main.py
+ExecStart=${BARISTAOS_EXEC_START:-${PREFIX}/.venv/bin/python ${PREFIX}/main.py}
 Restart=always
 RestartSec=2
 
@@ -447,13 +485,9 @@ EOF
   log "Wrote ${UNIT_PATH} with User=${user}."
 }
 
-stop_legacy_service() {
+stop_baristaos_for_move() {
   if [[ ! -d /run/systemd/system ]]; then
     return
-  fi
-  if systemctl cat smart-espresso.service >/dev/null 2>&1; then
-    log "Stopping smart-espresso before saved state is moved. It shares the port and the sensors with baristaos. Its files were not deleted."
-    systemctl disable --now smart-espresso.service
   fi
   if systemctl is-active --quiet baristaos.service; then
     log "Stopping baristaos so it can flush saved state before that state is moved."
@@ -461,25 +495,63 @@ stop_legacy_service() {
   fi
 }
 
+health_check() {
+  local timeout="${BARISTAOS_HEALTH_TIMEOUT:-45}"
+  local url="${BARISTAOS_HEALTH_URL:-http://127.0.0.1:8080/api/status}"
+  local i=0
+  while [[ "${i}" -lt "${timeout}" ]]; do
+    if systemctl is-active --quiet baristaos.service \
+      && curl -fsS --max-time 2 "${url}" >/dev/null; then
+      return 0
+    fi
+    if systemctl is-failed --quiet baristaos.service; then
+      return 1
+    fi
+    sleep 1
+    i=$((i + 1))
+  done
+  return 1
+}
+
 enable_service() {
-  stop_legacy_service
   if [[ -n "${BARISTAOS_SKIP_START:-}" ]]; then
-    log "BARISTAOS_SKIP_START is set. The unit is installed and was not started."
+    log "BARISTAOS_SKIP_START is set. The unit was not started and smart-espresso was not disabled."
     return
   fi
   if [[ ! -d /run/systemd/system ]]; then
     log "systemd is not running, so the service was not started."
     log "On the Pi, start it with: sudo systemctl enable --now baristaos"
+    log "smart-espresso was not disabled."
     return
+  fi
+  local legacy_active=0
+  if systemctl is-active --quiet smart-espresso.service; then
+    legacy_active=1
+    log "Stopping smart-espresso so baristaos can take the port. It stays enabled until the health check passes."
+    systemctl stop smart-espresso.service || die "Could not stop smart-espresso. It was not disabled."
   fi
   systemctl daemon-reload
   systemctl enable baristaos.service
   if systemctl is-active --quiet baristaos.service; then
     systemctl restart baristaos.service
   else
-    systemctl start baristaos.service
+    systemctl start baristaos.service || true
   fi
-  log "baristaos is enabled and running as $(sed -n 's/^User=//p' "${UNIT_PATH}" | head -n 1)."
+  if health_check; then
+    if systemctl cat smart-espresso.service >/dev/null 2>&1; then
+      log "baristaos answered ${BARISTAOS_HEALTH_URL:-http://127.0.0.1:8080/api/status}. Disabling smart-espresso."
+      systemctl disable --now smart-espresso.service
+    fi
+    log "baristaos is enabled and running as $(sed -n 's/^User=//p' "${UNIT_PATH}" | head -n 1)."
+    return
+  fi
+  log "Health check failed. smart-espresso was not disabled."
+  systemctl stop baristaos.service || true
+  systemctl disable baristaos.service || true
+  if [[ "${legacy_active}" -eq 1 ]]; then
+    systemctl start smart-espresso.service || die "Health check failed and smart-espresso did not start again."
+  fi
+  die "baristaos did not stay active and answer the health check. smart-espresso was not disabled."
 }
 
 main() {
@@ -493,7 +565,7 @@ main() {
   spec="$(choose_spec)"
   install_pi_build_tools "${spec}"
   install_python "${spec}" "${user}"
-  stop_legacy_service
+  stop_baristaos_for_move
   migrate_legacy_state "${user}" "${home}"
   write_flow_json "${user}" "${home}"
   write_env_file

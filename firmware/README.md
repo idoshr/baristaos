@@ -1,14 +1,20 @@
 # BaristaOS Lite
 
 A second tier, not a replacement for the Pi version. This folder is the
-ESP-IDF firmware for the Waveshare ESP32-S3-Touch-LCD-4.3. M1 is the shot
-timer and the Now screen. There is no Wi-Fi yet.
+ESP-IDF firmware for the Waveshare ESP32-S3-Touch-LCD-4.3B. M1 is the
+shot timer and the Now screen. There is no Wi-Fi yet.
 
-The hardware has not been verified. Pins, the RGB timings and the GT911
-reset sequence come from Waveshare's ESP-IDF demo and are cited in
-`components/drivers/include/barista/board_pins.hpp`. Pulses per litre and
-the transducer voltage ends are marked TODO until a litre is measured and
-each sensor is calibrated.
+The hardware has not been verified. Pins are cited in
+`components/drivers/include/barista/board_pins.hpp` from the 4.3B
+wiki and schematic. The plain 4.3 map is not used.
+
+```text
+https://www.waveshare.com/wiki/ESP32-S3-Touch-LCD-4.3B
+https://files.waveshare.com/wiki/ESP32-S3-Touch-LCD-4.3B/ESP32-S3-Touch-LCD-4.3B-Sch.pdf
+```
+
+Pulses per litre and the transducer voltage ends are marked TODO until
+a litre is measured and each sensor is calibrated.
 
 ## Build
 
@@ -59,7 +65,21 @@ SDL_VIDEODRIVER=dummy firmware/sim/build/now_sim \
 
 ## Wiring the code expects
 
-- Grove ADS1115 at 5 V, I2C address 0x48, through a bidirectional level
-  shifter onto GPIO8 (SDA) and GPIO9 (SCL). Head on A0, boiler on A1.
-- Flow meter at 5 V. Its pulse crosses a PC817 optocoupler and lands on
-  GPIO6, counted by the PCNT peripheral.
+Sources are the 4.3B wiki section named in each line, plus the schematic
+where the wiki does not name the net. The URLs are at the top of this file.
+
+- ADS1115 at I2C address 0x48 on the board's external I2C terminal.
+  Wiki, Pinouts, "I2C interface": SDA is GPIO8 and SCL is GPIO9, the
+  same bus as the touch controller, the CH422G, and the PCF85063.
+  Wiki, Precautions: 0x48 is not one of the occupied addresses.
+  Head on A0, boiler on A1. The terminal's VOUT is 5 V or 3.3 V,
+  selected by an on-board resistor (wiki overview, item 14). Which of
+  those the ADS1115 should use is not decided here.
+- Flow is not wired to a GPIO. Wiki, Pinouts does not list a spare
+  GPIO. Schematic net IO6 / RTC_INT is GPIO6, which the plain 4.3
+  build used for the pulse, so that pin is not reused. Wiki, Pinouts,
+  "Isolated IO interface": DI0 is CH422G EXIO0 and DI1 is EXIO5.
+  Those are 5–36 V isolated inputs, read by polling the expander, not
+  by the pulse counter. The firmware does not count pulses until a
+  pin is chosen.
+- Power. Wiki, Specifications: USB-C 5 V, or DC 7–36 V.

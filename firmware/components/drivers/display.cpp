@@ -13,8 +13,10 @@ namespace {
 
 constexpr const char* kTag = "display";
 
-// CH422G expander addresses used by the Waveshare demo to reset GT911 and
-// turn the backlight on. Same sequence as waveshare_rgb_lcd_port.c.
+// CH422G addresses 0x24 and 0x38 are in the 4.3B wiki address map
+// (Precautions). The byte 0x1E is the previous demo's value. The wiki
+// names EXIO1 TP_RST, EXIO2 DISP, EXIO3 LCD_RST and EXIO4 SD_CS, and
+// does not publish this byte.
 constexpr uint8_t kCh422Io = 0x24;
 constexpr uint8_t kCh422Ctrl = 0x38;
 

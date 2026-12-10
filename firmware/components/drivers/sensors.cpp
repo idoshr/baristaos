@@ -107,6 +107,13 @@ esp_err_t sensors_start() {
   err = i2c_master_bus_add_device(bus, &dev, &adc);
   if (err != ESP_OK) return err;
 
+#if !BARISTA_FLOW_GPIO_ASSIGNED
+  // Wiki pinout has no spare GPIO. GPIO6 is schematic net RTC_INT.
+  // DI0/DI1 are CH422G inputs, not a pulse counter. See firmware/README.md.
+  ESP_LOGW(kTag, "ADS1115 on I2C 0x%02x; flow PCNT is not started", BARISTA_ADS1115_ADDR);
+  note_mark(esp_timer_get_time(), 0);
+  return ESP_OK;
+#else
   pcnt_unit_config_t unit = {};
   unit.low_limit = -1;
   unit.high_limit = 30000;
@@ -134,6 +141,7 @@ esp_err_t sensors_start() {
   ESP_LOGI(kTag, "ADS1115 on I2C 0x%02x, flow PCNT on GPIO%d", BARISTA_ADS1115_ADDR,
            BARISTA_PIN_FLOW);
   return err;
+#endif
 }
 
 Pressures sensors_read_pressure() {
@@ -151,6 +159,7 @@ Pressures sensors_read_pressure() {
 
 Flow sensors_read_flow() {
   Flow out;
+  if (counter == nullptr) return out;
   int pulses = 0;
   if (pcnt_unit_get_count(counter, &pulses) != ESP_OK) return out;
   const int64_t now = esp_timer_get_time();

@@ -222,14 +222,16 @@ absent.
 ## Upgrading from Smart Espresso
 
 Prefer `sudo ./install.sh` for a new install and for later updates.
-It stops `smart-espresso` when that unit is installed, so the two
-services do not share the port and the sensors. It does not delete
+It stops `smart-espresso` before moving saved state, when that unit
+is installed, so a shot saved during the move is not left behind. The
+two services do not share the port and the sensors. It does not delete
 `~/.baristaos` or an old checkout.
 
 Saved state is moved before `flow.json` is created. When the service
 account's `~/.baristaos` is missing or empty, `~/.smart_espresso` in
 that home is renamed to `~/.baristaos`. If the old service ran as
-root, `/root/.smart_espresso` is moved there instead and given to the
+root, `/root/.baristaos` is moved there (or `/root/.smart_espresso`
+when that is the folder that still holds the state) and given to the
 account. A `~/.baristaos` that already holds files is left as it is,
 including its `flow.json`. When `/etc/baristaos.env` is missing,
 `/etc/smart-espresso.env` is copied over (mode `0600`) and the old

@@ -128,8 +128,16 @@ trust_checkout() {
   if [[ "${owner}" != "root" && "${owner}" != "${user}" ]]; then
     die "${PREFIX} is owned by ${owner}, not root or ${user}. Refusing to trust that checkout. Change the owner, or move the directory aside. Nothing under the service user's home was changed."
   fi
-  if ! git config --global --get-all safe.directory 2>/dev/null | grep -qx "${PREFIX}"; then
-    git config --global --add safe.directory "${PREFIX}"
+}
+
+run_git() {
+  # Hooks and core.hooksPath from a user-owned checkout must not run as root.
+  local user="$1"
+  shift
+  if [[ "$(stat -c %U "${PREFIX}")" == "${user}" ]]; then
+    runuser -u "${user}" -- git -C "${PREFIX}" "$@"
+  else
+    git -C "${PREFIX}" "$@"
   fi
 }
 
@@ -151,9 +159,9 @@ sync_source() {
   if [[ -d "${PREFIX}/.git" ]]; then
     trust_checkout "${user}"
     log "Updating the git checkout at ${PREFIX} (${REF})."
-    git -C "${PREFIX}" fetch origin "${REF}"
-    git -C "${PREFIX}" checkout "${REF}"
-    git -C "${PREFIX}" pull --ff-only origin "${REF}"
+    run_git "${user}" fetch origin "${REF}"
+    run_git "${user}" checkout "${REF}"
+    run_git "${user}" pull --ff-only origin "${REF}"
     return
   fi
   if [[ -e "${PREFIX}" ]] && [[ -n "$(ls -A "${PREFIX}" 2>/dev/null || true)" ]]; then
@@ -253,8 +261,10 @@ migrate_legacy_state() {
   local source=""
   if [[ -d "${old}" && ! -L "${old}" ]]; then
     source="${old}"
+  elif [[ "${user}" != "root" ]] && occupied /root/.baristaos; then
+    # The hand-installed unit had no User=, so the running state is root's.
+    source="/root/.baristaos"
   elif [[ "${user}" != "root" && -d /root/.smart_espresso && ! -L /root/.smart_espresso ]]; then
-    # The old unit had no User=, so systemd saved state as root.
     source="/root/.smart_espresso"
   fi
   if [[ -z "${source}" ]]; then
@@ -414,7 +424,18 @@ EOF
   log "Wrote ${UNIT_PATH} with User=${user}."
 }
 
+stop_legacy_service() {
+  if [[ ! -d /run/systemd/system ]]; then
+    return
+  fi
+  if systemctl cat smart-espresso.service >/dev/null 2>&1; then
+    log "Stopping smart-espresso before saved state is moved. It shares the port and the sensors with baristaos. Its files were not deleted."
+    systemctl disable --now smart-espresso.service
+  fi
+}
+
 enable_service() {
+  stop_legacy_service
   if [[ -n "${BARISTAOS_SKIP_START:-}" ]]; then
     log "BARISTAOS_SKIP_START is set. The unit is installed and was not started."
     return
@@ -423,10 +444,6 @@ enable_service() {
     log "systemd is not running, so the service was not started."
     log "On the Pi, start it with: sudo systemctl enable --now baristaos"
     return
-  fi
-  if systemctl cat smart-espresso.service >/dev/null 2>&1; then
-    log "Stopping smart-espresso. It shares the port and the sensors with baristaos. Its files were not deleted."
-    systemctl disable --now smart-espresso.service
   fi
   systemctl daemon-reload
   systemctl enable baristaos.service
@@ -449,6 +466,7 @@ main() {
   spec="$(choose_spec)"
   install_pi_build_tools "${spec}"
   install_python "${spec}"
+  stop_legacy_service
   migrate_legacy_state "${user}" "${home}"
   write_flow_json "${user}" "${home}"
   write_env_file

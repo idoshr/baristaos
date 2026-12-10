@@ -143,4 +143,13 @@ payload = json.loads(Path("/home/keily/.baristaos/flow.json").read_text(encoding
 assert payload == {"pulses_per_liter": 5880.0}, payload
 PY
 
+# A root-run BaristaOS unit stored state in /root/.baristaos, not the old name.
+rm -rf /home/keily/.baristaos
+mkdir -p /root/.baristaos
+printf 'root-baristaos\n' >/root/.baristaos/shot_history.json
+bash "${install_sh}" 2>&1 | tee /logs/migrate-root-baristaos.log
+cmp -s <(printf 'root-baristaos\n') /home/keily/.baristaos/shot_history.json
+test ! -e /root/.baristaos
+test "$(stat -c %U /home/keily/.baristaos/shot_history.json)" = keily
+
 printf 'ci_install: fresh install, reinstall, armv7 path, and state move passed\n'

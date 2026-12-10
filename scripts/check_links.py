@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import sys
 import urllib.error
@@ -126,11 +127,18 @@ def check_url(url: str) -> tuple[str, str]:
             final = resp.geturl()
             code = resp.getcode()
     except urllib.error.HTTPError as exc:
-        # install.sh is added with the README that links to it. The raw
-        # URL on main 404s until that commit is merged, and 200s after.
+        # A pull request can add install.sh before main has it. Scheduled
+        # and manual checks, and a tree that no longer contains the file,
+        # still treat a 404 as dead.
         installer = "https://raw.githubusercontent.com/idoshr/baristaos/main/install.sh"
-        if exc.code == 404 and url.rstrip("/") == installer:
-            return SKIP, "install.sh is not on main until this change merges"
+        pr_event = os.environ.get("GITHUB_EVENT_NAME") == "pull_request"
+        if (
+            exc.code == 404
+            and url.rstrip("/") == installer
+            and pr_event
+            and (REPO_ROOT / "install.sh").is_file()
+        ):
+            return SKIP, "install.sh is in this pull request and not on main yet"
         return DEAD, f"HTTP {exc.code}"
     except (urllib.error.URLError, TimeoutError, ValueError) as exc:
         return DEAD, f"{type(exc).__name__}: {exc}"

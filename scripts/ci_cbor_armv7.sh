@@ -10,7 +10,7 @@ fi
 
 export DEBIAN_FRONTEND=noninteractive
 apt-get update
-apt-get install -y ca-certificates curl build-essential git
+apt-get install -y ca-certificates curl build-essential git zlib1g-dev
 
 curl -fsSL https://astral.sh/uv/install.sh | env UV_INSTALL_DIR=/usr/local/bin UV_NO_MODIFY_PATH=1 sh
 export UV_PYTHON_INSTALL_DIR=/opt/py

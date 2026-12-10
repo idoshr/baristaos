@@ -12,7 +12,7 @@ if [[ "$(id -u)" -ne 0 ]]; then
 fi
 
 export DEBIAN_FRONTEND=noninteractive
-apt-get update
+apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 update
 apt-get install -y ca-certificates curl sudo systemd git
 
 if ! id keily >/dev/null 2>&1; then
@@ -84,6 +84,9 @@ hash_files() {
     /home/keily/.baristaos/shots/note.json
 }
 
+mkdir -p /root/.smart_espresso
+printf 'root-marker\n' >/root/.smart_espresso/marker
+
 before="$(hash_files)"
 bash "${install_sh}" 2>&1 | tee /logs/reinstall.log
 after="$(hash_files)"
@@ -105,5 +108,39 @@ fi
 grep -q 'CBOR2_BUILD_C_EXTENSION=0' /logs/armv7-simulated.log
 grep -q 'User=keily' /etc/systemd/system/baristaos.service
 systemd-analyze verify /etc/systemd/system/baristaos.service
+test -f /root/.smart_espresso/marker
+test ! -e /home/keily/.baristaos/marker
 
-printf 'ci_install: fresh install, reinstall, and armv7 path passed\n'
+# The account's directory is in use above, so root's old state stayed put.
+# An unused directory receives that state, and a missing env file is copied.
+rm -rf /home/keily/.baristaos
+rm -f /root/.smart_espresso/marker
+printf 'legacy-flow-\x00\n' >/root/.smart_espresso/flow.json
+printf 'legacy-shot-\x01\n' >/root/.smart_espresso/shot_history.json
+rm -f /etc/baristaos.env
+printf 'HA_ENABLE=True\nHA_TOKEN=keep-me\n' >/etc/smart-espresso.env
+chmod 0600 /etc/smart-espresso.env
+bash "${install_sh}" 2>&1 | tee /logs/migrate-root.log
+cmp -s <(printf 'legacy-flow-\x00\n') /home/keily/.baristaos/flow.json
+cmp -s <(printf 'legacy-shot-\x01\n') /home/keily/.baristaos/shot_history.json
+test ! -e /root/.smart_espresso
+test "$(stat -c %U /home/keily/.baristaos/flow.json)" = keily
+cmp -s /etc/smart-espresso.env /etc/baristaos.env
+test "$(stat -c %a /etc/baristaos.env)" = 600
+test -f /etc/smart-espresso.env
+
+# Same move for ~/.smart_espresso in the service account's own home.
+rm -rf /home/keily/.baristaos
+sudo -u keily mkdir -p /home/keily/.smart_espresso
+printf 'user-legacy\n' | sudo -u keily tee /home/keily/.smart_espresso/shot_history.json >/dev/null
+bash "${install_sh}" 2>&1 | tee /logs/migrate-home.log
+cmp -s <(printf 'user-legacy\n') /home/keily/.baristaos/shot_history.json
+test ! -e /home/keily/.smart_espresso
+sudo -u keily "${python_bin}" - <<'PY'
+import json
+from pathlib import Path
+payload = json.loads(Path("/home/keily/.baristaos/flow.json").read_text(encoding="utf-8"))
+assert payload == {"pulses_per_liter": 5880.0}, payload
+PY
+
+printf 'ci_install: fresh install, reinstall, armv7 path, and state move passed\n'

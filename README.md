@@ -205,9 +205,10 @@ ready ping and a watchdog ping from the render loop about every 10 s.
 `After=time-sync.target` and `Wants=time-sync.target` order startup
 after the time-sync service, because the Pi has no battery-backed clock.
 
-For a hand install, copy the unit, set `User=` to the Pi account, point
-`ExecStart` at the interpreter that has the dependencies, and put
-secrets such as `HA_TOKEN` in `/etc/baristaos.env` (mode `0600`). Then:
+For a hand install, copy the unit and set `User=` to the Pi account.
+Point `WorkingDirectory`, and both the interpreter and the `main.py`
+path in `ExecStart`, at that checkout. Put secrets such as `HA_TOKEN`
+in `/etc/baristaos.env` (mode `0600`). Then:
 
 ```bash
 sudo systemctl enable --now baristaos.service
@@ -224,6 +225,15 @@ Prefer `sudo ./install.sh` for a new install and for later updates.
 It stops `smart-espresso` when that unit is installed, so the two
 services do not share the port and the sensors. It does not delete
 `~/.baristaos` or an old checkout.
+
+Saved state is moved before `flow.json` is created. When the service
+account's `~/.baristaos` is missing or empty, `~/.smart_espresso` in
+that home is renamed to `~/.baristaos`. If the old service ran as
+root, `/root/.smart_espresso` is moved there instead and given to the
+account. A `~/.baristaos` that already holds files is left as it is,
+including its `flow.json`. When `/etc/baristaos.env` is missing,
+`/etc/smart-espresso.env` is copied over (mode `0600`) and the old
+file is left in place.
 
 The steps below are the hand move, if you are not using the script.
 An existing Pi install runs `smart-espresso.service` from

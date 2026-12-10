@@ -102,7 +102,7 @@ install_packages() {
     die "Missing ${missing[*]}, and apt-get is not available. Install those packages, then re-run."
   fi
   log "Installing packages (needs root and the network): ${missing[*]}"
-  apt-get update
+  apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 update
   apt-get install -y "${missing[@]}"
 }
 
@@ -179,7 +179,7 @@ install_pi_build_tools() {
     return
   fi
   log "Installing build tools for the Pi extras (needs root and the network)."
-  apt-get update
+  apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 update
   apt-get install -y build-essential libgpiod-dev
 }
 
@@ -209,36 +209,101 @@ install_python() {
   chmod -R a+rX "${PREFIX}"
 }
 
+occupied() {
+  # A symlink is not a directory we own. An empty directory is not a choice.
+  [[ -d "$1" && ! -L "$1" ]] || return 1
+  (
+    shopt -s nullglob dotglob
+    entries=("$1"/*)
+    [[ ${#entries[@]} -gt 0 ]]
+  )
+}
+
+migrate_legacy_state() {
+  local user="$1"
+  local home="$2"
+  local new="${home}/.baristaos"
+  local old="${home}/.smart_espresso"
+  local group
+  group="$(id -gn "${user}")"
+  if [[ -L "${new}" || ( -e "${new}" && ! -d "${new}" ) ]]; then
+    die "${new} is not a real directory. Refusing to replace it. Nothing was moved."
+  fi
+  if occupied "${new}"; then
+    log "Keeping existing ${new}. Legacy state was not moved."
+    return
+  fi
+  local source=""
+  if [[ -d "${old}" && ! -L "${old}" ]]; then
+    source="${old}"
+  elif [[ "${user}" != "root" && -d /root/.smart_espresso && ! -L /root/.smart_espresso ]]; then
+    # The old unit had no User=, so systemd saved state as root.
+    source="/root/.smart_espresso"
+  fi
+  if [[ -z "${source}" ]]; then
+    return
+  fi
+  if [[ -d "${new}" ]]; then
+    rmdir "${new}" || die "${new} is not empty. Refusing to overwrite it. ${source} was not moved."
+  fi
+  mv "${source}" "${new}" || die "Could not move ${source} to ${new}. The old folder was not deleted."
+  chown -R "${user}:${group}" "${new}"
+  log "Moved saved state from ${source} to ${new} and gave it to ${user}."
+}
+
 write_flow_json() {
   local user="$1"
   local home="$2"
   local state="${home}/.baristaos"
   local flow="${state}/flow.json"
-  local group
+  local group uid gid
   group="$(id -gn "${user}")"
-  if [[ -e "${state}" && ! -d "${state}" ]]; then
-    die "${state} exists and is not a directory. Refusing to replace it."
+  uid="$(id -u "${user}")"
+  gid="$(id -g "${user}")"
+  if [[ -L "${state}" || ( -e "${state}" && ! -d "${state}" ) ]]; then
+    die "${state} is not a real directory. Refusing to replace it."
   fi
   if [[ ! -d "${state}" ]]; then
     install -d -o "${user}" -g "${group}" -m 0755 "${state}"
     log "Created ${state}."
   fi
-  if [[ -e "${flow}" ]]; then
+  if [[ -e "${flow}" || -L "${flow}" ]]; then
     log "Keeping existing ${flow}."
     return
   fi
-  if [[ -L "${flow}" ]]; then
-    die "${flow} is a symlink. Refusing to write through it."
-  fi
-  printf '%s\n' '{"pulses_per_liter":5880.0}' >"${flow}"
-  chown "${user}:${group}" "${flow}"
-  chmod 0644 "${flow}"
+  # Open with O_NOFOLLOW and fchown the fd. A name swapped for a symlink
+  # after this cannot redirect the owner change onto another file.
+  "${PREFIX}/.venv/bin/python" - "${flow}" "${uid}" "${gid}" <<'PY'
+import os
+import sys
+
+path, uid, gid = sys.argv[1], int(sys.argv[2]), int(sys.argv[3])
+flags = os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW
+try:
+    fd = os.open(path, flags, 0o644)
+except FileExistsError:
+    sys.exit(0)
+except OSError as error:
+    sys.stderr.write(f"could not create {path}: {error}\n")
+    sys.exit(1)
+try:
+    os.fchown(fd, uid, gid)
+    os.write(fd, b'{"pulses_per_liter":5880.0}\n')
+    os.fchmod(fd, 0o644)
+finally:
+    os.close(fd)
+PY
   log "Wrote ${flow} with pulses_per_liter 5880."
 }
 
 write_env_file() {
   if [[ -e "${ENV_PATH}" ]]; then
     log "Keeping existing ${ENV_PATH}."
+    return
+  fi
+  if [[ -f /etc/smart-espresso.env && ! -L /etc/smart-espresso.env ]]; then
+    install -o root -g root -m 0600 /etc/smart-espresso.env "${ENV_PATH}"
+    log "Copied /etc/smart-espresso.env to ${ENV_PATH} (mode 0600). The old file was left in place."
     return
   fi
   cat >"${ENV_PATH}" <<'EOF'
@@ -347,6 +412,7 @@ main() {
   spec="$(choose_spec)"
   install_pi_build_tools "${spec}"
   install_python "${spec}"
+  migrate_legacy_state "${user}" "${home}"
   write_flow_json "${user}" "${home}"
   write_env_file
   groups_line="$(supplementary_groups "${user}")"

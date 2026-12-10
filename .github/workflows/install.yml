@@ -1,0 +1,121 @@
+name: Installer
+
+defaults:
+  run:
+    shell: bash --noprofile --norc -eo pipefail {0}
+
+on:
+  push:
+    branches:
+      - main
+      - master
+  pull_request:
+
+jobs:
+  install:
+    name: installer (debian bookworm)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # setuptools_scm reads the git history and tags while the installer builds.
+          fetch-depth: 0
+          fetch-tags: true
+
+      - name: Run the installer in a Debian container
+        run: |
+          mkdir -p install-logs
+          docker run --rm \
+            -v "$GITHUB_WORKSPACE:/src:ro" \
+            -v "$GITHUB_WORKSPACE/install-logs:/logs" \
+            debian:bookworm \
+            bash /src/scripts/ci_install.sh
+
+      - name: Upload install logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: installer-logs
+          path: install-logs/
+          if-no-files-found: error
+
+  # QEMU user-mode runs debian:bookworm as arm/v7 and builds cbor2 from source.
+  cbor-armv7:
+    name: cbor2 armv7 (qemu)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+      - uses: docker/setup-qemu-action@v3
+        with:
+          platforms: arm
+      - name: Build cbor2 without its C extension
+        run: |
+          set -o pipefail
+          mkdir -p install-logs
+          # stderr joins the pipe so a build failure is in the log tee writes.
+          docker run --rm --platform linux/arm/v7 \
+            -v "$GITHUB_WORKSPACE:/src:ro" \
+            debian:bookworm \
+            bash /src/scripts/ci_cbor_armv7.sh 2>&1 | tee install-logs/cbor-armv7.log
+          grep -q 'CBOR2_IMPORT_OK' install-logs/cbor-armv7.log
+          grep -q 'CBOR2_NO_C_EXTENSION' install-logs/cbor-armv7.log
+          grep -q 'ci_cbor_armv7: cbor2 installed from the Pi extras without the C extension' install-logs/cbor-armv7.log
+          if grep -q 'Failed to build' install-logs/cbor-armv7.log; then
+            echo "armv7 log contains a build failure"
+            exit 1
+          fi
+      - name: Upload armv7 log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cbor-armv7-log
+          path: install-logs/cbor-armv7.log
+          if-no-files-found: error
+
+  systemd:
+    name: systemd handoff
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+      - name: Legacy handoff under systemd as PID 1
+        run: |
+          mkdir -p install-logs
+          docker run -d --name barista-systemd --privileged --cgroupns=host \
+            -v /sys/fs/cgroup:/sys/fs/cgroup:rw \
+            -v "$GITHUB_WORKSPACE:/src:ro" \
+            -v "$GITHUB_WORKSPACE/install-logs:/logs" \
+            jrei/systemd-debian:bookworm
+          ready=0
+          for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
+            if docker exec barista-systemd systemctl is-system-running --quiet \
+              || docker exec barista-systemd systemctl is-system-running | grep -q degraded; then
+              ready=1
+              break
+            fi
+            sleep 2
+          done
+          if [[ "${ready}" -ne 1 ]]; then
+            docker logs barista-systemd || true
+            docker rm -f barista-systemd
+            echo "systemd did not come up"
+            exit 1
+          fi
+          set +e
+          docker exec barista-systemd bash /src/scripts/ci_systemd.sh
+          status=$?
+          set -e
+          docker rm -f barista-systemd
+          exit "${status}"
+      - name: Upload systemd logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: systemd-logs
+          path: install-logs/
+          if-no-files-found: ignore

@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import sys
 import urllib.error
@@ -53,6 +54,10 @@ IGNORE_HOST_SUBSTRINGS = (
 )
 # Private (RFC 1918) / link-local address ranges used in docs examples.
 PRIVATE_HOST_RE = re.compile(r"^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|169\.254\.)")
+
+# Shop hosts that answer a datacenter client with a 3xx bot wall. A 3xx
+# from these hosts is skipped. A 404, and a 3xx from any other host, is dead.
+BOT_WALLED_SHOPS = ("aliexpress.com",)
 
 # When a dead AliExpress listing redirects here, the link is effectively broken.
 SUSPECT_FINAL_PATHS = ("/", "")
@@ -118,6 +123,12 @@ def collect_urls(sources: list[Path]) -> dict[str, list[str]]:
     return found
 
 
+def bot_walled_shop(url: str) -> bool:
+    """True for aliexpress.com and its subdomains, not lookalike hosts."""
+    host = (urlparse(url).hostname or "").lower().rstrip(".")
+    return any(host == shop or host.endswith("." + shop) for shop in BOT_WALLED_SHOPS)
+
+
 def check_url(url: str) -> tuple[str, str]:
     """Return (status, detail) for a single URL."""
     req = urllib.request.Request(url, method="GET", headers={"User-Agent": USER_AGENT})
@@ -126,6 +137,20 @@ def check_url(url: str) -> tuple[str, str]:
             final = resp.geturl()
             code = resp.getcode()
     except urllib.error.HTTPError as exc:
+        if 300 <= exc.code < 400 and bot_walled_shop(url):
+            return SKIP, f"HTTP {exc.code} from a bot-walled shop host"
+        # A pull request can add install.sh before main has it. Scheduled
+        # and manual checks, and a tree that no longer contains the file,
+        # still treat a 404 as dead.
+        installer = "https://raw.githubusercontent.com/idoshr/baristaos/main/install.sh"
+        pr_event = os.environ.get("GITHUB_EVENT_NAME") == "pull_request"
+        if (
+            exc.code == 404
+            and url.rstrip("/") == installer
+            and pr_event
+            and (REPO_ROOT / "install.sh").is_file()
+        ):
+            return SKIP, "install.sh is in this pull request and not on main yet"
         return DEAD, f"HTTP {exc.code}"
     except (urllib.error.URLError, TimeoutError, ValueError) as exc:
         return DEAD, f"{type(exc).__name__}: {exc}"

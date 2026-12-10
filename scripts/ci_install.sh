@@ -1,0 +1,194 @@
+#!/usr/bin/env bash
+# Run install.sh inside a Debian container. Never talks to a Raspberry Pi.
+#
+# The arm/v7 cbor2 build is scripts/ci_cbor_armv7.sh, under QEMU.
+# The systemd handoff is scripts/ci_systemd.sh.
+set -euo pipefail
+
+if [[ "$(id -u)" -ne 0 ]]; then
+  printf 'ci_install: run this as root inside the container\n' >&2
+  exit 1
+fi
+
+export DEBIAN_FRONTEND=noninteractive
+if [[ -n "${BARISTAOS_APT_MIRROR:-}" ]]; then
+  security="${BARISTAOS_APT_SECURITY:-http://security.debian.org/debian-security}"
+  for source in /etc/apt/sources.list /etc/apt/sources.list.d/*.sources; do
+    [[ -f "${source}" ]] || continue
+    sed -i \
+      "s|http://deb.debian.org/debian-security|${security}|g; s|http://deb.debian.org/debian|${BARISTAOS_APT_MIRROR}|g" \
+      "${source}"
+  done
+fi
+apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 update
+apt-get install -y ca-certificates curl sudo systemd git
+
+if ! id keily >/dev/null 2>&1; then
+  useradd --create-home --shell /bin/bash keily
+fi
+
+mkdir -p /logs
+install_sh=/src/install.sh
+
+if grep -n 'User=keily' "${install_sh}" /src/deploy/baristaos.service; then
+  printf 'ci_install: the unit must not hardcode User=keily\n' >&2
+  exit 1
+fi
+
+set +e
+BARISTAOS_USER=no-such-user BARISTAOS_SOURCE=/src bash "${install_sh}" >/logs/missing-user.log 2>&1
+status=$?
+set -e
+if [[ "${status}" -eq 0 ]]; then
+  printf 'ci_install: a missing user should fail the installer\n' >&2
+  exit 1
+fi
+if ! grep -q 'does not exist' /logs/missing-user.log; then
+  printf 'ci_install: missing-user failure was not explained\n' >&2
+  cat /logs/missing-user.log >&2
+  exit 1
+fi
+if [[ -e /opt/baristaos ]]; then
+  printf 'ci_install: a missing user must not create /opt/baristaos\n' >&2
+  exit 1
+fi
+
+set +e
+BARISTAOS_USER=root BARISTAOS_SOURCE=/src bash "${install_sh}" >/logs/root-user.log 2>&1
+status=$?
+set -e
+if [[ "${status}" -eq 0 ]]; then
+  printf 'ci_install: BARISTAOS_USER=root should fail\n' >&2
+  exit 1
+fi
+grep -q 'must not run as root' /logs/root-user.log
+if [[ -e /opt/baristaos ]]; then
+  printf 'ci_install: rejecting root must not create /opt/baristaos\n' >&2
+  exit 1
+fi
+
+set +e
+env -u BARISTAOS_USER -u SUDO_USER bash "${install_sh}" >/logs/root-invoke.log 2>&1
+status=$?
+set -e
+if [[ "${status}" -eq 0 ]]; then
+  printf 'ci_install: root with no account should fail\n' >&2
+  exit 1
+fi
+grep -q 'must not run as root' /logs/root-invoke.log
+
+if grep -n 'chmod -R a+rX' "${install_sh}"; then
+  printf 'ci_install: recursive a+rX must stay out of the installer\n' >&2
+  exit 1
+fi
+
+export BARISTAOS_USER=keily
+export BARISTAOS_SOURCE=/src
+export BARISTAOS_EXTRAS=
+export BARISTAOS_SKIP_START=1
+
+bash "${install_sh}" 2>&1 | tee /logs/fresh-install.log
+
+python_bin=/opt/baristaos/.venv/bin/python
+test -x "${python_bin}"
+sudo -u keily "${python_bin}" -c 'import sys; assert sys.version_info[:2] == (3, 13), sys.version'
+sudo -u keily "${python_bin}" -c 'import baristaos'
+if git -C /opt/baristaos -c safe.directory=/opt/baristaos rev-parse HEAD >/dev/null 2>&1; then
+  ver="$(sudo -u keily "${python_bin}" -c 'import importlib.metadata as m; print(m.version("baristaos"))')"
+  printf 'ci_install: package version %s\n' "${ver}"
+  if [[ "${ver}" == "0.0.0" ]]; then
+    printf 'ci_install: git history was usable but the version fell back to 0.0.0\n' >&2
+    exit 1
+  fi
+fi
+
+flow=/home/keily/.baristaos/flow.json
+test -f "${flow}"
+sudo -u keily "${python_bin}" - <<'PY'
+import json
+from pathlib import Path
+payload = json.loads(Path("/home/keily/.baristaos/flow.json").read_text(encoding="utf-8"))
+assert payload == {"pulses_per_liter": 5880.0}, payload
+PY
+grep -q '^User=keily$' /etc/systemd/system/baristaos.service
+grep -q '^ExecStart=/opt/baristaos/.venv/bin/python /opt/baristaos/main.py$' \
+  /etc/systemd/system/baristaos.service
+grep -q 'Wrote /home/keily/.baristaos/flow.json' /logs/fresh-install.log
+
+systemd-analyze verify /etc/systemd/system/baristaos.service
+
+sudo -u keily mkdir -p /home/keily/.baristaos/shots
+printf 'keep-flow-\x00\xff\n' | sudo -u keily tee /home/keily/.baristaos/flow.json >/dev/null
+printf 'keep-shots-\x01\n' | sudo -u keily tee /home/keily/.baristaos/shot_history.json >/dev/null
+printf 'keep-note-\x02\n' | sudo -u keily tee /home/keily/.baristaos/shots/note.json >/dev/null
+
+hash_files() {
+  sha256sum \
+    /home/keily/.baristaos/flow.json \
+    /home/keily/.baristaos/shot_history.json \
+    /home/keily/.baristaos/shots/note.json
+}
+
+mkdir -p /root/.smart_espresso
+printf 'root-marker\n' >/root/.smart_espresso/marker
+
+before="$(hash_files)"
+bash "${install_sh}" 2>&1 | tee /logs/reinstall.log
+after="$(hash_files)"
+if [[ "${before}" != "${after}" ]]; then
+  printf 'ci_install: reinstall changed saved files\n' >&2
+  printf 'before:\n%s\nafter:\n%s\n' "${before}" "${after}" >&2
+  exit 1
+fi
+grep -q 'Keeping existing /home/keily/.baristaos/flow.json' /logs/reinstall.log
+cmp -s <(printf 'keep-flow-\x00\xff\n') /home/keily/.baristaos/flow.json
+cmp -s <(printf 'keep-shots-\x01\n') /home/keily/.baristaos/shot_history.json
+cmp -s <(printf 'keep-note-\x02\n') /home/keily/.baristaos/shots/note.json
+
+grep -q 'User=keily' /etc/systemd/system/baristaos.service
+systemd-analyze verify /etc/systemd/system/baristaos.service
+test -f /root/.smart_espresso/marker
+test ! -e /home/keily/.baristaos/marker
+
+# The account's directory is in use above, so root's old state stayed put.
+# An unused directory receives that state, and a missing env file is copied.
+rm -rf /home/keily/.baristaos
+rm -f /root/.smart_espresso/marker
+printf 'legacy-flow-\x00\n' >/root/.smart_espresso/flow.json
+printf 'legacy-shot-\x01\n' >/root/.smart_espresso/shot_history.json
+rm -f /etc/baristaos.env
+printf 'HA_ENABLE=True\nHA_TOKEN=keep-me\n' >/etc/smart-espresso.env
+chmod 0600 /etc/smart-espresso.env
+bash "${install_sh}" 2>&1 | tee /logs/migrate-root.log
+cmp -s <(printf 'legacy-flow-\x00\n') /home/keily/.baristaos/flow.json
+cmp -s <(printf 'legacy-shot-\x01\n') /home/keily/.baristaos/shot_history.json
+test ! -e /root/.smart_espresso
+test "$(stat -c %U /home/keily/.baristaos/flow.json)" = keily
+cmp -s /etc/smart-espresso.env /etc/baristaos.env
+test "$(stat -c %a /etc/baristaos.env)" = 600
+test -f /etc/smart-espresso.env
+
+# Same move for ~/.smart_espresso in the service account's own home.
+rm -rf /home/keily/.baristaos
+sudo -u keily mkdir -p /home/keily/.smart_espresso
+printf 'user-legacy\n' | sudo -u keily tee /home/keily/.smart_espresso/shot_history.json >/dev/null
+bash "${install_sh}" 2>&1 | tee /logs/migrate-home.log
+cmp -s <(printf 'user-legacy\n') /home/keily/.baristaos/shot_history.json
+test ! -e /home/keily/.smart_espresso
+sudo -u keily "${python_bin}" - <<'PY'
+import json
+from pathlib import Path
+payload = json.loads(Path("/home/keily/.baristaos/flow.json").read_text(encoding="utf-8"))
+assert payload == {"pulses_per_liter": 5880.0}, payload
+PY
+
+# A root-run BaristaOS unit stored state in /root/.baristaos, not the old name.
+rm -rf /home/keily/.baristaos
+mkdir -p /root/.baristaos
+printf 'root-baristaos\n' >/root/.baristaos/shot_history.json
+bash "${install_sh}" 2>&1 | tee /logs/migrate-root-baristaos.log
+cmp -s <(printf 'root-baristaos\n') /home/keily/.baristaos/shot_history.json
+test ! -e /root/.baristaos
+test "$(stat -c %U /home/keily/.baristaos/shot_history.json)" = keily
+
+printf 'ci_install: fresh install, reinstall, and state move passed\n'

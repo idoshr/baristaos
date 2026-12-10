@@ -64,6 +64,12 @@
 #define BARISTA_EXIO_SD_CS 4
 #define BARISTA_EXIO_DI1 5
 
+// Wiki, Pinouts, "TF card interface". Reserved for the socket. Not used
+// by the shot timer. SD_CS is EXIO4, above.
+#define BARISTA_PIN_TF_MOSI 11
+#define BARISTA_PIN_TF_SCK 12
+#define BARISTA_PIN_TF_MISO 13
+
 // No GPIO in the wiki pinout is spare, and the isolated inputs are not
 // a PCNT pin. Flow counting stays off until that choice is made.
 #define BARISTA_FLOW_GPIO_ASSIGNED 0

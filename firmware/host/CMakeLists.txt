@@ -7,10 +7,12 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 add_executable(barista_core_tests
     test_main.cpp
     test_replay.cpp
+    test_ch422g.cpp
     ../components/core/machine.cpp
 )
 target_include_directories(barista_core_tests PRIVATE
     ../components/core/include
+    ../components/drivers/include
     ../components/ui/include
     third_party
 )

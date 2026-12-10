@@ -72,14 +72,31 @@ where the wiki does not name the net. The URLs are at the top of this file.
   Wiki, Pinouts, "I2C interface": SDA is GPIO8 and SCL is GPIO9, the
   same bus as the touch controller, the CH422G, and the PCF85063.
   Wiki, Precautions: 0x48 is not one of the occupied addresses.
-  Head on A0, boiler on A1. The terminal's VOUT is 5 V or 3.3 V,
-  selected by an on-board resistor (wiki overview, item 14). Which of
-  those the ADS1115 should use is not decided here.
-- Flow is not wired to a GPIO. Wiki, Pinouts does not list a spare
-  GPIO. Schematic net IO6 / RTC_INT is GPIO6, which the plain 4.3
-  build used for the pulse, so that pin is not reused. Wiki, Pinouts,
-  "Isolated IO interface": DI0 is CH422G EXIO0 and DI1 is EXIO5.
-  Those are 5–36 V isolated inputs, read by polling the expander, not
-  by the pulse counter. The firmware does not count pulses until a
-  pin is chosen.
+  Head on A0, boiler on A1. The schematic places an NDC7002N between
+  SDA and D_SDA, and between SCL and D_SCL, with pull-ups on both
+  sides, so the terminal is already level-shifted. No external
+  shifter is required for that connector.
+- The ADS1115 in this firmware uses gain 1, full scale about
+  ±4.096 V. A 0.5–4.5 V output that goes above about 4.096 V clips.
+  The top of that transducer range is not represented. Options that
+  stay inside the converter's published ranges are a wider PGA
+  (±6.144 V) or a divider in front of the pin. This firmware does
+  not add a divider, and Waveshare's docs do not specify one.
+- TF card SPI is GPIO11 MOSI, GPIO12 SCK, GPIO13 MISO, with CS on
+  CH422G EXIO4. Wiki, Pinouts, "TF card interface". Those pins are
+  reserved. The shot timer does not use them.
+- Flow is not wired. Wiki, Pinouts does not list a spare GPIO.
+  Schematic net IO6 / RTC_INT is GPIO6, which the plain 4.3 build
+  used for the pulse, so that pin is not reused. DI0 is not assigned
+  either; that choice is on hold. The CH422G cannot make DI0 an
+  input while EXIO1–EXIO4 stay outputs: IO_OE is one bit for
+  IO0–IO7 (WCH CH422G datasheet, set-system-parameter command). The
+  panel config keeps IO_OE set so the backlight and resets stay
+  driven, and does not read DI0 or DI1.
 - Power. Wiki, Specifications: USB-C 5 V, or DC 7–36 V.
+
+Open, because the 4.3B wiki does not say:
+
+- Which way the I2C VOUT resistor is set as shipped. Overview item 14
+  says the terminal can be 5 V or 3.3 V. It does not say that a
+  0.5–4.5 V pressure transducer must use 5 V.

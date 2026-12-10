@@ -1,6 +1,8 @@
 #include "barista/display.hpp"
 
 #include "barista/board_pins.hpp"
+#include "barista/ch422g.hpp"
+#include "barista/i2c_bus.hpp"
 
 #include "driver/gpio.h"
 #include "driver/i2c_master.h"
@@ -13,24 +15,20 @@ namespace {
 
 constexpr const char* kTag = "display";
 
-// CH422G addresses 0x24 and 0x38 are in the 4.3B wiki address map
-// (Precautions). The byte 0x1E is the previous demo's value. The wiki
-// names EXIO1 TP_RST, EXIO2 DISP, EXIO3 LCD_RST and EXIO4 SD_CS, and
-// does not publish this byte.
-constexpr uint8_t kCh422Io = 0x24;
-constexpr uint8_t kCh422Ctrl = 0x38;
-
 esp_lcd_panel_handle_t panel = nullptr;
-i2c_master_bus_handle_t bus = nullptr;
+i2c_master_dev_handle_t ch422_sys = nullptr;
+i2c_master_dev_handle_t ch422_io = nullptr;
 
-esp_err_t write_addr(uint8_t addr, uint8_t value) {
+esp_err_t cached_device(uint8_t addr, i2c_master_dev_handle_t* slot) {
+  if (*slot != nullptr) return ESP_OK;
   i2c_device_config_t dev = {};
   dev.dev_addr_length = I2C_ADDR_BIT_LEN_7;
   dev.device_address = addr;
   dev.scl_speed_hz = 400000;
-  i2c_master_dev_handle_t device = nullptr;
-  esp_err_t err = i2c_master_bus_add_device(bus, &dev, &device);
-  if (err != ESP_OK) return err;
+  return i2c_master_bus_add_device(i2c_bus(), &dev, slot);
+}
+
+esp_err_t write_cached(i2c_master_dev_handle_t device, uint8_t value) {
   return i2c_master_transmit(device, &value, 1, 50);
 }
 
@@ -76,20 +74,18 @@ esp_err_t display_start() {
   err = esp_lcd_panel_init(panel);
   if (err != ESP_OK) return err;
 
-  i2c_master_bus_config_t bus_config = {};
-  bus_config.i2c_port = I2C_NUM_0;
-  bus_config.sda_io_num = static_cast<gpio_num_t>(BARISTA_PIN_SDA);
-  bus_config.scl_io_num = static_cast<gpio_num_t>(BARISTA_PIN_SCL);
-  bus_config.clk_source = I2C_CLK_SRC_DEFAULT;
-  bus_config.glitch_ignore_cnt = 7;
-  bus_config.flags.enable_internal_pullup = true;
-  // The sensor driver may already own the bus. A second install fails on
-  // hardware; the panel itself does not need I2C to scan out.
-  if (i2c_new_master_bus(&bus_config, &bus) == ESP_OK) {
-    // Waveshare backlight and GT911 reset. Not verified on this board.
-    write_addr(kCh422Io, 0x01);
-    write_addr(kCh422Ctrl, 0x1E);
-    ESP_LOGI(kTag, "GT911 shares I2C with the ADS1115; touch read is not verified");
+  // Same bus as the ADS1115. Creating I2C_NUM_0 again fails.
+  if (i2c_bus_start() == ESP_OK && i2c_bus() != nullptr) {
+    const Ch422PanelConfig ch422 = ch422_panel_on();
+    // IO_OE is global, so DI0 and DI1 are outputs in this mode and are
+    // not read. See ch422g.hpp.
+    if (cached_device(kCh422SetSys, &ch422_sys) == ESP_OK) {
+      write_cached(ch422_sys, ch422.sys);
+    }
+    if (cached_device(kCh422WriteIo, &ch422_io) == ESP_OK) {
+      write_cached(ch422_io, ch422.io);
+    }
+    ESP_LOGI(kTag, "CH422G panel outputs on the shared I2C bus; DI pins are not inputs");
   }
   ESP_LOGI(kTag, "RGB panel %dx%d", BARISTA_LCD_H_RES, BARISTA_LCD_V_RES);
   return ESP_OK;

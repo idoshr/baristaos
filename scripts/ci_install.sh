@@ -12,6 +12,15 @@ if [[ "$(id -u)" -ne 0 ]]; then
 fi
 
 export DEBIAN_FRONTEND=noninteractive
+if [[ -n "${BARISTAOS_APT_MIRROR:-}" ]]; then
+  security="${BARISTAOS_APT_SECURITY:-http://security.debian.org/debian-security}"
+  for source in /etc/apt/sources.list /etc/apt/sources.list.d/*.sources; do
+    [[ -f "${source}" ]] || continue
+    sed -i \
+      "s|http://deb.debian.org/debian-security|${security}|g; s|http://deb.debian.org/debian|${BARISTAOS_APT_MIRROR}|g" \
+      "${source}"
+  done
+fi
 apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 update
 apt-get install -y ca-certificates curl sudo systemd git
 

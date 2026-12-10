@@ -208,13 +208,36 @@ install_pi_build_tools() {
   apt-get install -y build-essential libgpiod-dev
 }
 
+run_as_checkout_owner() {
+  # setup.py in a checkout the service account can write must not run as root.
+  local user="$1"
+  shift
+  local owner
+  owner="$(stat -c %U "${PREFIX}")"
+  if [[ "${owner}" == "${user}" && "${user}" != "root" ]]; then
+    if ! command -v runuser >/dev/null 2>&1; then
+      die "runuser is required so the build does not run as root in ${PREFIX}, which ${user} owns."
+    fi
+    runuser -u "${user}" -- "$@"
+  else
+    "$@"
+  fi
+}
+
 install_python() {
   local spec="$1"
+  local user="$2"
   export UV_PYTHON_INSTALL_DIR="${PREFIX}/.python"
   export UV_LINK_MODE=copy
+  local owner uv_bin
+  owner="$(stat -c %U "${PREFIX}")"
+  uv_bin="$(command -v uv)"
+  if [[ "${owner}" == "${user}" && "${user}" != "root" ]]; then
+    log "Checkout is owned by ${user}. Python and the package build run as ${user}, not root."
+  fi
   log "Installing CPython 3.13 into ${UV_PYTHON_INSTALL_DIR}."
-  uv python install 3.13
-  uv venv "${PREFIX}/.venv" --python 3.13 --allow-existing
+  run_as_checkout_owner "${user}" "${uv_bin}" python install 3.13
+  run_as_checkout_owner "${user}" "${uv_bin}" venv "${PREFIX}/.venv" --python 3.13 --allow-existing
   case "${arch}" in
     armv7l | armv6l)
       export CBOR2_BUILD_C_EXTENSION=0
@@ -222,14 +245,14 @@ install_python() {
       ;;
   esac
   log "CBOR2_BUILD_C_EXTENSION=${CBOR2_BUILD_C_EXTENSION-<unset>}"
-  if ! git -C "${PREFIX}" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+  if ! run_git "${user}" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
     export SETUPTOOLS_SCM_PRETEND_VERSION="${SETUPTOOLS_SCM_PRETEND_VERSION:-0.0.0}"
     log "This checkout has no usable git history. Using version ${SETUPTOOLS_SCM_PRETEND_VERSION}."
   fi
   log "Installing ${spec} into ${PREFIX}/.venv."
   (
     cd "${PREFIX}"
-    uv pip install --python "${PREFIX}/.venv/bin/python" -e "${spec}"
+    run_as_checkout_owner "${user}" "${uv_bin}" pip install --python "${PREFIX}/.venv/bin/python" -e "${spec}"
   )
   chmod -R a+rX "${PREFIX}"
 }
@@ -432,6 +455,10 @@ stop_legacy_service() {
     log "Stopping smart-espresso before saved state is moved. It shares the port and the sensors with baristaos. Its files were not deleted."
     systemctl disable --now smart-espresso.service
   fi
+  if systemctl is-active --quiet baristaos.service; then
+    log "Stopping baristaos so it can flush saved state before that state is moved."
+    systemctl stop baristaos.service || die "Could not stop baristaos. Saved state was not moved."
+  fi
 }
 
 enable_service() {
@@ -465,7 +492,7 @@ main() {
   sync_source "${user}"
   spec="$(choose_spec)"
   install_pi_build_tools "${spec}"
-  install_python "${spec}"
+  install_python "${spec}" "${user}"
   stop_legacy_service
   migrate_legacy_state "${user}" "${home}"
   write_flow_json "${user}" "${home}"

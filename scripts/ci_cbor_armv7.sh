@@ -20,13 +20,13 @@ uv venv /tmp/v --python 3.13
 
 # /src is mounted read-only. setuptools_scm writes baristaos/_version.py
 # into the tree, so the editable install runs from a writable copy.
-# SETUPTOOLS_SCM_PRETEND_VERSION is CI-only. The installer does not set it
-# when the checkout has git history.
+# Do not set SETUPTOOLS_SCM_PRETEND_VERSION here: cbor2's own build would
+# inherit it and report version 0.0.0 instead of 5.9.0.
 rm -rf /tmp/src
 mkdir -p /tmp/src
 cp -a /src/. /tmp/src/
 cd /tmp/src
-export SETUPTOOLS_SCM_PRETEND_VERSION="${SETUPTOOLS_SCM_PRETEND_VERSION:-0.0.0}"
+git config --global --add safe.directory /tmp/src
 export CBOR2_BUILD_C_EXTENSION=0
 uv pip install --python /tmp/v/bin/python --no-binary cbor2 -e ".[pi,dht]"
 

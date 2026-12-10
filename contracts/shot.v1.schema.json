@@ -44,7 +44,11 @@
           "t": { "type": "number", "minimum": 0 },
           "head_bar": { "type": ["number", "null"] },
           "boiler_bar": { "type": ["number", "null"] },
-          "flow_mls": { "type": ["number", "null"] }
+          "flow_mls": { "type": ["number", "null"] },
+          "filled": {
+            "type": "boolean",
+            "description": "Present and true on a point that repeats the last reading across a stall or up to the closing instant. Not an observation."
+          }
         }
       }
     }

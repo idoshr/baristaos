@@ -68,6 +68,9 @@ components:
         flow_mls:
           type: number
           nullable: true
+        filled:
+          type: boolean
+          description: True on a point that repeats the last reading across a stall or up to the closing instant. Not an observation.
     ShotSummary:
       type: object
       required: [id, started_at, seconds, ml]

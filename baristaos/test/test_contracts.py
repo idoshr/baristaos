@@ -91,6 +91,31 @@ class TestContracts(unittest.TestCase):
         shot = history.commit(36.7, 17.5)
         Draft202012Validator(SHOT_SCHEMA).validate(shot)
 
+    def test_a_filled_sample_matches_the_schema(self):
+        # A filled point repeats the last reading across a stall. The Pi
+        # saves it with "filled": true, so the schema must allow the key.
+        shot = {
+            "id": 1,
+            "started_at": "2026-12-10T08:00:00+00:00",
+            "seconds": 3.0,
+            "ml": 10.0,
+            "peak_head_bar": 9.1,
+            "peak_boiler_bar": 1.2,
+            "peak_flow_mls": 1.5,
+            "samples": [
+                {"t": 0.0, "head_bar": 9.0, "boiler_bar": 1.2, "flow_mls": 1.4},
+                {"t": 1.0, "head_bar": 9.1, "boiler_bar": 1.2, "flow_mls": 1.5},
+                {
+                    "t": 3.0,
+                    "head_bar": 9.1,
+                    "boiler_bar": 1.2,
+                    "flow_mls": 1.5,
+                    "filled": True,
+                },
+            ],
+        }
+        Draft202012Validator(SHOT_SCHEMA).validate(shot)
+
     def test_status_and_shot_list_match_the_openapi_spec(self):
         from unittest import mock
 

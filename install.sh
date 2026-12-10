@@ -527,7 +527,9 @@ on_exit() {
     # or another service starts on the same port and sensors.
     if [[ "${BARISTAOS_STARTED:-0}" -eq 1 ]] && ! systemctl stop baristaos.service; then
       log "Could not stop the new baristaos, so nothing was rolled back. Saved state stays where the new service has it."
-      rm -f "${UNIT_BACKUP:-}"
+      if [[ -n "${UNIT_BACKUP:-}" && -f "${UNIT_BACKUP}" ]]; then
+        log "The previous unit is kept at ${UNIT_BACKUP}. Copy it to ${UNIT_PATH} to go back by hand."
+      fi
       exit "${status}"
     fi
     restore_moved_state
@@ -737,7 +739,10 @@ enable_service() {
     return
   fi
   log "Health check failed. ${LEGACY_UNIT} was not disabled."
-  systemctl stop baristaos.service || true
+  # A baristaos that is still running keeps its state and the sensors.
+  # Moving that state or starting the legacy unit beside it is worse than
+  # stopping here.
+  systemctl stop baristaos.service || die "Health check failed and baristaos could not be stopped. Saved state was not moved back and ${LEGACY_UNIT} was not started."
   systemctl disable baristaos.service || true
   restore_moved_state
   if [[ "${legacy_active}" -eq 1 ]]; then

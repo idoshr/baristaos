@@ -29,6 +29,9 @@ WantedBy=multi-user.target
 EOF
 
 systemctl daemon-reload
+systemctl disable --now baristaos.service >/dev/null 2>&1 || true
+rm -f /etc/systemd/system/baristaos.service
+systemctl daemon-reload
 systemctl enable --now smart-espresso.service
 systemctl is-active --quiet smart-espresso.service
 
@@ -70,7 +73,28 @@ fi
 
 cat >/opt/stubs/ok <<'EOF'
 #!/usr/bin/python3
+"""Type=notify stub. The main process sends READY=1 and the watchdog ping."""
+import os
+import socket
+import threading
+import time
 from http.server import BaseHTTPRequestHandler, HTTPServer
+
+def notify(message):
+    addr = os.environ.get("NOTIFY_SOCKET", "")
+    if not addr:
+        raise SystemExit("NOTIFY_SOCKET is not set")
+    if addr.startswith("@"):
+        addr = "\0" + addr[1:]
+    sock = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
+    sock.connect(addr)
+    sock.sendall(message)
+    sock.close()
+
+def beat():
+    while True:
+        notify(b"WATCHDOG=1")
+        time.sleep(5)
 
 class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
@@ -81,11 +105,26 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):
         return
 
+notify(b"READY=1")
+threading.Thread(target=beat, daemon=True).start()
 HTTPServer(("127.0.0.1", 8080), Handler).serve_forever()
 EOF
 chmod 755 /opt/stubs/ok
 
+cat >/etc/systemd/system/old-baristaos.service <<'EOF'
+[Unit]
+Description=lookalike that must be left alone
+[Service]
+Type=simple
+ExecStart=/bin/sleep infinity
+[Install]
+WantedBy=multi-user.target
+EOF
+systemctl daemon-reload
+systemctl enable old-baristaos.service
+
 export BARISTAOS_EXEC_START=/opt/stubs/ok
+export BARISTAOS_SERVICE_TYPE=notify
 export BARISTAOS_HEALTH_TIMEOUT=20
 bash /src/install.sh >/logs/systemd-ok.log 2>&1
 systemctl is-active --quiet baristaos.service
@@ -99,6 +138,10 @@ if systemctl is-active --quiet smart-espresso.service; then
   exit 1
 fi
 grep -q 'Disabling smart-espresso' /logs/systemd-ok.log
+grep -q 'other enabled units look like BaristaOS: old-baristaos.service' /logs/systemd-ok.log
+grep -q '^Type=notify$' /etc/systemd/system/baristaos.service
+grep -q '^NotifyAccess=main$' /etc/systemd/system/baristaos.service
+systemctl is-enabled --quiet old-baristaos.service
 
 pid_before="$(systemctl show -p MainPID --value baristaos.service)"
 bash /src/install.sh >/logs/systemd-restart.log 2>&1
@@ -108,5 +151,26 @@ if [[ -z "${pid_before}" || "${pid_before}" == "${pid_after}" ]]; then
   exit 1
 fi
 systemctl is-active --quiet baristaos.service
+grep -q '^Type=notify$' /etc/systemd/system/baristaos.service
 
-printf 'ci_systemd: stop, enable, restart, and legacy handoff passed\n'
+# A failure after the unit file is replaced must bring the running service back.
+saved_exec="$(grep '^ExecStart=' /etc/systemd/system/baristaos.service)"
+export BARISTAOS_FAIL_AFTER=unit
+export BARISTAOS_EXEC_START=/bin/false
+set +e
+bash /src/install.sh >/logs/systemd-rollback.log 2>&1
+status=$?
+set -e
+if [[ "${status}" -eq 0 ]]; then
+  printf 'ci_systemd: BARISTAOS_FAIL_AFTER=unit should fail the installer\n' >&2
+  exit 1
+fi
+systemctl is-active --quiet baristaos.service
+restored_exec="$(grep '^ExecStart=' /etc/systemd/system/baristaos.service)"
+if [[ "${saved_exec}" != "${restored_exec}" ]]; then
+  printf 'ci_systemd: unit was not restored (%s -> %s)\n' "${saved_exec}" "${restored_exec}" >&2
+  exit 1
+fi
+grep -q 'Restored the previous /etc/systemd/system/baristaos.service' /logs/systemd-rollback.log
+
+printf 'ci_systemd: stop, enable, restart, notify, and rollback passed\n'

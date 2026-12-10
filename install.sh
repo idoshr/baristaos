@@ -24,6 +24,8 @@ REPO="${BARISTAOS_REPO:-https://github.com/idoshr/baristaos.git}"
 REF="${BARISTAOS_REF:-main}"
 UNIT_PATH="/etc/systemd/system/baristaos.service"
 ENV_PATH="/etc/baristaos.env"
+LEGACY_UNIT="${BARISTAOS_LEGACY_UNIT:-smart-espresso}"
+LEGACY_UNIT="${LEGACY_UNIT%.service}.service"
 
 log() {
   # stderr so command substitutions only capture values, not the transcript.
@@ -45,7 +47,7 @@ if [[ "${EUID:-$(id -u)}" -ne 0 ]]; then
     die "sudo is not installed, and this step needs root for ${PREFIX}, uv, and systemd. Install sudo, or run this script as root."
   fi
   log "Root is required for ${PREFIX}, uv, and the systemd unit. Re-running with sudo."
-  exec sudo --preserve-env=BARISTAOS_USER,BARISTAOS_SOURCE,BARISTAOS_REF,BARISTAOS_REPO,BARISTAOS_EXTRAS,BARISTAOS_ARCH,BARISTAOS_PREFIX,BARISTAOS_SKIP_START,BARISTAOS_EXEC_START,BARISTAOS_SERVICE_TYPE,BARISTAOS_HEALTH_URL,BARISTAOS_HEALTH_TIMEOUT \
+  exec sudo --preserve-env=BARISTAOS_USER,BARISTAOS_SOURCE,BARISTAOS_REF,BARISTAOS_REPO,BARISTAOS_EXTRAS,BARISTAOS_ARCH,BARISTAOS_PREFIX,BARISTAOS_SKIP_START,BARISTAOS_EXEC_START,BARISTAOS_SERVICE_TYPE,BARISTAOS_HEALTH_URL,BARISTAOS_HEALTH_TIMEOUT,BARISTAOS_LEGACY_UNIT,BARISTAOS_FAIL_AFTER \
     bash "${BASH_SOURCE[0]}" "$@"
 fi
 
@@ -266,23 +268,25 @@ install_python() {
     cd "${PREFIX}"
     run_as_checkout_owner "${user}" "${uv_bin}" pip install --python "${PREFIX}/.venv/bin/python" -e "${spec}"
   )
-  set_runtime_permissions
+  set_runtime_permissions "${user}"
 }
 
 set_runtime_permissions() {
+  local user="$1"
   # The service user must walk the checkout and execute the venv.
   # .git is left alone. Source files are not marked executable.
-  find "${PREFIX}" \
+  # -P and -type f: do not follow a symlink planted in the venv.
+  find -P "${PREFIX}" \
     \( -path "${PREFIX}/.git" -o -path "${PREFIX}/.git/*" \) -prune -o \
     -type d -exec chmod 755 {} +
   if [[ -d "${PREFIX}/.venv/bin" ]]; then
-    find "${PREFIX}/.venv/bin" -type f -exec chmod 755 {} +
+    find -P "${PREFIX}/.venv/bin" -type f -exec chmod 755 {} +
   fi
   if [[ -d "${PREFIX}/.python" ]]; then
-    find "${PREFIX}/.python" -type f \( -name 'python*' -o -name '*.so' \) -exec chmod 755 {} +
+    run_as_checkout_owner "${user}" find -P "${PREFIX}/.python" -type f \( -name 'python*' -o -name '*.so' \) -exec chmod 755 {} +
   fi
   if [[ -d "${PREFIX}/.venv" ]]; then
-    find "${PREFIX}/.venv" -name '*.so' -exec chmod 755 {} +
+    run_as_checkout_owner "${user}" find -P "${PREFIX}/.venv" -name '*.so' -type f -exec chmod 755 {} +
   fi
   # Add read access. Do not clear the execute bit: install.sh and other
   # tracked scripts must stay executable or the next git pull refuses.
@@ -456,6 +460,10 @@ write_unit() {
   local user="$1"
   local groups_line="$2"
   local tmp
+  if [[ -f "${UNIT_PATH}" ]]; then
+    UNIT_BACKUP="$(mktemp)"
+    cp -a "${UNIT_PATH}" "${UNIT_BACKUP}"
+  fi
   tmp="$(mktemp)"
   {
     cat <<EOF
@@ -496,25 +504,38 @@ EOF
 
 on_exit() {
   local status=$?
-  trap - EXIT
+  trap - EXIT ERR
   if [[ "${status}" -eq 0 ]]; then
+    rm -f "${UNIT_BACKUP:-}"
     exit 0
   fi
   if [[ -d /run/systemd/system ]]; then
     restore_moved_state
-    if [[ "${BARISTAOS_WAS_ACTIVE:-0}" -eq 1 && "${UNIT_WRITTEN:-0}" -ne 1 ]]; then
+    if [[ "${BARISTAOS_WAS_ACTIVE:-0}" -eq 1 ]]; then
+      if [[ -n "${UNIT_BACKUP:-}" && -f "${UNIT_BACKUP}" ]]; then
+        install -m 0644 "${UNIT_BACKUP}" "${UNIT_PATH}"
+        systemctl daemon-reload || log "Could not reload systemd after restoring ${UNIT_PATH}."
+        log "Restored the previous ${UNIT_PATH}."
+      fi
+      if [[ "${BARISTAOS_WAS_ENABLED:-0}" -eq 1 ]]; then
+        systemctl enable baristaos.service || log "Could not enable baristaos again."
+      fi
       systemctl start baristaos.service || log "Could not restart the baristaos unit that was stopped."
     fi
     if [[ "${LEGACY_WAS_ACTIVE:-0}" -eq 1 ]]; then
-      systemctl start smart-espresso.service || log "Could not restart smart-espresso."
+      systemctl start "${LEGACY_UNIT}" || log "Could not restart ${LEGACY_UNIT}."
     fi
   fi
+  rm -f "${UNIT_BACKUP:-}"
   exit "${status}"
 }
 
 stop_baristaos_for_move() {
   if [[ ! -d /run/systemd/system ]]; then
     return
+  fi
+  if systemctl is-enabled --quiet baristaos.service; then
+    BARISTAOS_WAS_ENABLED=1
   fi
   if systemctl is-active --quiet baristaos.service; then
     BARISTAOS_WAS_ACTIVE=1
@@ -527,10 +548,10 @@ stop_legacy_writer() {
   if [[ -n "${BARISTAOS_SKIP_START:-}" || ! -d /run/systemd/system ]]; then
     return
   fi
-  if systemctl is-active --quiet smart-espresso.service; then
+  if systemctl is-active --quiet "${LEGACY_UNIT}"; then
     LEGACY_WAS_ACTIVE=1
-    log "Stopping smart-espresso before saved state is moved. It stays enabled until baristaos passes the health check."
-    systemctl stop smart-espresso.service || die "Could not stop smart-espresso. It was not disabled."
+    log "Stopping ${LEGACY_UNIT} before saved state is moved. It stays enabled until baristaos passes the health check."
+    systemctl stop "${LEGACY_UNIT}" || die "Could not stop ${LEGACY_UNIT}. It was not disabled."
   fi
 }
 
@@ -595,7 +616,7 @@ health_check() {
 
 restore_moved_state() {
   if [[ -z "${MOVED_FROM:-}" || -z "${MOVED_TO:-}" ]]; then
-    return
+    return 0
   fi
   if [[ -d "${MOVED_TO}" && ! -e "${MOVED_FROM}" ]]; then
     mv "${MOVED_TO}" "${MOVED_FROM}" || log "Could not move ${MOVED_TO} back to ${MOVED_FROM}."
@@ -608,23 +629,48 @@ restore_moved_state() {
   MOVED_TO=""
 }
 
+warn_lookalike_units() {
+  [[ -d /run/systemd/system ]] || return 0
+  local unit name blob match legacy found=()
+  legacy="${LEGACY_UNIT%.service}"
+  while read -r unit _; do
+    [[ -n "${unit}" ]] || continue
+    name="${unit%.service}"
+    [[ "${name}" == "baristaos" || "${name}" == "${legacy}" ]] && continue
+    match=0
+    if [[ "${name}" == *barista* || "${name}" == *espresso* ]]; then
+      match=1
+    fi
+    blob="$(systemctl cat "${unit}" 2>/dev/null || true)"
+    if printf '%s\n' "${blob}" | grep -Eiq 'ExecStart=.*(baristaos|smart-espresso|/opt/baristaos)'; then
+      match=1
+    fi
+    if [[ "${match}" -eq 1 ]]; then
+      found+=("${unit}")
+    fi
+  done < <(systemctl list-unit-files --state=enabled --type=service --no-legend --no-pager || true)
+  if [[ "${#found[@]}" -gt 0 ]]; then
+    log "Warning: other enabled units look like BaristaOS: ${found[*]}. They were not stopped or disabled."
+  fi
+}
+
 enable_service() {
   if [[ -n "${BARISTAOS_SKIP_START:-}" ]]; then
-    log "BARISTAOS_SKIP_START is set. The unit was not started and smart-espresso was not disabled."
+    log "BARISTAOS_SKIP_START is set. The unit was not started and ${LEGACY_UNIT} was not disabled."
     return
   fi
   if [[ ! -d /run/systemd/system ]]; then
     log "systemd is not running, so the service was not started."
     log "On the Pi, start it with: sudo systemctl enable --now baristaos"
-    log "smart-espresso was not disabled."
+    log "${LEGACY_UNIT} was not disabled."
     return
   fi
   local legacy_active="${LEGACY_WAS_ACTIVE:-0}"
-  if [[ "${legacy_active}" -eq 0 ]] && systemctl is-active --quiet smart-espresso.service; then
+  if [[ "${legacy_active}" -eq 0 ]] && systemctl is-active --quiet "${LEGACY_UNIT}"; then
     legacy_active=1
     LEGACY_WAS_ACTIVE=1
-    log "Stopping smart-espresso so baristaos can take the port. It stays enabled until the health check passes."
-    systemctl stop smart-espresso.service || die "Could not stop smart-espresso. It was not disabled."
+    log "Stopping ${LEGACY_UNIT} so baristaos can take the port. It stays enabled until the health check passes."
+    systemctl stop "${LEGACY_UNIT}" || die "Could not stop ${LEGACY_UNIT}. It was not disabled."
   fi
   systemctl daemon-reload
   systemctl enable baristaos.service
@@ -634,21 +680,21 @@ enable_service() {
     systemctl start baristaos.service || true
   fi
   if health_check; then
-    if systemctl cat smart-espresso.service >/dev/null 2>&1; then
-      log "baristaos passed the health check. Disabling smart-espresso."
-      systemctl disable --now smart-espresso.service
+    if systemctl cat "${LEGACY_UNIT}" >/dev/null 2>&1; then
+      log "baristaos passed the health check. Disabling ${LEGACY_UNIT}."
+      systemctl disable --now "${LEGACY_UNIT}"
     fi
     log "baristaos is enabled and running as $(sed -n 's/^User=//p' "${UNIT_PATH}" | head -n 1)."
     return
   fi
-  log "Health check failed. smart-espresso was not disabled."
+  log "Health check failed. ${LEGACY_UNIT} was not disabled."
   systemctl stop baristaos.service || true
   systemctl disable baristaos.service || true
   restore_moved_state
   if [[ "${legacy_active}" -eq 1 ]]; then
-    systemctl start smart-espresso.service || die "Health check failed and smart-espresso did not start again."
+    systemctl start "${LEGACY_UNIT}" || die "Health check failed and ${LEGACY_UNIT} did not start again."
   fi
-  die "baristaos did not stay active and answer the health check. smart-espresso was not disabled."
+  die "baristaos did not stay active and answer the health check. ${LEGACY_UNIT} was not disabled."
 }
 
 main() {
@@ -666,6 +712,7 @@ main() {
   if [[ -e "${home}/.baristaos.partial" ]]; then
     die "${home}/.baristaos.partial is left from a move that did not finish. Check it, remove it, and re-run. No service was stopped."
   fi
+  warn_lookalike_units
   stop_legacy_writer
   stop_baristaos_for_move
   migrate_legacy_state "${user}" "${home}"
@@ -673,6 +720,9 @@ main() {
   write_env_file
   groups_line="$(supplementary_groups "${user}")"
   write_unit "${user}" "${groups_line}"
+  if [[ "${BARISTAOS_FAIL_AFTER:-}" == "unit" ]]; then
+    die "BARISTAOS_FAIL_AFTER=unit. Stopping here so the previous baristaos unit can be restored."
+  fi
   enable_service
   log "Done. Saved state stays in ${home}/.baristaos."
 }

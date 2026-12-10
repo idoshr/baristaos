@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Real arm/v7 userspace. Builds cbor2 with the C extension forced off,
-# in a clean venv, with the Pi extras installed.
+# Real arm/v7 userspace. Builds cbor2 from source with the C extension
+# forced off, in a clean venv, with the Pi extras installed.
 set -euo pipefail
 
 if [[ "$(uname -m)" != "armv7l" ]]; then
@@ -18,8 +18,15 @@ export UV_LINK_MODE=copy
 uv python install 3.13
 uv venv /tmp/v --python 3.13
 
-cd /src
-git config --global --add safe.directory /src || true
+# /src is mounted read-only. setuptools_scm writes baristaos/_version.py
+# into the tree, so the editable install runs from a writable copy.
+# SETUPTOOLS_SCM_PRETEND_VERSION is CI-only. The installer does not set it
+# when the checkout has git history.
+rm -rf /tmp/src
+mkdir -p /tmp/src
+cp -a /src/. /tmp/src/
+cd /tmp/src
+export SETUPTOOLS_SCM_PRETEND_VERSION="${SETUPTOOLS_SCM_PRETEND_VERSION:-0.0.0}"
 export CBOR2_BUILD_C_EXTENSION=0
 uv pip install --python /tmp/v/bin/python --no-binary cbor2 -e ".[pi,dht]"
 
@@ -30,7 +37,8 @@ import cbor2
 spec = importlib.util.find_spec("_cbor2")
 if spec is not None:
     raise SystemExit("cbor2 C extension was built: %s" % spec.origin)
-print("cbor2", getattr(cbor2, "__version__", "unknown"), "pure python")
+print("CBOR2_IMPORT_OK", getattr(cbor2, "__version__", "unknown"))
+print("CBOR2_NO_C_EXTENSION")
 PY
 
 printf 'ci_cbor_armv7: cbor2 installed from the Pi extras without the C extension\n'

@@ -1,5 +1,9 @@
 name: Installer
 
+defaults:
+  run:
+    shell: bash --noprofile --norc -eo pipefail {0}
+
 on:
   push:
     branches:
@@ -49,11 +53,20 @@ jobs:
           platforms: arm
       - name: Build cbor2 without its C extension
         run: |
+          set -o pipefail
           mkdir -p install-logs
+          # stderr joins the pipe so a build failure is in the log tee writes.
           docker run --rm --platform linux/arm/v7 \
             -v "$GITHUB_WORKSPACE:/src:ro" \
             debian:bookworm \
-            bash /src/scripts/ci_cbor_armv7.sh | tee install-logs/cbor-armv7.log
+            bash /src/scripts/ci_cbor_armv7.sh 2>&1 | tee install-logs/cbor-armv7.log
+          grep -q 'CBOR2_IMPORT_OK' install-logs/cbor-armv7.log
+          grep -q 'CBOR2_NO_C_EXTENSION' install-logs/cbor-armv7.log
+          grep -q 'ci_cbor_armv7: cbor2 installed from the Pi extras without the C extension' install-logs/cbor-armv7.log
+          if grep -q 'Failed to build' install-logs/cbor-armv7.log; then
+            echo "armv7 log contains a build failure"
+            exit 1
+          fi
       - name: Upload armv7 log
         if: always()
         uses: actions/upload-artifact@v4

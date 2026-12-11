@@ -187,3 +187,115 @@ TEST_CASE("a short low-head pump event is a flush, not a shot") {
   pour(machine, clock, total, 10, 0.5, 0.2, 1.2, 0.0);
   CHECK(machine.saved().size() == 1);
 }
+
+namespace {
+
+// Pulse path: the meter's lifetime count goes on every reading, like the
+// firmware loop. Pulses are whole; the remainder carries to the next step.
+struct Meter {
+  double ml_per_pulse = 1000.0 / 5880.0;
+  double carry = 0.0;
+  int64_t pulses = 0;
+};
+
+void pour_pulses(barista::Machine& machine, Clock& clock, Meter& meter, int steps, double step,
+                 double head, double boiler, double flow) {
+  for (int i = 0; i < steps; ++i) {
+    clock.advance(step);
+    meter.carry += flow * step / meter.ml_per_pulse;
+    const auto whole = static_cast<int64_t>(meter.carry);
+    meter.carry -= static_cast<double>(whole);
+    meter.pulses += whole;
+    barista::Reading reading;
+    reading.head_bar = head;
+    reading.boiler_bar = boiler;
+    reading.flow_mls = flow;
+    reading.pulses = meter.pulses;
+    reading.ml_per_pulse = meter.ml_per_pulse;
+    reading.total_ml = static_cast<double>(meter.pulses) * meter.ml_per_pulse;
+    machine.update(clock.now(), reading);
+  }
+}
+
+}  // namespace
+
+// The expected values below are what MachineStateClassifier on main saves
+// for the same samples (pulses at the same instants).
+
+TEST_CASE("head that rises after the pump stops does not lift a flush into a shot") {
+  barista::Machine machine;
+  Clock clock;
+  double total = 0.0;
+  pour(machine, clock, total, 10, 0.5, 0.0, 1.2, 0.0);
+  pour(machine, clock, total, 9, 0.5, 2.7, 1.2, 3.0);
+  // Pump off, group still charged and rising. Not part of the pour.
+  pour(machine, clock, total, 4, 0.5, 3.2, 1.2, 0.0);
+  pour(machine, clock, total, 10, 0.5, 0.2, 1.2, 0.0);
+  CHECK(machine.saved().empty());
+}
+
+TEST_CASE("the flush clock includes the debounce before the shot opened") {
+  barista::Machine machine;
+  Clock clock;
+  double total = 0.0;
+  pour(machine, clock, total, 10, 0.5, 0.0, 1.2, 0.0);
+  // 5.5 s of flow: 4.0 s on the shot timer plus 1.0 s of debounce.
+  pour(machine, clock, total, 11, 0.5, 2.7, 1.2, 3.0);
+  pour(machine, clock, total, 10, 0.5, 0.2, 1.2, 0.0);
+  REQUIRE(machine.saved().size() == 1);
+  CHECK(machine.saved()[0].seconds == doctest::Approx(4.0));
+  CHECK(machine.saved()[0].ml == doctest::Approx(12.0));
+}
+
+TEST_CASE("pulse path counts the pulses that opened the shot") {
+  barista::Machine machine;
+  Clock clock;
+  Meter meter;
+  pour_pulses(machine, clock, meter, 50, 0.1, 0.0, 1.2, 0.0);
+  pour_pulses(machine, clock, meter, 280, 0.1, 9.0, 1.2, 1.36);
+  pour_pulses(machine, clock, meter, 50, 0.1, 0.2, 1.2, 0.0);
+  REQUIRE(machine.saved().size() == 1);
+  CHECK(machine.saved()[0].seconds == doctest::Approx(27.7));
+  CHECK(machine.saved()[0].ml == doctest::Approx(37.9));
+}
+
+TEST_CASE("pulse path: a short low-head shot is saved, a short flush is not") {
+  barista::Machine machine;
+  Clock clock;
+  Meter meter;
+  pour_pulses(machine, clock, meter, 50, 0.1, 0.0, 1.2, 0.0);
+  pour_pulses(machine, clock, meter, 40, 0.1, 2.5, 1.2, 5.6);
+  pour_pulses(machine, clock, meter, 50, 0.1, 0.2, 1.2, 0.0);
+  CHECK(machine.saved().empty());
+  pour_pulses(machine, clock, meter, 55, 0.1, 2.7, 1.2, 3.0);
+  pour_pulses(machine, clock, meter, 50, 0.1, 0.2, 1.2, 0.0);
+  REQUIRE(machine.saved().size() == 1);
+  CHECK(machine.saved()[0].seconds == doctest::Approx(5.4));
+  CHECK(machine.saved()[0].ml == doctest::Approx(16.5));
+}
+
+TEST_CASE("a pause that keeps the head charged is one shot on the pulse path") {
+  barista::Machine machine;
+  Clock clock;
+  Meter meter;
+  pour_pulses(machine, clock, meter, 50, 0.1, 0.0, 1.2, 0.0);
+  pour_pulses(machine, clock, meter, 30, 0.1, 4.0, 1.2, 1.0);
+  pour_pulses(machine, clock, meter, 30, 0.1, 4.0, 1.2, 0.0);
+  pour_pulses(machine, clock, meter, 200, 0.1, 9.0, 1.2, 1.3);
+  pour_pulses(machine, clock, meter, 50, 0.1, 0.2, 1.2, 0.0);
+  REQUIRE(machine.saved().size() == 1);
+  CHECK(machine.saved()[0].seconds == doctest::Approx(22.6));
+  CHECK(machine.saved()[0].ml == doctest::Approx(28.9));
+}
+
+TEST_CASE("a state stuck on brewing keeps the curve bounded") {
+  barista::Machine machine;
+  Clock clock;
+  double total = 0.0;
+  pour(machine, clock, total, 10, 0.5, 0.0, 1.2, 0.0);
+  // An hour of chattering flow at 10 Hz with the head above brew band.
+  pour(machine, clock, total, 36000, 0.1, 2.3, 1.2, 0.6);
+  CHECK(machine.state() == barista::MachineState::Brewing);
+  CHECK(machine.curve().size() <= static_cast<size_t>(barista::MAX_CURVE_POINTS));
+  CHECK(machine.curve().front().t == doctest::Approx(0.0));
+}

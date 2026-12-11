@@ -24,8 +24,9 @@ constexpr const char* kTag = "sensors";
 constexpr int kPulsesPerLitre = 5880;
 
 // TODO(hardware): per-transducer calibration. These are the plan's nominal
-// 0.5–4.5 V ratiometric ends, not a measured zero. The ADS1115 runs at
-// 5 V on the I2C terminal, so inputs up to 5 V are inside its limits.
+// 0.5–4.5 V ratiometric ends, not a measured zero. With the I2C
+// terminal's VOUT set to 5 V (firmware/README.md), the ADS1115 runs at
+// 5 V and inputs up to 5 V are inside its limits. At 3.3 V they are not.
 constexpr float kVoltageMin = 0.5f;
 constexpr float kVoltageMax = 4.5f;
 constexpr float kHeadFullScaleBar = 20.0f;  // 0–2 MPa head transducer
@@ -35,7 +36,6 @@ i2c_master_dev_handle_t adc = nullptr;
 pcnt_unit_handle_t counter = nullptr;
 int last_pulses = 0;
 int64_t pulses_seen = 0;
-float total_ml = 0;
 constexpr int64_t kWindowUs = 1000000;
 constexpr int kMarks = 32;
 struct Mark {
@@ -167,8 +167,7 @@ Flow sensors_read_flow() {
   if (delta < 0) delta += 30000;
   last_pulses = pulses;
   pulses_seen += delta;
-  const float ml_per_pulse = 1000.0f / kPulsesPerLitre;
-  total_ml += static_cast<float>(delta) * ml_per_pulse;
+  const double ml_per_pulse = 1000.0 / kPulsesPerLitre;
   const Mark base = window_base(now);
   note_mark(now, pulses_seen);
   const int64_t in_window = pulses_seen - base.pulses;
@@ -177,7 +176,9 @@ Flow sensors_read_flow() {
   if (span > 0) {
     out.ml_per_s = static_cast<float>(in_window * ml_per_pulse / span);
   }
-  out.total_ml = total_ml;
+  out.total_ml = static_cast<double>(pulses_seen) * ml_per_pulse;
+  out.pulses = pulses_seen;
+  out.ml_per_pulse = ml_per_pulse;
   out.ok = true;
   return out;
 #endif

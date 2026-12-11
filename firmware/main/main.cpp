@@ -12,7 +12,6 @@
 #include "freertos/task.h"
 #include "lvgl.h"
 
-#include <algorithm>
 #include <cstdio>
 
 namespace {
@@ -38,8 +37,14 @@ bool lvgl_attach_panel(esp_lcd_panel_handle_t panel) {
   constexpr size_t kBytes = BARISTA_LCD_H_RES * kLines * sizeof(uint16_t);
   void* first = heap_caps_malloc(kBytes, MALLOC_CAP_SPIRAM);
   void* second = heap_caps_malloc(kBytes, MALLOC_CAP_SPIRAM);
-  lv_display_t* display = lv_display_create(BARISTA_LCD_H_RES, BARISTA_LCD_V_RES);
-  if (first == nullptr || second == nullptr || display == nullptr) return false;
+  lv_display_t* display =
+      first && second ? lv_display_create(BARISTA_LCD_H_RES, BARISTA_LCD_V_RES) : nullptr;
+  if (display == nullptr) {
+    // Headless from here on: release whatever did allocate.
+    heap_caps_free(first);
+    heap_caps_free(second);
+    return false;
+  }
   lv_display_set_user_data(display, panel);
   lv_display_set_flush_cb(display, lvgl_flush);
   lv_display_set_buffers(display, first, second, kBytes, LV_DISPLAY_RENDER_MODE_PARTIAL);
@@ -138,6 +143,7 @@ extern "C" void app_main(void) {
     lv_init();
     if (!lvgl_attach_panel(barista::display_panel())) {
       ESP_LOGW(kTag, "LVGL display buffers did not allocate, running headless");
+      barista::display_stop();
       screen = false;
     }
   }
@@ -168,12 +174,11 @@ extern "C" void app_main(void) {
       reading.boiler_bar = pressure.boiler_bar;
     }
     if (flow.ok) {
-      // Same gate as MachineStateClassifier._gate_flow: two pulses inside
-      // the window are flow, even before the rate catches up; none is none.
-      reading.flow_from_pulses = flow.window_pulses >= barista::BREW_PULSE_COUNT;
-      reading.flow_mls = reading.flow_from_pulses
-                             ? std::max<double>(flow.ml_per_s, barista::BREW_FLOW_MLS)
-                             : 0.0;
+      // The core gates flow on the pulse window (MachineStateClassifier.
+      // _gate_flow) and times the shot from the pulses, like the Pi.
+      reading.flow_mls = flow.ml_per_s;
+      reading.pulses = flow.pulses;
+      reading.ml_per_pulse = flow.ml_per_pulse;
       last_total_ml = flow.total_ml;
     }
     // A failed read keeps the last total, so it is not a volume of zero.

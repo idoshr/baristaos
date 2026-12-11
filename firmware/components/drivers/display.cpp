@@ -34,12 +34,14 @@ esp_err_t write_cached(i2c_master_dev_handle_t device, uint8_t value) {
   return i2c_master_transmit(device, &value, 1, 50);
 }
 
+// Both writes are attempted even if the first fails, as before. The first
+// error is returned.
 esp_err_t ch422_write(const Ch422PanelConfig& config) {
-  esp_err_t err = cached_device(kCh422SetSys, &ch422_sys);
-  if (err == ESP_OK) err = write_cached(ch422_sys, config.sys);
-  if (err == ESP_OK) err = cached_device(kCh422WriteIo, &ch422_io);
-  if (err == ESP_OK) err = write_cached(ch422_io, config.io);
-  return err;
+  esp_err_t sys = cached_device(kCh422SetSys, &ch422_sys);
+  if (sys == ESP_OK) sys = write_cached(ch422_sys, config.sys);
+  esp_err_t io = cached_device(kCh422WriteIo, &ch422_io);
+  if (io == ESP_OK) io = write_cached(ch422_io, config.io);
+  return sys != ESP_OK ? sys : io;
 }
 
 bool answers(uint8_t addr) {
@@ -126,12 +128,29 @@ esp_err_t display_start() {
   // Same bus as the ADS1115. Creating I2C_NUM_0 again fails.
   // IO_OE is global, so DI0 and DI1 are outputs in this mode and are
   // not read. See ch422g.hpp.
-  if (i2c_bus_start() == ESP_OK && i2c_bus() != nullptr &&
-      ch422_write(ch422_panel_on()) == ESP_OK) {
-    ESP_LOGI(kTag, "CH422G panel outputs on the shared I2C bus; DI pins are not inputs");
+  // Without this write the backlight stays off, so the screen would be
+  // dark: report it and release the panel so main runs headless.
+  err = i2c_bus_start();
+  if (err == ESP_OK && i2c_bus() == nullptr) err = ESP_ERR_INVALID_STATE;
+  if (err == ESP_OK) err = ch422_write(ch422_panel_on());
+  if (err != ESP_OK) {
+    ESP_LOGW(kTag, "CH422G panel-on write failed (%s); backlight is off", esp_err_to_name(err));
+    esp_lcd_panel_del(panel);
+    panel = nullptr;
+    return err;
   }
+  ESP_LOGI(kTag, "CH422G panel outputs on the shared I2C bus; DI pins are not inputs");
   ESP_LOGI(kTag, "RGB panel %dx%d", BARISTA_LCD_H_RES, BARISTA_LCD_V_RES);
   return ESP_OK;
+}
+
+void display_stop() {
+  // Backlight off, touch out of reset, TF card still deselected.
+  if (i2c_bus() != nullptr) ch422_write(ch422_touch_released());
+  if (panel != nullptr) {
+    esp_lcd_panel_del(panel);
+    panel = nullptr;
+  }
 }
 
 esp_lcd_panel_handle_t display_panel() { return panel; }

@@ -81,10 +81,17 @@ where the wiki does not name the net. The URLs are at the top of this file.
   shifter is required for that connector.
 - The ADS1115 in this firmware uses the ±6.144 V PGA (config
   PGA[2:0] = 000). A 0.5–4.5 V signal fits in that code range, so
-  there is no divider. The ADS1115 is powered at 5 V from the I2C
-  terminal's VOUT, so inputs are fine up to 5 V. TI ADS1115
-  datasheet (SBAS444), Absolute Maximum Ratings: GND−0.3 V to
-  VDD+0.3 V, which is 5.3 V at that supply.
+  there is no divider. The ADS1115 is powered from the I2C
+  terminal's VOUT, which must be set to 5 V. Inputs are then fine
+  up to 5 V. TI ADS1115 datasheet (SBAS444), Absolute Maximum
+  Ratings: GND−0.3 V to VDD+0.3 V, which is 5.3 V at that supply.
+- **Before connecting the transducers:** wiki overview item 14 says
+  VOUT is 5 V or 3.3 V, chosen by an on-board resistor. Power the
+  board, measure VOUT to GND at the I2C terminal, and only connect
+  the 0.5–4.5 V signals if it reads 5 V. At 3.3 V the inputs'
+  limit is 3.6 V and a 4.5 V signal can damage the converter: move
+  the resistor to 5 V, or add a divider and change the voltage ends
+  in `sensors.cpp`.
 - TF card SPI is GPIO11 MOSI, GPIO12 SCK, GPIO13 MISO, with CS on
   CH422G EXIO4. Wiki, Pinouts, "TF card interface". The schematic
   shows 0 ohm R106, R107 and R108 in series on MOSI, SCK and MISO,

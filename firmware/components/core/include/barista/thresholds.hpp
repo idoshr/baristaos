@@ -27,5 +27,10 @@ static constexpr double SHOT_VENT_BAR = 0.5;
 static constexpr double SHOT_MERGE_SECONDS = 10.0;
 static constexpr int BREW_PULSE_COUNT = 2;
 static constexpr double BREW_PULSE_WINDOW = 1.0;
+// Pulse gaps longer than this are pauses and stay out of the shot seconds.
+static constexpr double FLOW_GAP_SECONDS = 1.0;
+// Points kept on an open shot's curve. Past this the curve is thinned to
+// every other point, so a state stuck on brewing cannot exhaust the heap.
+static constexpr int MAX_CURVE_POINTS = 1200;
 
 }  // namespace barista

@@ -1,0 +1,56 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/idoshr/baristaos/contracts/shot.v1.schema.json",
+  "title": "Saved shot",
+  "description": "One shot as stored in shot_history.json and returned by GET /api/shots/{id}. The Pi and BaristaOS Lite share this shape so the dashboard does not change.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "id",
+    "started_at",
+    "seconds",
+    "ml",
+    "peak_head_bar",
+    "peak_boiler_bar",
+    "peak_flow_mls",
+    "samples"
+  ],
+  "properties": {
+    "id": { "type": "integer", "minimum": 1 },
+    "started_at": { "type": "string", "minLength": 1 },
+    "seconds": { "type": "number", "minimum": 0 },
+    "ml": { "type": "number", "minimum": 0 },
+    "peak_head_bar": { "type": ["number", "null"] },
+    "peak_boiler_bar": { "type": ["number", "null"] },
+    "peak_flow_mls": { "type": ["number", "null"] },
+    "clock_synced": { "type": "boolean" },
+    "simulated": { "type": "boolean" },
+    "volume_suspect": {
+      "type": "boolean",
+      "description": "Derived when the shot is served: the volume or a sustained high pour is not plausible for an espresso. Not stored on the record."
+    },
+    "dose": { "type": ["number", "null"] },
+    "bean": { "type": ["string", "null"] },
+    "grind": { "type": ["string", "null"] },
+    "note": { "type": ["string", "null"] },
+    "rating": { "type": ["integer", "null"] },
+    "samples": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["t", "head_bar", "boiler_bar", "flow_mls"],
+        "properties": {
+          "t": { "type": "number", "minimum": 0 },
+          "head_bar": { "type": ["number", "null"] },
+          "boiler_bar": { "type": ["number", "null"] },
+          "flow_mls": { "type": ["number", "null"] },
+          "filled": {
+            "type": "boolean",
+            "description": "Present and true on a point that repeats the last reading across a stall or up to the closing instant. Not an observation."
+          }
+        }
+      }
+    }
+  }
+}

@@ -4,6 +4,11 @@ from time import localtime, monotonic
 from typing import Any, Callable, Optional
 
 from baristaos.shot_history import ShotHistory
+from baristaos.volume_guard import (
+    SUSPECT_HOLD_SECONDS,
+    SUSPECT_VOLUME_ML,
+    reading_is_high,
+)
 
 
 class MachineState:
@@ -49,9 +54,10 @@ class MachineStateClassifier:
 
     * a shot (``brewing``) needs brew-band head pressure and flow that has
       stayed above ``brew_flow_mls`` for ``flow_brew_debounce_seconds``, and
-      the boiler already in the ready band. Head pressure with no flow is
-      never a shot: on a heat exchanger that pressure climbs on its own
-      while the machine heats;
+      the boiler already in the ready band when it opens (a running shot is
+      not stopped by the boiler sagging under the draw). Head pressure with
+      no flow is never a shot: on a heat exchanger that pressure climbs on
+      its own while the machine heats;
     * flow while the boiler is still below ``ready_min_bar`` is the power-on
       fill. The state stays heating and no shot is opened. The water still
       counts in the tank, because the tank follows the flow meter, not the
@@ -260,6 +266,10 @@ class MachineStateClassifier:
         self._flow_sensor: Any = None
         self._shot_pulse_from: Optional[float] = None
         self._last_shot: Optional[dict] = None
+        # Live "this volume cannot be an espresso" flag. Cleared when the
+        # open pour and the previous saved volume are both plausible.
+        self._high_flow_since: Optional[float] = None
+        self._volume_suspect = False
         # Newest last; a short memory of recent pulls so the dashboard can
         # show whether the machine (or the grinder) is drifting.
         self._shot_history: list[dict] = []
@@ -270,6 +280,7 @@ class MachineStateClassifier:
         self._today_stamp = localtime()[:3]
         self._shots_today = 0
         self._ml_today = 0.0
+        self._omitted_ml_today = 0.0
         self._restore_today_from_history()
 
     def update(
@@ -295,12 +306,17 @@ class MachineStateClassifier:
         """
         now = monotonic()
         if self.shot_history is not None and self.shot_history.observe_clock():
-            shots, ml = self.shot_history.totals_on_local_day(localtime()[:3])
+            shots, ml, omitted = self.shot_history.totals_on_local_day(localtime()[:3])
             with self._lock:
                 self._today_stamp = localtime()[:3]
                 self._shots_today = shots
                 self._ml_today = ml
+                self._omitted_ml_today = omitted
         reported_flow = flow_mls
+        # Pulses only count on a sample that carries the meter. A failed flow
+        # read passes none, and a flag left over from the last good sample
+        # would keep static head pressure reading as a shot for good.
+        self._flow_from_pulses = False
         if flow_sensor is not None:
             self._flow_sensor = flow_sensor
             flow_mls = self._gate_flow(now, flow_mls)
@@ -391,6 +407,7 @@ class MachineStateClassifier:
 
             if self._shot_pulse_from is not None:
                 self._shot_seconds, self._shot_ml = self._measure_pulses(now)
+            self._note_volume_suspect(now, head_bar, reported_flow)
 
             state = self.state
 
@@ -406,9 +423,10 @@ class MachineStateClassifier:
         """Set the daily tally from shots stamped on the current local day."""
         if self.shot_history is None:
             return
-        shots, ml = self.shot_history.totals_on_local_day(self._today_stamp)
+        shots, ml, omitted = self.shot_history.totals_on_local_day(self._today_stamp)
         self._shots_today = shots
         self._ml_today = ml
+        self._omitted_ml_today = omitted
 
     def close_open_pull(self) -> None:
         """Commit a qualifying open pull, or abandon one that is not a shot.
@@ -432,6 +450,7 @@ class MachineStateClassifier:
             self._today_stamp = today
             self._shots_today = 0
             self._ml_today = 0.0
+            self._omitted_ml_today = 0.0
 
     def _update_boiler_rate(self, boiler_bar: Optional[float], now: float) -> None:
         """Track the boiler's rate of change (bar/s) with light smoothing."""
@@ -464,8 +483,13 @@ class MachineStateClassifier:
         head_brewing = head_bar is not None and head_bar >= self.brew_head_bar
         # A boiler that is not fitted does not block a shot. A boiler that
         # is fitted and still below ready pressure does: that is warm-up
-        # or the power-on fill, not a shot.
-        boiler_ready = boiler_bar is None or boiler_bar >= self.ready_min_bar
+        # or the power-on fill, not a shot. Only for opening one: a shot
+        # already running keeps going while the boiler sags under the draw.
+        boiler_ready = (
+            boiler_bar is None
+            or boiler_bar >= self.ready_min_bar
+            or self.state == MachineState.BREWING
+        )
         # Head pressure on its own is never a shot. The power-on fill has
         # real flow and a few bar at the head, but the boiler is still cold.
         if sustained and head_brewing and boiler_ready:
@@ -633,6 +657,27 @@ class MachineStateClassifier:
         seconds = sensor.flowing_seconds(start, now, self.flow_gap_seconds)
         return seconds, ml
 
+    def _note_volume_suspect(self, now: float, head_bar, flow_mls) -> None:
+        """Latch the live flag from a sustained pour or an implausible volume."""
+        if reading_is_high(flow_mls, head_bar):
+            if self._high_flow_since is None:
+                self._high_flow_since = now
+            held = now - self._high_flow_since >= SUSPECT_HOLD_SECONDS
+        else:
+            self._high_flow_since = None
+            held = False
+        open_ml = self._shot_ml if self._shot_start is not None else 0.0
+        last_ml = 0.0
+        if self._last_shot is not None:
+            last_value = self._last_shot.get("ml")
+            if isinstance(last_value, (int, float)) and not isinstance(
+                last_value, bool
+            ):
+                last_ml = float(last_value)
+        self._volume_suspect = bool(
+            held or open_ml > SUSPECT_VOLUME_ML or last_ml > SUSPECT_VOLUME_ML
+        )
+
     def _take_shot_outcome(self, now: float) -> tuple:
         """Decide whether the open pull is a shot. Does not clear it."""
         if self._shot_pulse_from is not None:
@@ -654,7 +699,14 @@ class MachineStateClassifier:
         if len(self._shot_history) > self.SHOT_HISTORY_MAX:
             del self._shot_history[: len(self._shot_history) - self.SHOT_HISTORY_MAX]
         self._shots_today += 1
-        self._ml_today += self._shot_ml
+        suspect = (
+            self.shot_history is not None
+            and self.shot_history.open_volume_suspect(self._shot_ml)
+        )
+        if suspect:
+            self._omitted_ml_today += self._shot_ml
+        else:
+            self._ml_today += self._shot_ml
         return ("commit", self._last_shot["seconds"], self._last_shot["ml"])
 
     def _on_state_change(
@@ -788,5 +840,8 @@ class MachineStateClassifier:
                 "today": {
                     "shots": self._shots_today,
                     "ml": round(self._ml_today, 1),
+                    "omitted_ml": round(self._omitted_ml_today, 1),
+                    "volume_unreliable": self._omitted_ml_today > 0,
                 },
+                "volume_suspect": self._volume_suspect,
             }

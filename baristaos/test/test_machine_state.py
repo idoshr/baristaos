@@ -272,3 +272,72 @@ class TestMachineStateClassifier(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestPulseGatedShots(unittest.TestCase):
+    """The real app passes the flow meter, so pulses decide that water moves."""
+
+    def setUp(self):
+        from baristaos.analog_sensor.analog_sensor import ADCInterface
+        from baristaos.analog_sensor.water_flow_sensor import WaterFlowAnalogSensor
+
+        class IdleADC(ADCInterface):
+            def read(self):
+                return 0.0
+
+            @property
+            def voltage(self):
+                return 0.0
+
+        self.clock = FakeClock()
+        patcher = mock.patch("baristaos.machine_state.monotonic", self.clock)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.meter = WaterFlowAnalogSensor(
+            adc=IdleADC(), name="Brew", pulses_per_liter=5880
+        )
+        self.classifier = MachineStateClassifier()
+
+    def tick(self, head, boiler, pulses=0, failed=False, step=0.1):
+        self.clock.advance(step)
+        for _ in range(pulses):
+            self.meter._note_pulse(self.clock.now)
+        if failed:
+            # What the app passes when the flow read fails.
+            return self.classifier.update(head, boiler, None, None, flow_sensor=None)
+        total = self.meter.pulses * 1000.0 / self.meter.pulses_per_liter
+        return self.classifier.update(
+            head, boiler, 1.2 if pulses else 0.0, total, flow_sensor=self.meter
+        )
+
+    def test_a_failed_flow_read_does_not_keep_static_head_as_a_shot(self):
+        # A heat exchanger idles with the head at pump level.
+        for _ in range(30):
+            self.tick(9.5, 1.2)
+        for _ in range(20):
+            self.assertIsNotNone(self.tick(9.5, 1.2, pulses=12))
+        self.assertEqual(self.classifier.state, MachineState.BREWING)
+        # The meter fails. Pressure with no known flow is not a shot.
+        for _ in range(40):
+            state = self.tick(9.5, 1.2, failed=True)
+        self.assertEqual(state, MachineState.READY)
+
+    def test_a_running_shot_keeps_going_while_the_boiler_sags(self):
+        for _ in range(30):
+            self.tick(9.5, 0.85)
+        # The meter needs two pulses in its window before water counts.
+        for _ in range(3):
+            self.tick(9.5, 0.85, pulses=1)
+        self.assertEqual(self.classifier.state, MachineState.BREWING)
+        seen = set()
+        for index in range(300):
+            boiler = 0.75 if 100 <= index < 160 else 0.85
+            seen.add(self.tick(9.5, boiler, pulses=1))
+        self.assertEqual(seen, {MachineState.BREWING})
+
+    def test_a_cold_boiler_still_stops_a_shot_from_opening(self):
+        for _ in range(30):
+            self.tick(2.4, 0.0)
+        for _ in range(30):
+            state = self.tick(3.0, 0.0, pulses=5)
+        self.assertEqual(state, MachineState.HEATING)

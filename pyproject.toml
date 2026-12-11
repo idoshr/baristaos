@@ -47,6 +47,9 @@ pi = [
   "gpiozero==1.6.2",
   "luma.core==2.4.1",
   "luma.oled==3.13.0",
+  # luma.core depends on cbor2. 6.x publishes no armv7 wheel and the
+  # source build needs Rust. Stay on 5.x, which still ships a wheel.
+  "cbor2<6",
   "adafruit-circuitpython-ads1x15==2.2.24",
   "adafruit-blinka==8.47.0",
 ]
@@ -60,6 +63,8 @@ ha = [
 test = [
   "pytest>=7.0",
   "pytest-cov>=4.0",
+  "jsonschema>=4.0",
+  "PyYAML>=6.0",
 ]
 
 [project.urls]

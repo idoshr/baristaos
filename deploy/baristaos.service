@@ -8,6 +8,9 @@ Type=notify
 NotifyAccess=main
 WatchdogSec=30
 # Point these at the checkout and the interpreter that has the deps.
+# Flow calibration is ~/.baristaos/flow.json for the service user
+# (pulses_per_liter). A reinstall must not delete that file.
+# FLOW_PULSES_PER_LITER overrides it for one process and does not replace it.
 WorkingDirectory=/opt/baristaos
 EnvironmentFile=-/etc/baristaos.env
 ExecStart=/usr/bin/python3 /opt/baristaos/main.py

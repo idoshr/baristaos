@@ -13,6 +13,9 @@ struct NowView {
   const char* detail;
   double head_bar;
   double boiler_bar;
+  // True when the last pressure read failed: the labels show dashes,
+  // not a measured 0.0 bar.
+  bool pressure_missing;
   double seconds;
   double flow_mls;
   double volume_ml;

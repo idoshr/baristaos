@@ -286,7 +286,11 @@ void now_screen_set(const NowView& view) {
     lv_obj_add_flag(label_summary, LV_OBJ_FLAG_HIDDEN);
   }
 
-  std::snprintf(line, sizeof(line), "Head  %.1f bar", view.head_bar);
+  if (view.pressure_missing) {
+    std::snprintf(line, sizeof(line), "Head  -- bar");
+  } else {
+    std::snprintf(line, sizeof(line), "Head  %.1f bar", view.head_bar);
+  }
   lv_label_set_text(label_head, line);
   const uint32_t head_color = view.brewing ? kInk : kIdle;
   lv_obj_set_style_text_color(label_head, lv_color_hex(head_color), 0);
@@ -296,7 +300,11 @@ void now_screen_set(const NowView& view) {
     lv_obj_remove_flag(label_idle, LV_OBJ_FLAG_HIDDEN);
   }
 
-  std::snprintf(line, sizeof(line), "Boiler  %.1f bar", view.boiler_bar);
+  if (view.pressure_missing) {
+    std::snprintf(line, sizeof(line), "Boiler  -- bar");
+  } else {
+    std::snprintf(line, sizeof(line), "Boiler  %.1f bar", view.boiler_bar);
+  }
   lv_label_set_text(label_boiler, line);
   if (view.brewing) {
     std::snprintf(line, sizeof(line), "Flow  %.1f ml/s", view.flow_mls);

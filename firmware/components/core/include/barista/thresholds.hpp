@@ -32,5 +32,8 @@ static constexpr double FLOW_GAP_SECONDS = 1.0;
 // Points kept on an open shot's curve. Past this the curve is thinned to
 // every other point, so a state stuck on brewing cannot exhaust the heap.
 static constexpr int MAX_CURVE_POINTS = 1200;
+// Saved shots kept in memory, like ShotHistory's SHOT_HISTORY_MAX on the Pi.
+// The serial log still gets one line per shot.
+static constexpr int MAX_SAVED_SHOTS = 12;
 
 }  // namespace barista

@@ -134,7 +134,17 @@ esp_err_t display_start() {
   if (err == ESP_OK && i2c_bus() == nullptr) err = ESP_ERR_INVALID_STATE;
   if (err == ESP_OK) err = ch422_write(ch422_panel_on());
   if (err != ESP_OK) {
-    ESP_LOGW(kTag, "CH422G panel-on write failed (%s); backlight is off", esp_err_to_name(err));
+    // One of the two writes may have landed and switched DISP on. Try to
+    // switch it off again, as display_stop() does, and say if that failed.
+    const esp_err_t off =
+        i2c_bus() != nullptr ? ch422_write(ch422_touch_released()) : ESP_ERR_INVALID_STATE;
+    if (off == ESP_OK) {
+      ESP_LOGW(kTag, "CH422G panel-on write failed (%s); backlight is off",
+               esp_err_to_name(err));
+    } else {
+      ESP_LOGE(kTag, "CH422G panel-on write failed (%s), backlight-off write failed (%s)",
+               esp_err_to_name(err), esp_err_to_name(off));
+    }
     esp_lcd_panel_del(panel);
     panel = nullptr;
     return err;

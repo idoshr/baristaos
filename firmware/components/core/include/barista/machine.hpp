@@ -63,7 +63,10 @@ class Machine {
   bool shot_open() const { return shot_start_.has_value(); }
   double shot_seconds() const { return shot_seconds_; }
   double shot_ml() const { return shot_ml_; }
+  // The newest shots only, oldest first; see MAX_SAVED_SHOTS.
   const std::vector<SavedShot>& saved() const { return saved_; }
+  // Every shot saved since boot, including those dropped from saved().
+  uint64_t saved_total() const { return saved_total_; }
   const std::vector<CurvePoint>& curve() const { return curve_; }
   // The curve of the newest saved shot. A flush or blip does not replace it.
   const std::vector<CurvePoint>& last_curve() const { return last_curve_; }
@@ -129,6 +132,7 @@ class Machine {
   std::optional<double> shot_pulse_last_t_;
 
   std::vector<SavedShot> saved_;
+  uint64_t saved_total_ = 0;
   std::vector<CurvePoint> curve_;
   std::vector<CurvePoint> last_curve_;
 };

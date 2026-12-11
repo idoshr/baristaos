@@ -1,6 +1,7 @@
 """The Pi's shot records and status payload match contracts/."""
 
 import importlib.util
+import inspect
 import json
 import re
 import unittest
@@ -79,7 +80,15 @@ class TestContracts(unittest.TestCase):
                 )
         dwell = re.search(r"DWELL_SECONDS = ([0-9.]+);", header)
         self.assertIsNotNone(dwell)
-        self.assertEqual(float(dwell.group(1)), 0.8)
+        default = (
+            inspect.signature(MachineStateClassifier)
+            .parameters["dwell_seconds"]
+            .default
+        )
+        self.assertEqual(float(dwell.group(1)), float(default))
+        kept = re.search(r"MAX_SAVED_SHOTS = ([0-9]+);", header)
+        self.assertIsNotNone(kept)
+        self.assertEqual(int(kept.group(1)), MachineStateClassifier.SHOT_HISTORY_MAX)
         self.assertIn("MIN_SHOT_SECONDS = 2.0;", header)
         source = (ROOT / "baristaos" / "machine_state.py").read_text()
         self.assertIn("self._shot_seconds >= 2.0", source)

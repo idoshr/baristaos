@@ -53,10 +53,15 @@ bool lvgl_attach_panel(esp_lcd_panel_handle_t panel) {
 
 // One JSON line per saved shot on the serial console. With no screen this
 // is the only output, and it is what a side-by-side run against the Pi reads.
-void log_new_shots(const barista::Machine& machine, size_t* logged) {
+// The core keeps only the newest shots, so count against its running
+// total; a shot that already fell out of that history was logged when new.
+void log_new_shots(const barista::Machine& machine, uint64_t* logged) {
   const auto& saved = machine.saved();
-  for (; *logged < saved.size(); ++*logged) {
-    const barista::SavedShot& shot = saved[*logged];
+  const uint64_t total = machine.saved_total();
+  const uint64_t oldest = total - saved.size();
+  if (*logged < oldest) *logged = oldest;
+  for (; *logged < total; ++*logged) {
+    const barista::SavedShot& shot = saved[static_cast<size_t>(*logged - oldest)];
     std::printf(
         "{\"event\":\"shot\",\"uptime_s\":%.1f,\"seconds\":%.1f,\"ml\":%.1f,"
         "\"peak_head_bar\":%.2f,\"peak_boiler_bar\":%.2f,\"peak_flow_mls\":%.2f}\n",
@@ -71,6 +76,7 @@ void push_view(const barista::Machine& machine, const barista::Pressures& pressu
   view.label = machine.label();
   view.head_bar = pressure.head_bar;
   view.boiler_bar = pressure.boiler_bar;
+  view.pressure_missing = !pressure.ok;
   const float flow_for_view = flow_mls;
   const bool brewing = machine.state() == barista::MachineState::Brewing;
   view.brewing = brewing;
@@ -97,12 +103,15 @@ void push_view(const barista::Machine& machine, const barista::Pressures& pressu
   // Between shots, the last saved shot's curve. The working curve can be
   // a flush or a blip that was not saved.
   const auto& points = brewing ? machine.curve() : machine.last_curve();
-  int count = static_cast<int>(points.size());
-  if (count > 480) count = 480;
-  const int start = static_cast<int>(points.size()) - count;
+  // More points than the chart holds: spread the picks over the whole
+  // shot, so the start of a long pull stays on the fixed time axis.
+  const size_t total = points.size();
+  const int count = static_cast<int>(total < 480 ? total : 480);
   for (int i = 0; i < count; ++i) {
-    curve[i].t = points[start + i].t;
-    curve[i].head_bar = points[start + i].head_bar;
+    const size_t pick = static_cast<size_t>(i);
+    const size_t index = total <= 480 ? pick : pick * (total - 1) / static_cast<size_t>(count - 1);
+    curve[i].t = points[index].t;
+    curve[i].head_bar = points[index].head_bar;
   }
   if (brewing) {
     view.live = curve;
@@ -164,7 +173,7 @@ extern "C" void app_main(void) {
 
   barista::Machine machine;
   double last_total_ml = 0.0;
-  size_t shots_logged = 0;
+  uint64_t shots_logged = 0;
   while (true) {
     const barista::Pressures pressure = barista::sensors_read_pressure();
     const barista::Flow flow = barista::sensors_read_flow();

@@ -299,3 +299,35 @@ TEST_CASE("a state stuck on brewing keeps the curve bounded") {
   CHECK(machine.curve().size() <= static_cast<size_t>(barista::MAX_CURVE_POINTS));
   CHECK(machine.curve().front().t == doctest::Approx(0.0));
 }
+
+TEST_CASE("only the newest shots stay in memory, and every one is counted") {
+  barista::Machine machine;
+  Clock clock;
+  Meter meter;
+  const int shots = barista::MAX_SAVED_SHOTS + 3;
+  pour_pulses(machine, clock, meter, 50, 0.1, 0.0, 1.2, 0.0);
+  for (int i = 0; i < shots; ++i) {
+    // Each pull a little longer, so the kept ones can be told apart.
+    pour_pulses(machine, clock, meter, 250 + i * 10, 0.1, 9.0, 1.2, 1.36);
+    pour_pulses(machine, clock, meter, 50, 0.1, 0.2, 1.2, 0.0);
+  }
+  CHECK(machine.saved_total() == static_cast<uint64_t>(shots));
+  REQUIRE(machine.saved().size() == static_cast<size_t>(barista::MAX_SAVED_SHOTS));
+  for (size_t i = 1; i < machine.saved().size(); ++i) {
+    CHECK(machine.saved()[i].seconds > machine.saved()[i - 1].seconds);
+  }
+  // The oldest kept shot is the fourth one poured.
+  CHECK(machine.saved()[0].seconds > 27.0);
+}
+
+TEST_CASE("the replay parser rejects what it cannot read exactly") {
+  using barista_json::Parser;
+  CHECK_THROWS(Parser("[2.5.0]").parse());
+  CHECK_THROWS(Parser("[1, 2] [3]").parse());
+  CHECK_THROWS(Parser("[01]").parse());
+  CHECK_THROWS(Parser("[\"\\x\"]").parse());
+  CHECK(Parser("[-0.5e1]").parse().a[0].n == doctest::Approx(-5.0));
+  const barista_json::Value keyed = Parser("{\"\\u0073equences\": 1}").parse();
+  CHECK(keyed.o.count("sequences") == 1);
+  CHECK(Parser("[\"\\u00e9\\ud83d\\ude00\"]").parse().a[0].s == "\xc3\xa9\xf0\x9f\x98\x80");
+}

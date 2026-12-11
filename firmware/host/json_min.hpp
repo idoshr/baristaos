@@ -30,6 +30,7 @@ class Parser {
     skip();
     Value value = read();
     skip();
+    if (i_ != text_.size()) throw std::runtime_error("unexpected data after the document");
     return value;
   }
 
@@ -113,25 +114,111 @@ class Parser {
     Value value;
     value.kind = Value::Kind::String;
     while (i_ < text_.size() && text_[i_] != '"') {
-      if (text_[i_] == '\\') ++i_;
-      value.s.push_back(text_[i_++]);
+      const char c = text_[i_++];
+      if (c != '\\') {
+        value.s.push_back(c);
+        continue;
+      }
+      if (i_ >= text_.size()) break;
+      const char e = text_[i_++];
+      switch (e) {
+        case '"': value.s.push_back('"'); break;
+        case '\\': value.s.push_back('\\'); break;
+        case '/': value.s.push_back('/'); break;
+        case 'b': value.s.push_back('\b'); break;
+        case 'f': value.s.push_back('\f'); break;
+        case 'n': value.s.push_back('\n'); break;
+        case 'r': value.s.push_back('\r'); break;
+        case 't': value.s.push_back('\t'); break;
+        case 'u': append_utf8(value.s, read_code_point()); break;
+        default: throw std::runtime_error("bad escape in string");
+      }
     }
     if (peek() != '"') throw std::runtime_error("unterminated string");
     ++i_;
     return value;
   }
 
+  unsigned read_hex4() {
+    if (i_ + 4 > text_.size()) throw std::runtime_error("short \\u escape");
+    unsigned code = 0;
+    for (int k = 0; k < 4; ++k) {
+      const char h = text_[i_++];
+      code <<= 4;
+      if (h >= '0' && h <= '9') {
+        code |= static_cast<unsigned>(h - '0');
+      } else if (h >= 'a' && h <= 'f') {
+        code |= static_cast<unsigned>(h - 'a' + 10);
+      } else if (h >= 'A' && h <= 'F') {
+        code |= static_cast<unsigned>(h - 'A' + 10);
+      } else {
+        throw std::runtime_error("bad \\u escape");
+      }
+    }
+    return code;
+  }
+
+  // After "\u": one code point, joining a surrogate pair.
+  unsigned read_code_point() {
+    const unsigned high = read_hex4();
+    if (high < 0xD800 || high > 0xDFFF) return high;
+    if (high > 0xDBFF || text_.compare(i_, 2, "\\u") != 0) {
+      throw std::runtime_error("lone surrogate in \\u escape");
+    }
+    i_ += 2;
+    const unsigned low = read_hex4();
+    if (low < 0xDC00 || low > 0xDFFF) throw std::runtime_error("lone surrogate in \\u escape");
+    return 0x10000 + ((high - 0xD800) << 10) + (low - 0xDC00);
+  }
+
+  static void append_utf8(std::string& out, unsigned code) {
+    if (code < 0x80) {
+      out.push_back(static_cast<char>(code));
+    } else if (code < 0x800) {
+      out.push_back(static_cast<char>(0xC0 | (code >> 6)));
+      out.push_back(static_cast<char>(0x80 | (code & 0x3F)));
+    } else if (code < 0x10000) {
+      out.push_back(static_cast<char>(0xE0 | (code >> 12)));
+      out.push_back(static_cast<char>(0x80 | ((code >> 6) & 0x3F)));
+      out.push_back(static_cast<char>(0x80 | (code & 0x3F)));
+    } else {
+      out.push_back(static_cast<char>(0xF0 | (code >> 18)));
+      out.push_back(static_cast<char>(0x80 | ((code >> 12) & 0x3F)));
+      out.push_back(static_cast<char>(0x80 | ((code >> 6) & 0x3F)));
+      out.push_back(static_cast<char>(0x80 | (code & 0x3F)));
+    }
+  }
+
+  bool digit() const { return std::isdigit(static_cast<unsigned char>(peek())) != 0; }
+
+  // JSON number grammar: -?(0|[1-9][0-9]*)(\.[0-9]+)?([eE][+-]?[0-9]+)?
   Value read_number() {
     const size_t start = i_;
     if (peek() == '-') ++i_;
-    while (i_ < text_.size() &&
-           (std::isdigit(static_cast<unsigned char>(text_[i_])) || text_[i_] == '.' ||
-            text_[i_] == 'e' || text_[i_] == 'E' || text_[i_] == '+' || text_[i_] == '-')) {
+    if (peek() == '0') {
       ++i_;
+    } else if (digit()) {
+      while (digit()) ++i_;
+    } else {
+      throw std::runtime_error("expected a value");
     }
+    if (peek() == '.') {
+      ++i_;
+      if (!digit()) throw std::runtime_error("bad number");
+      while (digit()) ++i_;
+    }
+    if (peek() == 'e' || peek() == 'E') {
+      ++i_;
+      if (peek() == '+' || peek() == '-') ++i_;
+      if (!digit()) throw std::runtime_error("bad number");
+      while (digit()) ++i_;
+    }
+    const std::string token = text_.substr(start, i_ - start);
+    size_t used = 0;
     Value value;
     value.kind = Value::Kind::Number;
-    value.n = std::stod(text_.substr(start, i_ - start));
+    value.n = std::stod(token, &used);
+    if (used != token.size()) throw std::runtime_error("bad number " + token);
     return value;
   }
 

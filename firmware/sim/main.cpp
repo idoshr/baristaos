@@ -8,9 +8,11 @@
 
 #include <cmath>
 #include <cstdio>
+#include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <sstream>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -46,6 +48,16 @@ std::vector<Sequence> load_sequences(const std::string& path) {
     Sequence sequence;
     sequence.name = item.at("name").s;
     for (const auto& row : item.at("samples").a) {
+      // [t, head_bar, boiler_bar, flow_mls], all numbers.
+      bool valid = row.kind == barista_json::Value::Kind::Array && row.a.size() == 4;
+      for (size_t i = 0; valid && i < 4; ++i) {
+        valid = row.a[i].kind == barista_json::Value::Kind::Number;
+      }
+      if (!valid) {
+        throw std::runtime_error("sequence " + sequence.name + ", row " +
+                                 std::to_string(sequence.samples.size()) +
+                                 ": expected four numbers");
+      }
       sequence.samples.push_back(Sample{row.a[0].n, row.a[1].n, row.a[2].n, row.a[3].n});
     }
     sequences.push_back(std::move(sequence));
@@ -146,7 +158,24 @@ void present(const char* label, const char* detail, bool brewing, bool heating, 
 int main(int argc, char** argv) {
   const std::string replay = argc > 1 ? argv[1] : "contracts/replay/appartamento_2026_12_08.json";
   const std::string out_dir = argc > 2 ? argv[2] : "/opt/cursor/artifacts";
-  const auto sequences = load_sequences(replay);
+  std::vector<Sequence> sequences;
+  try {
+    sequences = load_sequences(replay);
+  } catch (const std::exception& error) {
+    std::cerr << replay << ": " << error.what() << "\n";
+    return 1;
+  }
+  // Off, heating, warm-up and the shot, in that order.
+  if (sequences.size() < 4) {
+    std::cerr << replay << ": expected 4 sequences, found " << sequences.size() << "\n";
+    return 1;
+  }
+  std::error_code made;
+  std::filesystem::create_directories(out_dir, made);
+  if (made) {
+    std::cerr << out_dir << ": " << made.message() << "\n";
+    return 1;
+  }
 
   SDL_SetHint(SDL_HINT_RENDER_DRIVER, "software");
   lv_init();
@@ -224,6 +253,10 @@ int main(int argc, char** argv) {
   int last_count = 0;
   fill_curve(machine, last_curve, 480, &last_count);
 
+  if (machine.saved().empty()) {
+    std::cerr << "replay ended before a shot was saved, state " << machine.label() << "\n";
+    return 1;
+  }
   const barista::SavedShot& saved = machine.saved().back();
   present("Heating", heat_detail, false, true, heat_head, heat_boiler, 0, 0, 0, false, 0, 0,
           nullptr, 0, last_curve, last_count, out_dir + "/lite-now-heating");

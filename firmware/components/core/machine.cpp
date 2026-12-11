@@ -340,6 +340,10 @@ void Machine::take_shot_outcome() {
   shot.peak_boiler_bar = shot_peak_boiler_;
   shot.peak_flow_mls = shot_peak_flow_;
   saved_.push_back(shot);
+  ++saved_total_;
+  if (saved_.size() > static_cast<size_t>(MAX_SAVED_SHOTS)) {
+    saved_.erase(saved_.begin(), saved_.end() - MAX_SAVED_SHOTS);
+  }
   last_curve_ = curve_;
 }
 

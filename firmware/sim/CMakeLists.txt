@@ -17,6 +17,9 @@ set(LV_CONF_BUILD_DISABLE_DEMOS ON CACHE BOOL "" FORCE)
 FetchContent_MakeAvailable(lvgl)
 
 find_package(SDL2 REQUIRED)
+# LVGL compiles its own SDL driver, so it needs the SDL2 headers as well
+# when SDL2 is not installed under a system prefix.
+target_include_directories(lvgl PRIVATE ${SDL2_INCLUDE_DIRS})
 
 add_executable(now_sim
     main.cpp

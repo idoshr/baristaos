@@ -34,6 +34,10 @@ constexpr float kBoilerFullScaleBar = 5.0f;  // 0–0.5 MPa boiler transducer
 i2c_master_dev_handle_t adc = nullptr;
 #if BARISTA_FLOW_GPIO_ASSIGNED
 pcnt_unit_handle_t counter = nullptr;
+// Set only once the counter is running. A unit left half set up by a
+// failed start still answers pcnt_unit_get_count, so the handle alone
+// does not prove flow can be measured.
+bool flow_started = false;
 int last_pulses = 0;
 int64_t pulses_seen = 0;
 constexpr int64_t kWindowUs = 1000000;
@@ -133,7 +137,9 @@ esp_err_t sensors_start() {
   if (err != ESP_OK) return err;
   pcnt_unit_clear_count(counter);
   err = pcnt_unit_start(counter);
+  if (err != ESP_OK) return err;
   note_mark(esp_timer_get_time(), 0);
+  flow_started = true;
   ESP_LOGI(kTag, "ADS1115 on I2C 0x%02x, flow PCNT on GPIO%d", BARISTA_ADS1115_ADDR,
            BARISTA_PIN_FLOW);
   return err;
@@ -161,7 +167,7 @@ Flow sensors_read_flow() {
   return out;
 #else
   int pulses = 0;
-  if (pcnt_unit_get_count(counter, &pulses) != ESP_OK) return out;
+  if (!flow_started || pcnt_unit_get_count(counter, &pulses) != ESP_OK) return out;
   const int64_t now = esp_timer_get_time();
   int delta = pulses - last_pulses;
   if (delta < 0) delta += 30000;

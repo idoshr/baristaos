@@ -1,5 +1,7 @@
 #pragma once
 
+#include <cstdint>
+#include <deque>
 #include <optional>
 #include <string>
 #include <vector>
@@ -24,8 +26,15 @@ struct Reading {
   std::optional<double> boiler_bar;
   double flow_mls = 0.0;
   double total_ml = 0.0;
-  // True when a meter already saw two pulses inside one second.
+  // True when a meter already saw two pulses inside one second. Ignored
+  // when `pulses` is set: the core then gates flow itself.
   bool flow_from_pulses = false;
+  // Lifetime pulse count from the meter, when one is attached. Same role
+  // as the Python classifier's flow_sensor: the pulse window gates flow,
+  // and an open shot's seconds and volume come from the pulses, starting
+  // one pulse window before it opened.
+  std::optional<int64_t> pulses;
+  double ml_per_pulse = 0.0;
 };
 
 struct SavedShot {
@@ -68,6 +77,15 @@ class Machine {
   void take_shot_outcome();
   void clear_open_shot();
   void sample_curve(double now_s, const Reading& reading);
+  void note_pending_peak(const Reading& reading, double now_s);
+  void note_shot_head(const Reading& reading);
+  void begin_shot(double now_s, const Reading& reading);
+  double flush_seconds() const;
+  void note_pulses(double now_s, const Reading& reading);
+  int64_t pulses_within(double now_s, double window_s) const;
+  int64_t count_before(double instant_s) const;
+  void advance_pulse_clock(double t);
+  void measure_pulses();
 
   MachineState state_ = MachineState::Unknown;
   std::string candidate_;
@@ -90,6 +108,26 @@ class Machine {
   double shot_peak_flow_ = 0.0;
   bool shot_head_vented_ = false;
   std::optional<double> shot_suspended_at_;
+  // Head peak and flow onset seen while flow debounces, before a shot opens.
+  std::optional<double> pending_peak_head_;
+  std::optional<double> flow_onset_at_;
+
+  // Pulse path. A mark is one update() on which the count went up; all of
+  // that update's pulses take its time, so timing resolution is the loop
+  // period. Marks older than a few pulse windows are dropped.
+  struct PulseMark {
+    double t;
+    int64_t before;
+    int64_t count;
+  };
+  std::deque<PulseMark> pulse_marks_;
+  std::optional<int64_t> last_pulses_;
+  double ml_per_pulse_ = 0.0;
+  std::optional<double> shot_pulse_from_;
+  int64_t shot_pulse_base_ = 0;
+  double shot_pulse_seconds_ = 0.0;
+  std::optional<double> shot_pulse_last_t_;
+
   std::vector<SavedShot> saved_;
   std::vector<CurvePoint> curve_;
   std::vector<CurvePoint> last_curve_;

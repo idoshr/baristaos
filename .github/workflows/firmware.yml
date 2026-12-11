@@ -56,13 +56,15 @@ jobs:
         run: |
           . /opt/esp/idf/export.sh
           idf.py -C firmware set-target esp32s3 build
-      - name: Build with flow counting on
-        # Off by default, so the default build never compiles the PCNT path.
+      - name: Build with flow counting off and the screen forced on
+        # The default build has flow on and screen auto-detect, so this
+        # covers the other branches of both options.
         run: |
           . /opt/esp/idf/export.sh
-          printf 'CONFIG_BARISTA_FLOW_ON_TF=y\n' > "${RUNNER_TEMP}/flow.defaults"
+          printf '# CONFIG_BARISTA_FLOW_ON_TF is not set\nCONFIG_BARISTA_DISPLAY_ALWAYS=y\n' > "${RUNNER_TEMP}/flow.defaults"
           idf.py -C firmware -B "${RUNNER_TEMP}/build-flow" \
             -D SDKCONFIG="${RUNNER_TEMP}/build-flow/sdkconfig" \
             -D SDKCONFIG_DEFAULTS="${GITHUB_WORKSPACE}/firmware/sdkconfig.defaults;${RUNNER_TEMP}/flow.defaults" \
             set-target esp32s3 build
-          grep -q '^CONFIG_BARISTA_FLOW_ON_TF=y$' "${RUNNER_TEMP}/build-flow/sdkconfig"
+          grep -q '^# CONFIG_BARISTA_FLOW_ON_TF is not set$' "${RUNNER_TEMP}/build-flow/sdkconfig"
+          grep -q '^CONFIG_BARISTA_DISPLAY_ALWAYS=y$' "${RUNNER_TEMP}/build-flow/sdkconfig"

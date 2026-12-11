@@ -67,19 +67,29 @@
 // Wiki, Pinouts, "TF card interface". SD_CS is EXIO4, above.
 // Schematic: 0 ohm R106 (MOSI), R107 (SCK) and R108 (MISO), and 10k
 // R50, R49 and R48 on those nets. GPIO13 (MISO) is the flow-pulse
-// candidate because the TF interface already treats it as an input.
-// The option is off until that pin is accepted. See Kconfig.
+// input because the TF interface already treats it as an input.
+// On by default (BARISTA_FLOW_ON_TF). GPIO13 is 3.3 V only. See Kconfig.
 #define BARISTA_PIN_TF_MOSI 11
 #define BARISTA_PIN_TF_SCK 12
 #define BARISTA_PIN_TF_MISO 13
 
 #if __has_include("sdkconfig.h")
 #include "sdkconfig.h"
+#define BARISTA_HAS_SDKCONFIG 1
 #endif
 
+// Firmware: follows menuconfig, where the default is on. Host tests have
+// no sdkconfig.h and mirror that default.
+#if defined(BARISTA_HAS_SDKCONFIG)
 #if defined(CONFIG_BARISTA_FLOW_ON_TF) && CONFIG_BARISTA_FLOW_ON_TF
 #define BARISTA_FLOW_GPIO_ASSIGNED 1
-#define BARISTA_PIN_FLOW BARISTA_PIN_TF_MISO
 #else
 #define BARISTA_FLOW_GPIO_ASSIGNED 0
+#endif
+#else
+#define BARISTA_FLOW_GPIO_ASSIGNED 1
+#endif
+
+#if BARISTA_FLOW_GPIO_ASSIGNED
+#define BARISTA_PIN_FLOW BARISTA_PIN_TF_MISO
 #endif

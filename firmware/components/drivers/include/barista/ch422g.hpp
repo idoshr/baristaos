@@ -45,4 +45,19 @@ inline Ch422PanelConfig ch422_panel_on() {
   return Ch422PanelConfig{kCh422IoOe, io, false};
 }
 
+// First half of the touch reset used for screen detection: TP_RST low,
+// backlight off. SD_CS stays high so a card in the socket never drives
+// MISO, which is the flow input.
+inline Ch422PanelConfig ch422_touch_reset_hold() {
+  constexpr uint8_t io = static_cast<uint8_t>(kExioLcdRst | kExioSdCs);
+  return Ch422PanelConfig{kCh422IoOe, io, false};
+}
+
+// Second half: TP_RST released so the GT911 can answer, backlight still
+// off until the panel is known to be there.
+inline Ch422PanelConfig ch422_touch_released() {
+  constexpr uint8_t io = static_cast<uint8_t>(kExioTpRst | kExioLcdRst | kExioSdCs);
+  return Ch422PanelConfig{kCh422IoOe, io, false};
+}
+
 }  // namespace barista

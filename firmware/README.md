@@ -4,6 +4,9 @@ A second tier, not a replacement for the Pi version. This folder is the
 ESP-IDF firmware for the Waveshare ESP32-S3-Touch-LCD-4.3B. M1 is the
 shot timer and the Now screen. There is no Wi-Fi yet.
 
+Defaults: flow counting is on (GPIO13), and the screen starts only when
+it is detected. Both are under `idf.py menuconfig`, "BaristaOS Lite".
+
 The hardware has not been verified. Pins are cited in
 `components/drivers/include/barista/board_pins.hpp` from the 4.3B
 wiki and schematic. The plain 4.3 map is not used.
@@ -78,21 +81,25 @@ where the wiki does not name the net. The URLs are at the top of this file.
   shifter is required for that connector.
 - The ADS1115 in this firmware uses the ±6.144 V PGA (config
   PGA[2:0] = 000). A 0.5–4.5 V signal fits in that code range, so
-  there is no divider. TI ADS1115 datasheet (SBAS444), Absolute
-  Maximum Ratings: an analog input must stay within GND−0.3 V to
-  VDD+0.3 V. 4.5 V is inside that window only if the converter's
-  VDD is high enough (a 5 V supply). The ±6.144 V range does not
-  raise the pin limit.
+  there is no divider. The ADS1115 is powered at 5 V from the I2C
+  terminal's VOUT, so inputs are fine up to 5 V. TI ADS1115
+  datasheet (SBAS444), Absolute Maximum Ratings: GND−0.3 V to
+  VDD+0.3 V, which is 5.3 V at that supply.
 - TF card SPI is GPIO11 MOSI, GPIO12 SCK, GPIO13 MISO, with CS on
   CH422G EXIO4. Wiki, Pinouts, "TF card interface". The schematic
   shows 0 ohm R106, R107 and R108 in series on MOSI, SCK and MISO,
   and 10k R50, R49 and R48 on those same nets. The text does not
   name the other end of the 10k parts, so this is not called a
-  pull-up. GPIO13 (MISO) is the flow-pulse candidate: the TF
-  interface already uses it as an input, and Lite does not use the
-  card. MOSI and SCK are the host's outputs. `BARISTA_FLOW_ON_TF`
-  defaults off, so PCNT is not started and the pin is not wired.
-- Flow is not wired. Wiki, Pinouts does not list a spare GPIO.
+  pull-up. GPIO13 (MISO) is the flow-pulse input: the TF interface
+  already uses it as an input, and Lite does not use the card. MOSI
+  and SCK are the host's outputs.
+- Flow pulses go to GPIO13 and are counted by PCNT. This is on by
+  default (`BARISTA_FLOW_ON_TF`), because a shot cannot open without
+  flow. GPIO13 is a 3.3 V pin and is not 5 V tolerant: drive it from
+  the PC817 optocoupler's collector (emitter to GND), not straight
+  from a 5 V meter. The firmware enables the internal pull-up. The
+  TF card CS (EXIO4) is held high so a card cannot drive MISO; leave
+  the socket empty anyway. Wiki, Pinouts does not list a spare GPIO.
   Schematic net IO6 / RTC_INT is GPIO6, which the plain 4.3 build
   used for the pulse, so that pin is not reused. DI0 is not assigned
   either. The CH422G cannot make DI0 an input while EXIO1–EXIO4 stay
@@ -101,11 +108,21 @@ where the wiki does not name the net. The URLs are at the top of this file.
   so the backlight and resets stay driven, and does not read DI.
 - Power. Wiki, Specifications: USB-C 5 V, or DC 7–36 V.
 
-Open, because the 4.3B docs do not confirm the ADS1115 supply:
+## Screen detection
 
-- Wiki overview item 14 says the I2C terminal VOUT can be 5 V or
-  3.3 V, switched by an on-board resistor. It does not say which way
-  the board ships. The schematic names I2C_VCC on the terminal side
-  of the level shifter. It does not show an ADS1115, and it does not
-  say that VOUT is that converter's VDD. A 4.5 V sensor output is
-  therefore not claimed to be inside the ADS1115 absolute maximum.
+At boot the firmware pulses the GT911 touch reset through the CH422G
+(EXIO1), then probes I2C 0x5D and 0x14. The RGB data lines cannot tell
+whether a panel is plugged in, and the touch controller is on the same
+ribbon, so its answer is the signal.
+
+- Screen found: the RGB panel, LVGL and the Now screen start.
+- No screen: headless. Sensors and the shot rules still run, and each
+  saved shot is printed on the serial console as one JSON line:
+
+  ```text
+  {"event":"shot","uptime_s":812.4,"seconds":28.3,"ml":36.0,"peak_head_bar":9.10,"peak_boiler_bar":1.21,"peak_flow_mls":1.36}
+  ```
+
+The JSON line is printed with the screen on too. menuconfig, BaristaOS
+Lite, Screen: "Auto-detect" (default), "Always on" for a panel without
+touch, or "Never". The backlight stays off until the panel starts.

@@ -24,7 +24,8 @@ constexpr const char* kTag = "sensors";
 constexpr int kPulsesPerLitre = 5880;
 
 // TODO(hardware): per-transducer calibration. These are the plan's nominal
-// 0.5–4.5 V ratiometric ends, not a measured zero.
+// 0.5–4.5 V ratiometric ends, not a measured zero. The ADS1115 runs at
+// 5 V on the I2C terminal, so inputs up to 5 V are inside its limits.
 constexpr float kVoltageMin = 0.5f;
 constexpr float kVoltageMax = 4.5f;
 constexpr float kHeadFullScaleBar = 20.0f;  // 0–2 MPa head transducer
@@ -101,10 +102,10 @@ esp_err_t sensors_start() {
   if (err != ESP_OK) return err;
 
 #if !BARISTA_FLOW_GPIO_ASSIGNED
-  // Default. GPIO13 is the TF MISO candidate and is not wired. DI0 is
-  // not assigned either. See firmware/README.md.
-  ESP_LOGW(kTag, "ADS1115 on I2C 0x%02x; flow PCNT is not started (%d pulses/L pending a pin)",
-           BARISTA_ADS1115_ADDR, kPulsesPerLitre);
+  // BARISTA_FLOW_ON_TF was turned off in menuconfig. No shot can open
+  // without flow. See firmware/README.md.
+  ESP_LOGW(kTag, "ADS1115 on I2C 0x%02x; flow counting is off in menuconfig, shots cannot open",
+           BARISTA_ADS1115_ADDR);
   return ESP_OK;
 #else
   pcnt_unit_config_t unit = {};
@@ -118,6 +119,9 @@ esp_err_t sensors_start() {
   pcnt_channel_handle_t channel = nullptr;
   err = pcnt_new_channel(counter, &chan, &channel);
   if (err != ESP_OK) return err;
+  // An open-collector stage (PC817) only pulls low. The board's 10k R48
+  // may be the pull-up; the internal one is harmless if it is.
+  gpio_pullup_en(static_cast<gpio_num_t>(BARISTA_PIN_FLOW));
   err = pcnt_channel_set_edge_action(
       channel, PCNT_CHANNEL_EDGE_ACTION_INCREASE, PCNT_CHANNEL_EDGE_ACTION_HOLD);
   if (err != ESP_OK) return err;
@@ -152,8 +156,8 @@ Pressures sensors_read_pressure() {
 Flow sensors_read_flow() {
   Flow out;
 #if !BARISTA_FLOW_GPIO_ASSIGNED
-  // No pulse input is assigned. DI0 is on hold. The result stays not-ok
-  // so a caller does not treat a zero as a measured stop.
+  // Flow counting is off in menuconfig. The result stays not-ok so a
+  // caller does not treat a zero as a measured stop.
   return out;
 #else
   int pulses = 0;

@@ -9,6 +9,8 @@
 #include "esp_lcd_panel_ops.h"
 #include "esp_lcd_panel_rgb.h"
 #include "esp_log.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
 
 namespace barista {
 namespace {
@@ -32,7 +34,54 @@ esp_err_t write_cached(i2c_master_dev_handle_t device, uint8_t value) {
   return i2c_master_transmit(device, &value, 1, 50);
 }
 
+esp_err_t ch422_write(const Ch422PanelConfig& config) {
+  esp_err_t err = cached_device(kCh422SetSys, &ch422_sys);
+  if (err == ESP_OK) err = write_cached(ch422_sys, config.sys);
+  if (err == ESP_OK) err = cached_device(kCh422WriteIo, &ch422_io);
+  if (err == ESP_OK) err = write_cached(ch422_io, config.io);
+  return err;
+}
+
+bool answers(uint8_t addr) {
+  return i2c_master_probe(i2c_bus(), addr, 50) == ESP_OK;
+}
+
 }  // namespace
+
+DisplayMode display_mode_from_config() {
+#if defined(CONFIG_BARISTA_DISPLAY_ALWAYS) && CONFIG_BARISTA_DISPLAY_ALWAYS
+  return DisplayMode::Always;
+#elif defined(CONFIG_BARISTA_DISPLAY_NEVER) && CONFIG_BARISTA_DISPLAY_NEVER
+  return DisplayMode::Never;
+#else
+  return DisplayMode::Auto;
+#endif
+}
+
+DisplayProbe display_probe() {
+  DisplayProbe probe;
+  if (i2c_bus_start() != ESP_OK || i2c_bus() == nullptr) return probe;
+
+  // GT911 reset. INT (GPIO4) low while TP_RST rises selects 0x5D; both
+  // addresses are probed anyway. A failed CH422G write means the panel
+  // and touch resets cannot be driven, so the screen cannot start.
+  gpio_reset_pin(static_cast<gpio_num_t>(BARISTA_PIN_TP_IRQ));
+  gpio_set_direction(static_cast<gpio_num_t>(BARISTA_PIN_TP_IRQ), GPIO_MODE_OUTPUT);
+  gpio_set_level(static_cast<gpio_num_t>(BARISTA_PIN_TP_IRQ), 0);
+  probe.ch422g = ch422_write(ch422_touch_reset_hold()) == ESP_OK;
+  if (probe.ch422g) {
+    vTaskDelay(pdMS_TO_TICKS(10));
+    ch422_write(ch422_touch_released());
+    // GT911 datasheet: at least 50 ms after reset before I2C.
+    vTaskDelay(pdMS_TO_TICKS(100));
+  }
+  gpio_set_direction(static_cast<gpio_num_t>(BARISTA_PIN_TP_IRQ), GPIO_MODE_INPUT);
+
+  probe.gt911 = probe.ch422g && (answers(kGt911AddrPrimary) || answers(kGt911AddrBackup));
+  ESP_LOGI(kTag, "probe: CH422G %s, GT911 %s", probe.ch422g ? "yes" : "no",
+           probe.gt911 ? "yes" : "no");
+  return probe;
+}
 
 esp_err_t display_start() {
   // Timings for the 800x480 panel, from the Waveshare demo cited above.
@@ -75,16 +124,10 @@ esp_err_t display_start() {
   if (err != ESP_OK) return err;
 
   // Same bus as the ADS1115. Creating I2C_NUM_0 again fails.
-  if (i2c_bus_start() == ESP_OK && i2c_bus() != nullptr) {
-    const Ch422PanelConfig ch422 = ch422_panel_on();
-    // IO_OE is global, so DI0 and DI1 are outputs in this mode and are
-    // not read. See ch422g.hpp.
-    if (cached_device(kCh422SetSys, &ch422_sys) == ESP_OK) {
-      write_cached(ch422_sys, ch422.sys);
-    }
-    if (cached_device(kCh422WriteIo, &ch422_io) == ESP_OK) {
-      write_cached(ch422_io, ch422.io);
-    }
+  // IO_OE is global, so DI0 and DI1 are outputs in this mode and are
+  // not read. See ch422g.hpp.
+  if (i2c_bus_start() == ESP_OK && i2c_bus() != nullptr &&
+      ch422_write(ch422_panel_on()) == ESP_OK) {
     ESP_LOGI(kTag, "CH422G panel outputs on the shared I2C bus; DI pins are not inputs");
   }
   ESP_LOGI(kTag, "RGB panel %dx%d", BARISTA_LCD_H_RES, BARISTA_LCD_V_RES);

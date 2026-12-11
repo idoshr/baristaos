@@ -111,6 +111,33 @@ HTTPServer(("127.0.0.1", 8080), Handler).serve_forever()
 EOF
 chmod 755 /opt/stubs/ok
 
+# The new service passes its health check, then the handoff fails. It
+# must be stopped and disabled, and smart-espresso must run again.
+export BARISTAOS_EXEC_START=/opt/stubs/ok
+export BARISTAOS_SERVICE_TYPE=notify
+export BARISTAOS_HEALTH_TIMEOUT=20
+export BARISTAOS_FAIL_AFTER=health
+set +e
+bash /src/install.sh >/logs/systemd-handoff-fail.log 2>&1
+status=$?
+set -e
+unset BARISTAOS_FAIL_AFTER
+if [[ "${status}" -eq 0 ]]; then
+  printf 'ci_systemd: BARISTAOS_FAIL_AFTER=health should fail the installer\n' >&2
+  exit 1
+fi
+grep -q 'BARISTAOS_FAIL_AFTER=health' /logs/systemd-handoff-fail.log
+if systemctl is-active --quiet baristaos.service; then
+  printf 'ci_systemd: baristaos kept running after a failed handoff\n' >&2
+  exit 1
+fi
+if systemctl is-enabled --quiet baristaos.service; then
+  printf 'ci_systemd: baristaos stayed enabled after a failed handoff\n' >&2
+  exit 1
+fi
+systemctl is-active --quiet smart-espresso.service
+systemctl is-enabled --quiet smart-espresso.service
+
 cat >/etc/systemd/system/old-baristaos.service <<'EOF'
 [Unit]
 Description=lookalike that must be left alone
@@ -172,5 +199,30 @@ if [[ "${saved_exec}" != "${restored_exec}" ]]; then
   exit 1
 fi
 grep -q 'Restored the previous /etc/systemd/system/baristaos.service' /logs/systemd-rollback.log
+
+# The same failure with baristaos stopped but enabled: the previous unit
+# comes back and stays enabled, and nothing is started.
+systemctl stop baristaos.service
+set +e
+bash /src/install.sh >/logs/systemd-rollback-stopped.log 2>&1
+status=$?
+set -e
+if [[ "${status}" -eq 0 ]]; then
+  printf 'ci_systemd: BARISTAOS_FAIL_AFTER=unit should fail the installer\n' >&2
+  exit 1
+fi
+restored_exec="$(grep '^ExecStart=' /etc/systemd/system/baristaos.service)"
+if [[ "${saved_exec}" != "${restored_exec}" ]]; then
+  printf 'ci_systemd: stopped unit was not restored (%s -> %s)\n' "${saved_exec}" "${restored_exec}" >&2
+  exit 1
+fi
+if ! systemctl is-enabled --quiet baristaos.service; then
+  printf 'ci_systemd: a failed install left baristaos disabled\n' >&2
+  exit 1
+fi
+if systemctl is-active --quiet baristaos.service; then
+  printf 'ci_systemd: a failed install started a service that was stopped\n' >&2
+  exit 1
+fi
 
 printf 'ci_systemd: stop, enable, restart, notify, and rollback passed\n'

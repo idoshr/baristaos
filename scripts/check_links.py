@@ -146,7 +146,7 @@ def check_url(url: str) -> tuple[str, str]:
         pr_event = os.environ.get("GITHUB_EVENT_NAME") == "pull_request"
         if (
             exc.code == 404
-            and url.rstrip("/") == installer
+            and url == installer
             and pr_event
             and (REPO_ROOT / "install.sh").is_file()
         ):

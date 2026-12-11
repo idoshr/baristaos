@@ -62,3 +62,20 @@ class TestBotWalledShops(unittest.TestCase):
                 status, detail = check_links.check_url(url)
             self.assertEqual(status, check_links.DEAD, url)
             self.assertEqual(detail, "HTTP 404")
+
+
+class TestInstallerLinkInAPullRequest(unittest.TestCase):
+    INSTALLER = "https://raw.githubusercontent.com/idoshr/baristaos/main/install.sh"
+
+    def status_for(self, url):
+        with patch.dict(check_links.os.environ, {"GITHUB_EVENT_NAME": "pull_request"}):
+            with patch.object(
+                check_links.urllib.request,
+                "urlopen",
+                side_effect=_http_error(url, 404),
+            ):
+                return check_links.check_url(url)[0]
+
+    def test_only_the_exact_installer_url_is_skipped(self):
+        self.assertEqual(self.status_for(self.INSTALLER), check_links.SKIP)
+        self.assertEqual(self.status_for(self.INSTALLER + "/"), check_links.DEAD)

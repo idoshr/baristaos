@@ -332,7 +332,7 @@ TEST_CASE("the replay parser rejects what it cannot read exactly") {
   CHECK(Parser("[\"\\u00e9\\ud83d\\ude00\"]").parse().a[0].s == "\xc3\xa9\xf0\x9f\x98\x80");
 }
 
-// The three cases below mirror TestPulseGatedShots in
+// The cases below mirror TestPulseGatedShots in
 // baristaos/test/test_machine_state.py: the same scenarios, poured at
 // 1.7 ml/s here and one pulse per tick there.
 TEST_CASE("a vent inside the dwell closes the pull") {
@@ -390,4 +390,54 @@ TEST_CASE("a held pull resumes while the boiler is below ready") {
   pour_pulses(machine, clock, meter, 40, 0.1, 0.0, 1.2, 0.0);
   REQUIRE(machine.saved().size() == 1);
   CHECK(machine.saved()[0].seconds > 18.0);
+}
+
+namespace {
+
+// One sample with no head reading, pulses still counted.
+void no_head_sample(barista::Machine& machine, Clock& clock, Meter& meter, double flow) {
+  clock.advance(0.1);
+  meter.carry += flow * 0.1 / meter.ml_per_pulse;
+  const auto whole = static_cast<int64_t>(meter.carry);
+  meter.carry -= static_cast<double>(whole);
+  meter.pulses += whole;
+  barista::Reading reading;
+  reading.boiler_bar = 1.2;
+  reading.flow_mls = flow;
+  reading.pulses = meter.pulses;
+  reading.ml_per_pulse = meter.ml_per_pulse;
+  reading.total_ml = static_cast<double>(meter.pulses) * meter.ml_per_pulse;
+  machine.update(clock.now(), reading);
+}
+
+}  // namespace
+
+TEST_CASE("a dropped head read does not stop a later pause from holding") {
+  barista::Machine machine;
+  Clock clock;
+  Meter meter;
+  pour_pulses(machine, clock, meter, 30, 0.1, 0.0, 1.2, 0.0);
+  pour_pulses(machine, clock, meter, 100, 0.1, 9.0, 1.2, 1.7);
+  no_head_sample(machine, clock, meter, 1.7);
+  pour_pulses(machine, clock, meter, 100, 0.1, 9.0, 1.2, 1.7);
+  // A pause that keeps the head charged, then the same pour again.
+  pour_pulses(machine, clock, meter, 30, 0.1, 8.0, 1.2, 0.0);
+  pour_pulses(machine, clock, meter, 100, 0.1, 9.0, 1.2, 1.7);
+  pour_pulses(machine, clock, meter, 40, 0.1, 0.0, 1.2, 0.0);
+  REQUIRE(machine.saved().size() == 1);
+  CHECK(machine.saved()[0].seconds > 29.0);
+}
+
+TEST_CASE("a pause with no head reading ends at the merge window") {
+  barista::Machine machine;
+  Clock clock;
+  Meter meter;
+  pour_pulses(machine, clock, meter, 30, 0.1, 0.0, 1.2, 0.0);
+  pour_pulses(machine, clock, meter, 200, 0.1, 9.0, 1.2, 1.7);
+  pour_pulses(machine, clock, meter, 20, 0.1, 8.0, 1.2, 0.0);
+  for (int i = 0; i < 120; ++i) no_head_sample(machine, clock, meter, 0.0);
+  CHECK(machine.saved().size() == 1);
+  pour_pulses(machine, clock, meter, 200, 0.1, 9.0, 1.2, 1.7);
+  pour_pulses(machine, clock, meter, 40, 0.1, 0.0, 1.2, 0.0);
+  CHECK(machine.saved().size() == 2);
 }

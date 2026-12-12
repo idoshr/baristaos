@@ -625,10 +625,17 @@ class MachineStateClassifier:
 
         Venting does not depend on flow. The flush peak does: pressure
         after the pump has stopped is not part of the pour.
+
+        Only a reading marks a vent. A missing one leaves the flag as it
+        was: one dropped sample would otherwise stop every later pause in
+        the pull from holding. A hold with no readings still ends when the
+        merge window runs out.
         """
         if self._shot_start is None:
             return
-        if head_bar is None or head_bar <= self.shot_vent_bar:
+        if head_bar is None:
+            return
+        if head_bar <= self.shot_vent_bar:
             self._shot_head_vented = True
             return
         if flow_mls < self.brew_flow_mls:
@@ -697,7 +704,9 @@ class MachineStateClassifier:
             peak = self._pending_peak_head
         self._pending_peak_head = None
         self._shot_peak_head = peak
-        self._shot_head_vented = head_bar is None or (head_bar <= self.shot_vent_bar)
+        self._shot_head_vented = head_bar is not None and (
+            head_bar <= self.shot_vent_bar
+        )
         self._shot_suspended_at = None
         self._shot_pulse_from = None
         self._brew_sample_at = None

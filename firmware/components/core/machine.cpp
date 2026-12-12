@@ -145,7 +145,9 @@ void Machine::note_pending_peak(const Reading& reading, double now_s) {
 // The peak does: pressure after the pump has stopped is not the pour.
 void Machine::note_shot_head(const Reading& reading) {
   if (!shot_start_) return;
-  if (!reading.head_bar || *reading.head_bar <= SHOT_VENT_BAR) {
+  // Only a reading marks a vent; a missing one leaves the flag as it was.
+  if (!reading.head_bar) return;
+  if (*reading.head_bar <= SHOT_VENT_BAR) {
     shot_head_vented_ = true;
     return;
   }
@@ -168,7 +170,7 @@ void Machine::begin_shot(double now_s, const Reading& reading) {
   shot_peak_head_ = peak;
   shot_peak_boiler_ = reading.boiler_bar.value_or(0.0);
   shot_peak_flow_ = reading.flow_mls;
-  shot_head_vented_ = !reading.head_bar || *reading.head_bar <= SHOT_VENT_BAR;
+  shot_head_vented_ = reading.head_bar && *reading.head_bar <= SHOT_VENT_BAR;
   shot_suspended_at_.reset();
   shot_pulse_from_.reset();
   curve_.clear();

@@ -410,3 +410,41 @@ class TestPulseGatedShots(unittest.TestCase):
         history = self.classifier.snapshot()["history"]
         self.assertEqual(len(history), 1)
         self.assertGreater(history[0]["seconds"], 18.0)
+
+    def test_a_dropped_head_read_does_not_stop_a_later_pause_from_holding(self):
+        # One sample with no head reading mid-pour, then a pause that keeps
+        # the head charged. A missing reading is not a vent, so the pause
+        # still holds and the resumed pour is the same shot.
+        for _ in range(30):
+            self.tick(0.0, 1.2)
+        for _ in range(100):
+            self.tick(9.0, 1.2, pulses=1)
+        self.tick(None, 1.2, pulses=1)
+        for _ in range(100):
+            self.tick(9.0, 1.2, pulses=1)
+        for _ in range(30):
+            self.tick(8.0, 1.2)
+        for _ in range(100):
+            self.tick(9.0, 1.2, pulses=1)
+        for _ in range(40):
+            self.tick(0.0, 1.2)
+        history = self.classifier.snapshot()["history"]
+        self.assertEqual(len(history), 1)
+        self.assertGreater(history[0]["seconds"], 29.0)
+
+    def test_a_pause_with_no_head_reading_ends_at_the_merge_window(self):
+        # No reading cannot confirm a vent, but the hold still expires.
+        for _ in range(30):
+            self.tick(0.0, 1.2)
+        for _ in range(200):
+            self.tick(9.0, 1.2, pulses=1)
+        for _ in range(20):
+            self.tick(8.0, 1.2)
+        for _ in range(120):
+            self.tick(None, 1.2)
+        self.assertEqual(len(self.classifier.snapshot()["history"]), 1)
+        for _ in range(200):
+            self.tick(9.0, 1.2, pulses=1)
+        for _ in range(40):
+            self.tick(0.0, 1.2)
+        self.assertEqual(len(self.classifier.snapshot()["history"]), 2)

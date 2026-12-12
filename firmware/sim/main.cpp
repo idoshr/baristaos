@@ -92,9 +92,17 @@ size_t play_until(barista::Machine& machine, Clock& clock, double& total, const 
 }
 
 bool save_png_via_bmp(SDL_Renderer* renderer, const std::string& path) {
-  SDL_Surface* surface = SDL_CreateRGBSurfaceWithFormat(0, 800, 480, 32, SDL_PIXELFORMAT_ARGB8888);
+  // Size the surface from the renderer, so a resized window cannot read
+  // back more pixels than the surface holds.
+  int width = 0;
+  int height = 0;
+  if (!renderer || SDL_GetRendererOutputSize(renderer, &width, &height) != 0) return false;
+  if (width <= 0 || height <= 0) return false;
+  SDL_Surface* surface =
+      SDL_CreateRGBSurfaceWithFormat(0, width, height, 32, SDL_PIXELFORMAT_ARGB8888);
   if (!surface) return false;
-  const int rc = SDL_RenderReadPixels(renderer, nullptr, SDL_PIXELFORMAT_ARGB8888, surface->pixels,
+  const SDL_Rect area{0, 0, width, height};
+  const int rc = SDL_RenderReadPixels(renderer, &area, SDL_PIXELFORMAT_ARGB8888, surface->pixels,
                                       surface->pitch);
   if (rc != 0) {
     SDL_FreeSurface(surface);
@@ -106,8 +114,8 @@ bool save_png_via_bmp(SDL_Renderer* renderer, const std::string& path) {
   return saved == 0;
 }
 
-void fill_curve(const barista::Machine& machine, CurveSample* out, int cap, int* count) {
-  const auto& points = machine.curve();
+void fill_curve(const std::vector<barista::CurvePoint>& points, CurveSample* out, int cap,
+                int* count) {
   int n = static_cast<int>(points.size());
   if (n > cap) n = cap;
   for (int i = 0; i < n; ++i) {
@@ -117,7 +125,7 @@ void fill_curve(const barista::Machine& machine, CurveSample* out, int cap, int*
   *count = n;
 }
 
-void present(const char* label, const char* detail, bool brewing, bool heating, double head,
+bool present(const char* label, const char* detail, bool brewing, bool heating, double head,
              double boiler, double seconds, double flow, double volume, bool has_last,
              double last_ml, double last_seconds, const CurveSample* live, int live_count,
              const CurveSample* last, int last_count, const std::string& path) {
@@ -148,9 +156,10 @@ void present(const char* label, const char* detail, bool brewing, bool heating, 
       lv_sdl_window_get_renderer(lv_display_get_default()));
   if (!save_png_via_bmp(renderer, path)) {
     std::cerr << "screenshot failed for " << path << ": " << SDL_GetError() << "\n";
-  } else {
-    std::cout << path << ".bmp " << label << "\n";
+    return false;
   }
+  std::cout << path << ".bmp " << label << "\n";
+  return true;
 }
 
 }  // namespace
@@ -230,7 +239,7 @@ int main(int argc, char** argv) {
   }
   CurveSample live_curve[480];
   int live_count = 0;
-  fill_curve(machine, live_curve, 480, &live_count);
+  fill_curve(machine.curve(), live_curve, 480, &live_count);
   const double shot_seconds = machine.shot_seconds();
   const double shot_ml = machine.shot_ml();
   char heat_detail[64];
@@ -251,19 +260,22 @@ int main(int argc, char** argv) {
   }
   CurveSample last_curve[480];
   int last_count = 0;
-  fill_curve(machine, last_curve, 480, &last_count);
+  // The saved shot's curve: a flush after it would replace curve().
+  fill_curve(machine.last_curve(), last_curve, 480, &last_count);
 
   if (machine.saved().empty()) {
     std::cerr << "replay ended before a shot was saved, state " << machine.label() << "\n";
     return 1;
   }
   const barista::SavedShot& saved = machine.saved().back();
-  present("Heating", heat_detail, false, true, heat_head, heat_boiler, 0, 0, 0, false, 0, 0,
-          nullptr, 0, last_curve, last_count, out_dir + "/lite-now-heating");
-  present("Ready for a shot", "", false, false, ready_head, ready_boiler, 0, 0, 0, true, saved.ml,
-          saved.seconds, nullptr, 0, last_curve, last_count, out_dir + "/lite-now-ready");
-  present("Shot running", "Aiming for 25 to 30 s", true, false, head, boiler, shot_seconds,
-          shot_flow, shot_ml, false, 0, 0, live_curve, live_count, nullptr, 0,
-          out_dir + "/lite-now-shot");
-  return 0;
+  bool ok = true;
+  ok &= present("Heating", heat_detail, false, true, heat_head, heat_boiler, 0, 0, 0, false, 0, 0,
+                nullptr, 0, last_curve, last_count, out_dir + "/lite-now-heating");
+  ok &= present("Ready for a shot", "", false, false, ready_head, ready_boiler, 0, 0, 0, true,
+                saved.ml, saved.seconds, nullptr, 0, last_curve, last_count,
+                out_dir + "/lite-now-ready");
+  ok &= present("Shot running", "Aiming for 25 to 30 s", true, false, head, boiler, shot_seconds,
+                shot_flow, shot_ml, false, 0, 0, live_curve, live_count, nullptr, 0,
+                out_dir + "/lite-now-shot");
+  return ok ? 0 : 1;
 }

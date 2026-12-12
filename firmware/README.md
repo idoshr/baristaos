@@ -47,7 +47,7 @@ ESP-IDF headers. On a laptop:
 ```bash
 cmake -S firmware/host -B firmware/host/build
 cmake --build firmware/host/build
-ctest --test-dir firmware/host/build --output-on-failure
+(cd firmware/host/build && ctest --output-on-failure)
 ```
 
 The replay is `contracts/replay/appartamento_2026_12_08.json`, the same

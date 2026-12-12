@@ -92,8 +92,13 @@ void push_view(const barista::Machine& machine, const barista::Pressures& pressu
   view.volume_ml = machine.shot_ml();
   static char detail[48];
   if (machine.state() == barista::MachineState::Heating) {
-    std::snprintf(detail, sizeof(detail), "%.1f of 0.8 bar", pressure.boiler_bar);
-    view.detail = detail;
+    if (view.pressure_missing) {
+      // A failed read is not zero progress; the next good read restores it.
+      view.detail = "Boiler reading unavailable";
+    } else {
+      std::snprintf(detail, sizeof(detail), "%.1f of 0.8 bar", pressure.boiler_bar);
+      view.detail = detail;
+    }
   } else if (brewing) {
     view.detail = "Aiming for 25 to 30 s";
   } else {

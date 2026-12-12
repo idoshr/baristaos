@@ -87,6 +87,10 @@ void now_screen_build() {
   label_state = lv_label_create(card);
   lv_obj_set_style_text_font(label_state, &lv_font_montserrat_28, 0);
   lv_obj_set_style_text_color(label_state, lv_color_hex(kAcc), 0);
+  // Card width, so a long warning wraps inside the card.
+  lv_obj_set_width(label_state, lv_pct(100));
+  lv_label_set_long_mode(label_state, LV_LABEL_LONG_WRAP);
+  lv_obj_set_style_text_align(label_state, LV_TEXT_ALIGN_CENTER, 0);
   lv_label_set_text(label_state, "Heating");
   lv_obj_align(label_state, LV_ALIGN_TOP_MID, 0, 4);
 
@@ -260,7 +264,8 @@ void now_screen_set(const NowView& view) {
     lv_obj_align_to(label_detail, label_state, LV_ALIGN_OUT_BOTTOM_MID, 0, 8);
   }
 
-  if (view.heating) {
+  // No bar without a boiler reading: zero would read as progress lost.
+  if (view.heating && !view.pressure_missing) {
     const double span = barista::READY_MIN_BAR;
     double fraction = span > 0.0 ? view.boiler_bar / span : 0.0;
     if (fraction < 0.0) fraction = 0.0;

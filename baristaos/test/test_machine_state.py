@@ -376,6 +376,39 @@ class TestPulseGatedShots(unittest.TestCase):
         for shot in history:
             self.assertLess(shot["seconds"], 21.0)
 
+    def test_a_vented_pull_keeps_its_pulses_out_of_the_next(self):
+        # The next pull opens within the gate window of the last. Its
+        # back-dated start must not count the closed pull's water again.
+        for _ in range(30):
+            self.tick(0.0, 1.2)
+        for _ in range(200):
+            self.tick(9.0, 1.2, pulses=1)
+        for _ in range(4):
+            self.tick(0.2, 1.2)
+        for _ in range(200):
+            self.tick(9.0, 1.2, pulses=1)
+        for _ in range(40):
+            self.tick(0.0, 1.2)
+        history = self.classifier.snapshot()["history"]
+        self.assertEqual(len(history), 2)
+        for shot in history:
+            self.assertAlmostEqual(shot["ml"], 34.0, places=1)
+            self.assertAlmostEqual(shot["seconds"], 19.9, places=1)
+
+    def test_a_closed_pulls_last_pulses_do_not_open_the_next(self):
+        for _ in range(30):
+            self.tick(0.0, 1.2)
+        for _ in range(200):
+            self.tick(9.0, 1.2, pulses=1)
+        self.tick(0.2, 1.2)
+        self.assertNotEqual(self.classifier.state, MachineState.BREWING)
+        # The head reads high again with one new pulse. The window still
+        # holds the last pull's pulses, but one pulse is not flow.
+        self.tick(9.0, 1.2, pulses=1)
+        self.assertNotEqual(self.classifier.state, MachineState.BREWING)
+        self.tick(9.0, 1.2, pulses=1)
+        self.assertEqual(self.classifier.state, MachineState.BREWING)
+
     def test_a_failed_head_read_inside_the_dwell_does_not_split_the_pull(self):
         # No head reading is not a measured vent: the pull goes on.
         for _ in range(30):
@@ -438,10 +471,27 @@ class TestPulseGatedShots(unittest.TestCase):
             self.tick(0.0, 1.2)
         for _ in range(200):
             self.tick(9.0, 1.2, pulses=1)
-        for _ in range(20):
-            self.tick(8.0, 1.2)
-        for _ in range(120):
-            self.tick(None, 1.2)
+        # The pull holds from the sample that leaves Brewing. No reading
+        # cannot confirm a vent, so it stays open until the merge window.
+        held_at = None
+        checked = set()
+        for index in range(140):
+            state = self.tick(8.0 if index < 20 else None, 1.2)
+            if held_at is None and state != MachineState.BREWING:
+                held_at = self.clock.now
+            if held_at is None:
+                continue
+            held = self.clock.now - held_at
+            saved = len(self.classifier.snapshot()["history"])
+            if 9.75 < held < 9.95:
+                self.assertTrue(self.classifier.shot_is_open)
+                self.assertEqual(saved, 0)
+                checked.add("before")
+            if 10.05 < held < 10.25:
+                self.assertFalse(self.classifier.shot_is_open)
+                self.assertEqual(saved, 1)
+                checked.add("after")
+        self.assertEqual(checked, {"before", "after"})
         self.assertEqual(len(self.classifier.snapshot()["history"]), 1)
         for _ in range(200):
             self.tick(9.0, 1.2, pulses=1)

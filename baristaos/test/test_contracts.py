@@ -62,6 +62,35 @@ def _rows(samples):
     return [[t, head, boiler, flow] for t, head, boiler, flow in samples]
 
 
+def _openapi_to_json_schema(node):
+    """Point refs at ``$defs`` and turn OpenAPI 3.0 ``nullable`` into null."""
+    if isinstance(node, list):
+        return [_openapi_to_json_schema(item) for item in node]
+    if not isinstance(node, dict):
+        return node
+    out = {key: _openapi_to_json_schema(value) for key, value in node.items()}
+    ref = out.get("$ref")
+    if isinstance(ref, str) and ref.startswith("#/components/schemas/"):
+        out["$ref"] = "#/$defs/" + ref.rsplit("/", 1)[1]
+    if out.pop("nullable", False):
+        if "type" in out:
+            kinds = out["type"] if isinstance(out["type"], list) else [out["type"]]
+            out["type"] = kinds + ["null"]
+        if "enum" in out:
+            out["enum"] = out["enum"] + [None]
+    return out
+
+
+def _response_schema(path):
+    """The 200 response schema of ``GET path``, ready for jsonschema."""
+    schema = OPENAPI["paths"][path]["get"]["responses"]["200"]["content"][
+        "application/json"
+    ]["schema"]
+    resolved = _openapi_to_json_schema(schema)
+    resolved["$defs"] = _openapi_to_json_schema(OPENAPI["components"]["schemas"])
+    return resolved
+
+
 class TestContracts(unittest.TestCase):
     def test_cpp_thresholds_match_the_python_classifier(self):
         header = HEADER.read_text()
@@ -155,39 +184,24 @@ class TestContracts(unittest.TestCase):
         )
         server.update([head, boiler])
         status = server.status_payload()
-        # Point $ref at the components inside this document.
-        status_schema = OPENAPI["paths"]["/api/status"]["get"]["responses"]["200"][
-            "content"
-        ]["application/json"]["schema"]
-        # Rewrite local refs so a validator can resolve them without a file.
-        dumped = json.dumps(status_schema)
-        for name in OPENAPI["components"]["schemas"]:
-            dumped = dumped.replace(
-                f"#/components/schemas/{name}",
-                f"#/$defs/{name}",
-            )
-        schema = json.loads(dumped)
-        schema["$defs"] = OPENAPI["components"]["schemas"]
-        # Nested refs inside $defs still use the components path.
-        defs = json.dumps(schema["$defs"])
-        for name in OPENAPI["components"]["schemas"]:
-            defs = defs.replace(f"#/components/schemas/{name}", f"#/$defs/{name}")
-        schema["$defs"] = json.loads(defs)
-        jsonschema.validate(status, schema)
+        jsonschema.validate(status, _response_schema("/api/status"))
 
         listing = history.list_payload()
-        list_schema = {
-            "type": "object",
-            "required": ["count", "shots"],
-            "properties": {
-                "count": {"type": "integer"},
-                "shots": {"type": "array"},
-            },
-        }
+        list_schema = _response_schema("/api/shots")
         jsonschema.validate(listing, list_schema)
         self.assertGreaterEqual(listing["count"], 1)
         detail = history.get(1)
         Draft202012Validator(SHOT_SCHEMA).validate(detail)
+
+    def test_the_shot_list_schema_is_the_declared_one(self):
+        schema = _response_schema("/api/shots")
+        summary = {"id": 1, "started_at": "2026-12-08T08:00:00", "seconds": 27.0}
+        summary["ml"] = 36.0
+        # OpenAPI 3.0 nullable: a shot saved with no boiler reading.
+        summary["peak_boiler_bar"] = None
+        jsonschema.validate({"count": 1, "shots": [summary]}, schema)
+        with self.assertRaises(jsonschema.ValidationError):
+            jsonschema.validate({"count": 1, "shots": [{}]}, schema)
 
     def test_replay_json_matches_the_python_fixture(self):
         fixture = _fixture()

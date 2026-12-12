@@ -39,7 +39,11 @@ class Parser {
   size_t i_ = 0;
 
   void skip() {
-    while (i_ < text_.size() && std::isspace(static_cast<unsigned char>(text_[i_]))) ++i_;
+    // JSON whitespace only (RFC 8259): no vertical tab or form feed.
+    while (i_ < text_.size() &&
+           (text_[i_] == ' ' || text_[i_] == '\t' || text_[i_] == '\n' || text_[i_] == '\r')) {
+      ++i_;
+    }
   }
 
   char peek() const { return i_ < text_.size() ? text_[i_] : '\0'; }
@@ -115,6 +119,9 @@ class Parser {
     value.kind = Value::Kind::String;
     while (i_ < text_.size() && text_[i_] != '"') {
       const char c = text_[i_++];
+      if (static_cast<unsigned char>(c) < 0x20) {
+        throw std::runtime_error("unescaped control character in string");
+      }
       if (c != '\\') {
         value.s.push_back(c);
         continue;

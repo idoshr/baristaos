@@ -71,7 +71,12 @@ MachineState Machine::update(double now_s, const Reading& input) {
   if (reading.pulses) {
     // Same as MachineStateClassifier._gate_flow: enough pulses in the window
     // are flow even while the rate is still zero; none is none.
-    const bool flowing = pulses_within(now_s, BREW_PULSE_WINDOW) >= BREW_PULSE_COUNT;
+    // A closed pull's last pulses cannot open the next one.
+    double window = BREW_PULSE_WINDOW;
+    if (pulses_claimed_at_ && now_s - *pulses_claimed_at_ < window) {
+      window = now_s - *pulses_claimed_at_;
+    }
+    const bool flowing = pulses_within(now_s, window) >= BREW_PULSE_COUNT;
     reading.flow_from_pulses = flowing;
     reading.flow_mls = flowing ? std::max(reading.flow_mls, BREW_FLOW_MLS) : 0.0;
   }
@@ -177,11 +182,18 @@ void Machine::begin_shot(double now_s, const Reading& reading) {
   if (reading.pulses) {
     // The pulses that opened the gate are already behind this sample.
     const double from = now_s - BREW_PULSE_WINDOW;
+    // Only marks after the last pull's, so its water is not counted twice.
+    const std::optional<double> claimed =
+        pulses_claimed_at_ && *pulses_claimed_at_ >= from ? pulses_claimed_at_ : std::nullopt;
     shot_pulse_from_ = from;
     shot_pulse_base_ = count_before(from);
     shot_pulse_seconds_ = 0.0;
     shot_pulse_last_t_.reset();
     for (const PulseMark& mark : pulse_marks_) {
+      if (claimed && mark.t <= *claimed) {
+        shot_pulse_base_ = mark.before + mark.count;
+        continue;
+      }
       if (mark.t >= from && mark.t <= now_s) advance_pulse_clock(mark.t);
     }
     measure_pulses();
@@ -340,7 +352,10 @@ void Machine::on_state_change(const std::string& next, double now_s, const Readi
 }
 
 void Machine::take_shot_outcome() {
-  if (shot_pulse_from_) measure_pulses();
+  if (shot_pulse_from_) {
+    measure_pulses();
+    if (!pulse_marks_.empty()) pulses_claimed_at_ = pulse_marks_.back().t;
+  }
   const double peak = shot_peak_head_.value_or(0.0);
   const bool qualifies = shot_seconds_ >= MIN_SHOT_SECONDS && shot_ml_ >= MIN_SHOT_ML &&
                          shot_peak_head_ && peak >= BREW_HEAD_BAR;

@@ -1,4 +1,5 @@
 """Classify what the espresso machine is doing from its live sensor readings."""
+import math
 import threading
 from time import localtime, monotonic
 from typing import Any, Callable, Optional
@@ -285,6 +286,10 @@ class MachineStateClassifier:
         # Lifetime ml from the same pulse read as the shot that just closed.
         self._meter_total_ml: Optional[float] = None
         self._shot_pulse_from: Optional[float] = None
+        # Newest pulse a closed pull has counted. A vent closes a pull at
+        # once, so the next one can open inside the gate window; its
+        # back-dated start must not count that water again.
+        self._pulses_claimed_at: Optional[float] = None
         # Last brewing sample, so a stalled loop can be told from a pause.
         self._brew_sample_at: Optional[float] = None
         self._last_shot: Optional[dict] = None
@@ -713,7 +718,13 @@ class MachineStateClassifier:
         self._open_held_high = False
         if self._flow_sensor is not None:
             # The pulses that opened the gate are already behind this sample.
-            self._shot_pulse_from = now - self.brew_pulse_window
+            start = now - self.brew_pulse_window
+            claimed = self._pulses_claimed_at
+            if claimed is not None and claimed >= start:
+                # Only pulses after the last pull's: flowing_seconds and
+                # count_before both treat ``start`` as inclusive.
+                start = math.nextafter(claimed, math.inf)
+            self._shot_pulse_from = start
 
     def _clear_open_shot(self) -> None:
         self._shot_start = None
@@ -762,9 +773,12 @@ class MachineStateClassifier:
         if sensor is None:
             self._flow_from_pulses = False
             return flow_mls
-        flowing = (
-            sensor.pulses_within(now, self.brew_pulse_window) >= self.brew_pulse_count
-        )
+        window = self.brew_pulse_window
+        claimed = self._pulses_claimed_at
+        if claimed is not None and now - claimed < window:
+            # A closed pull's last pulses cannot open the next one.
+            window = now - claimed
+        flowing = sensor.pulses_within(now, window) >= self.brew_pulse_count
         self._flow_from_pulses = flowing
         if not flowing:
             return 0.0 if flow_mls is not None else None
@@ -880,6 +894,10 @@ class MachineStateClassifier:
         """Decide whether the open pull is a shot. Does not clear it."""
         if self._shot_pulse_from is not None:
             self._shot_seconds, self._shot_ml = self._measure_pulses(now)
+            sensor = self._flow_sensor
+            last = None if sensor is None else sensor.last_pulse_at(now)
+            if last is not None:
+                self._pulses_claimed_at = last
         peak = self._shot_peak_head
         qualifies = (
             self._shot_seconds >= 2.0

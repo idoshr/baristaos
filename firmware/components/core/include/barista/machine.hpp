@@ -130,6 +130,9 @@ class Machine {
   double ml_per_pulse_ = 0.0;
   std::optional<double> shot_pulse_from_;
   int64_t shot_pulse_base_ = 0;
+  // Newest pulse mark a closed pull counted (_pulses_claimed_at). The next
+  // pull's gate and back-dated start skip it and everything before.
+  std::optional<double> pulses_claimed_at_;
   double shot_pulse_seconds_ = 0.0;
   std::optional<double> shot_pulse_last_t_;
 

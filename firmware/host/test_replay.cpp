@@ -45,7 +45,10 @@ std::vector<Sequence> load_sequences(const std::string& path) {
     Sequence sequence;
     sequence.name = item.at("name").s;
     for (const auto& row : item.at("samples").a) {
+      // [t, head_bar, boiler_bar, flow_mls], all numbers, as the simulator reads it.
+      REQUIRE(row.kind == barista_json::Value::Kind::Array);
       REQUIRE(row.a.size() == 4);
+      for (const auto& cell : row.a) REQUIRE(cell.kind == barista_json::Value::Kind::Number);
       sequence.samples.push_back(
           Sample{row.a[0].n, row.a[1].n, row.a[2].n, row.a[3].n});
     }
@@ -330,6 +333,12 @@ TEST_CASE("the replay parser rejects what it cannot read exactly") {
   const barista_json::Value keyed = Parser("{\"\\u0073equences\": 1}").parse();
   CHECK(keyed.o.count("sequences") == 1);
   CHECK(Parser("[\"\\u00e9\\ud83d\\ude00\"]").parse().a[0].s == "\xc3\xa9\xf0\x9f\x98\x80");
+  // Only the four JSON whitespace bytes, and no raw control bytes in strings.
+  CHECK_THROWS(Parser("\v[1]").parse());
+  CHECK_THROWS(Parser("[1]\f").parse());
+  CHECK_THROWS(Parser("[\"a\nb\"]").parse());
+  CHECK(Parser(" \t\r\n[1]\n").parse().a.size() == 1);
+  CHECK(Parser("[\"a\\nb\"]").parse().a[0].s == "a\nb");
 }
 
 // The cases below mirror TestPulseGatedShots in
@@ -434,10 +443,87 @@ TEST_CASE("a pause with no head reading ends at the merge window") {
   Meter meter;
   pour_pulses(machine, clock, meter, 30, 0.1, 0.0, 1.2, 0.0);
   pour_pulses(machine, clock, meter, 200, 0.1, 9.0, 1.2, 1.7);
-  pour_pulses(machine, clock, meter, 20, 0.1, 8.0, 1.2, 0.0);
-  for (int i = 0; i < 120; ++i) no_head_sample(machine, clock, meter, 0.0);
+  // The pull holds from the sample that leaves Brewing. No reading cannot
+  // confirm a vent, so it stays open until the merge window, then saves.
+  std::optional<double> held_at;
+  bool checked_before = false;
+  bool checked_after = false;
+  for (int i = 0; i < 140; ++i) {
+    if (i < 20) {
+      pour_pulses(machine, clock, meter, 1, 0.1, 8.0, 1.2, 0.0);
+    } else {
+      no_head_sample(machine, clock, meter, 0.0);
+    }
+    if (!held_at && machine.state() != barista::MachineState::Brewing) held_at = clock.now();
+    if (!held_at) continue;
+    const double held = clock.now() - *held_at;
+    if (held > 9.75 && held < 9.95) {
+      CHECK(machine.shot_open());
+      CHECK(machine.saved().empty());
+      checked_before = true;
+    }
+    if (held > 10.05 && held < 10.25) {
+      CHECK_FALSE(machine.shot_open());
+      CHECK(machine.saved().size() == 1);
+      checked_after = true;
+    }
+  }
+  REQUIRE(checked_before);
+  REQUIRE(checked_after);
   CHECK(machine.saved().size() == 1);
   pour_pulses(machine, clock, meter, 200, 0.1, 9.0, 1.2, 1.7);
   pour_pulses(machine, clock, meter, 40, 0.1, 0.0, 1.2, 0.0);
   CHECK(machine.saved().size() == 2);
+}
+
+TEST_CASE("a vented pull keeps its pulses out of the next") {
+  barista::Machine machine;
+  Clock clock;
+  Meter meter;
+  pour_pulses(machine, clock, meter, 30, 0.1, 0.0, 1.2, 0.0);
+  const int64_t before = meter.pulses;
+  pour_pulses(machine, clock, meter, 200, 0.1, 9.0, 1.2, 1.7);
+  const int64_t first = meter.pulses - before;
+  pour_pulses(machine, clock, meter, 4, 0.1, 0.2, 1.2, 0.0);
+  const int64_t between = meter.pulses;
+  pour_pulses(machine, clock, meter, 200, 0.1, 9.0, 1.2, 1.7);
+  const int64_t second = meter.pulses - between;
+  pour_pulses(machine, clock, meter, 40, 0.1, 0.0, 1.2, 0.0);
+  REQUIRE(machine.saved().size() == 2);
+  // Each pull is its own pulses, at most one 0.1 s step short of it.
+  const double ml_per_pulse = meter.ml_per_pulse;
+  CHECK(machine.saved()[0].ml <= static_cast<double>(first) * ml_per_pulse + 0.05);
+  CHECK(machine.saved()[1].ml <= static_cast<double>(second) * ml_per_pulse + 0.05);
+  CHECK(machine.saved()[1].ml >= static_cast<double>(second) * ml_per_pulse - 0.25);
+  // One pulse per 0.1 s step: first pulse to last is (pulses - 1) steps.
+  CHECK(machine.saved()[1].seconds <= static_cast<double>(second - 1) * 0.1 + 0.05);
+}
+
+TEST_CASE("a closed pull's last pulses do not open the next") {
+  barista::Machine machine;
+  Clock clock;
+  Meter meter;
+  pour_pulses(machine, clock, meter, 30, 0.1, 0.0, 1.2, 0.0);
+  pour_pulses(machine, clock, meter, 200, 0.1, 9.0, 1.2, 1.7);
+  pour_pulses(machine, clock, meter, 1, 0.1, 0.2, 1.2, 0.0);
+  REQUIRE_FALSE(machine.shot_open());
+  // One new pulse with the head high again. The window still holds the
+  // last pull's pulses, but one pulse is not flow.
+  barista::Reading reading;
+  reading.head_bar = 9.0;
+  reading.boiler_bar = 1.2;
+  reading.flow_mls = 1.7;
+  reading.ml_per_pulse = meter.ml_per_pulse;
+  clock.advance(0.1);
+  meter.pulses += 1;
+  reading.pulses = meter.pulses;
+  reading.total_ml = static_cast<double>(meter.pulses) * meter.ml_per_pulse;
+  machine.update(clock.now(), reading);
+  CHECK_FALSE(machine.shot_open());
+  clock.advance(0.1);
+  meter.pulses += 1;
+  reading.pulses = meter.pulses;
+  reading.total_ml = static_cast<double>(meter.pulses) * meter.ml_per_pulse;
+  machine.update(clock.now(), reading);
+  CHECK(machine.shot_open());
 }

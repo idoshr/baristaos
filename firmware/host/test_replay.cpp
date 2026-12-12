@@ -331,3 +331,63 @@ TEST_CASE("the replay parser rejects what it cannot read exactly") {
   CHECK(keyed.o.count("sequences") == 1);
   CHECK(Parser("[\"\\u00e9\\ud83d\\ude00\"]").parse().a[0].s == "\xc3\xa9\xf0\x9f\x98\x80");
 }
+
+// The three cases below mirror TestPulseGatedShots in
+// baristaos/test/test_machine_state.py: the same scenarios, poured at
+// 1.7 ml/s here and one pulse per tick there.
+TEST_CASE("a vent inside the dwell closes the pull") {
+  barista::Machine machine;
+  Clock clock;
+  Meter meter;
+  pour_pulses(machine, clock, meter, 30, 0.1, 0.0, 1.2, 0.0);
+  pour_pulses(machine, clock, meter, 200, 0.1, 9.0, 1.2, 1.7);
+  // 0.4 s of a vented head, less than the 0.8 s dwell. The pulse window
+  // still holds the last pulses, so the next pull reads as brewing at once.
+  pour_pulses(machine, clock, meter, 4, 0.1, 0.2, 1.2, 0.0);
+  pour_pulses(machine, clock, meter, 200, 0.1, 9.0, 1.2, 1.7);
+  pour_pulses(machine, clock, meter, 40, 0.1, 0.0, 1.2, 0.0);
+  REQUIRE(machine.saved().size() == 2);
+  for (const barista::SavedShot& shot : machine.saved()) CHECK(shot.seconds < 21.0);
+}
+
+TEST_CASE("a failed head read inside the dwell does not split the pull") {
+  barista::Machine machine;
+  Clock clock;
+  Meter meter;
+  pour_pulses(machine, clock, meter, 30, 0.1, 0.0, 1.2, 0.0);
+  pour_pulses(machine, clock, meter, 200, 0.1, 9.0, 1.2, 1.7);
+  // One sample with no head reading: not a measured vent.
+  clock.advance(0.1);
+  meter.pulses += 1;
+  barista::Reading missing;
+  missing.boiler_bar = 1.2;
+  missing.flow_mls = 1.7;
+  missing.pulses = meter.pulses;
+  missing.ml_per_pulse = meter.ml_per_pulse;
+  missing.total_ml = static_cast<double>(meter.pulses) * meter.ml_per_pulse;
+  machine.update(clock.now(), missing);
+  pour_pulses(machine, clock, meter, 200, 0.1, 9.0, 1.2, 1.7);
+  pour_pulses(machine, clock, meter, 40, 0.1, 0.0, 1.2, 0.0);
+  CHECK(machine.saved().size() == 1);
+}
+
+TEST_CASE("a held pull resumes while the boiler is below ready") {
+  barista::Machine machine;
+  Clock clock;
+  Meter meter;
+  pour_pulses(machine, clock, meter, 30, 0.1, 0.0, 1.2, 0.0);
+  pour_pulses(machine, clock, meter, 100, 0.1, 9.0, 0.85, 1.7);
+  // The head stays charged while the boiler sags: Heating is published
+  // and the pull is held.
+  pour_pulses(machine, clock, meter, 30, 0.1, 8.0, 0.7, 0.0);
+  CHECK(machine.state() == barista::MachineState::Heating);
+  bool resumed = false;
+  for (int i = 0; i < 100; ++i) {
+    pour_pulses(machine, clock, meter, 1, 0.1, 9.0, 0.7, 1.7);
+    resumed = resumed || machine.state() == barista::MachineState::Brewing;
+  }
+  CHECK(resumed);
+  pour_pulses(machine, clock, meter, 40, 0.1, 0.0, 1.2, 0.0);
+  REQUIRE(machine.saved().size() == 1);
+  CHECK(machine.saved()[0].seconds > 18.0);
+}

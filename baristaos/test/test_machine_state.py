@@ -356,3 +356,57 @@ class TestPulseGatedShots(unittest.TestCase):
         for _ in range(30):
             state = self.tick(3.0, 0.0, pulses=5)
         self.assertEqual(state, MachineState.HEATING)
+
+    def test_a_vent_inside_the_dwell_closes_the_pull(self):
+        # The pump stops and the head vents for 0.4 s, less than the 0.8 s
+        # dwell, before the next pull. The meter's window still holds the
+        # last pulses, so the next pull reads as brewing at once. Two pulls.
+        for _ in range(30):
+            self.tick(0.0, 1.2)
+        for _ in range(200):
+            self.tick(9.0, 1.2, pulses=1)
+        for _ in range(4):
+            self.tick(0.2, 1.2)
+        for _ in range(200):
+            self.tick(9.0, 1.2, pulses=1)
+        for _ in range(40):
+            self.tick(0.0, 1.2)
+        history = self.classifier.snapshot()["history"]
+        self.assertEqual(len(history), 2)
+        for shot in history:
+            self.assertLess(shot["seconds"], 21.0)
+
+    def test_a_failed_head_read_inside_the_dwell_does_not_split_the_pull(self):
+        # No head reading is not a measured vent: the pull goes on.
+        for _ in range(30):
+            self.tick(0.0, 1.2)
+        for _ in range(200):
+            self.tick(9.0, 1.2, pulses=1)
+        self.tick(None, 1.2, pulses=1)
+        for _ in range(200):
+            self.tick(9.0, 1.2, pulses=1)
+        for _ in range(40):
+            self.tick(0.0, 1.2)
+        history = self.classifier.snapshot()["history"]
+        self.assertEqual(len(history), 1)
+
+    def test_a_held_pull_resumes_while_the_boiler_is_below_ready(self):
+        # A pause that keeps the head charged lets the boiler sag below
+        # ready, so the dwell publishes Heating. Flow returning inside the
+        # merge window is the same pull, not a new one the boiler blocks.
+        for _ in range(30):
+            self.tick(0.0, 1.2)
+        for _ in range(100):
+            self.tick(9.0, 0.85, pulses=1)
+        for _ in range(30):
+            self.tick(8.0, 0.7)
+        self.assertEqual(self.classifier.state, MachineState.HEATING)
+        seen = set()
+        for _ in range(100):
+            seen.add(self.tick(9.0, 0.7, pulses=1))
+        self.assertIn(MachineState.BREWING, seen)
+        for _ in range(40):
+            self.tick(0.0, 1.2)
+        history = self.classifier.snapshot()["history"]
+        self.assertEqual(len(history), 1)
+        self.assertGreater(history[0]["seconds"], 18.0)

@@ -80,9 +80,7 @@ MachineState Machine::update(double now_s, const Reading& input) {
   note_shot_head(reading);
 
   if (shot_suspended_at_) {
-    const bool resume = !shot_head_vented_ && shot_start_ &&
-                        (now_s - *shot_suspended_at_ <= SHOT_MERGE_SECONDS) &&
-                        reading.flow_mls >= BREW_FLOW_MLS;
+    const bool resume = held_pull_open(now_s) && reading.flow_mls >= BREW_FLOW_MLS;
     const bool ended =
         !resume && (shot_head_vented_ || now_s - *shot_suspended_at_ > SHOT_MERGE_SECONDS);
     if (ended) {
@@ -97,8 +95,10 @@ MachineState Machine::update(double now_s, const Reading& input) {
     candidate_since_ = now_s;
     have_candidate_ = true;
   }
-  const bool promote =
-      candidate == "brewing" || (now_s - candidate_since_ >= DWELL_SECONDS);
+  // MachineStateClassifier: a measured vent ends the pull at once, so the
+  // next pull cannot start inside the dwell and join this one.
+  const bool promote = candidate == "brewing" || (now_s - candidate_since_ >= DWELL_SECONDS) ||
+                       vented_while_brewing(reading);
   if (promote && parse_state(candidate) != state_) {
     on_state_change(candidate, now_s, reading);
   }
@@ -253,8 +253,9 @@ std::string Machine::classify(double now_s, const Reading& reading) {
   const bool head_up = reading.head_bar && *reading.head_bar >= BREW_HEAD_BAR;
   // Only for opening a shot: one already running keeps going while the
   // boiler sags under the draw, or it would end as Heating mid-pour.
+  // A held pull is the same shot, so its resume skips the gate too.
   const bool boiler_ready = !reading.boiler_bar || *reading.boiler_bar >= READY_MIN_BAR ||
-                            state_ == MachineState::Brewing;
+                            state_ == MachineState::Brewing || held_pull_open(now_s);
   if (sustained && head_up && boiler_ready) return "brewing";
   return thermal(reading);
 }
@@ -301,11 +302,22 @@ void Machine::note_boiler_rate(const Reading& reading, double now_s) {
   }
 }
 
+// MachineStateClassifier._vented_while_brewing. Only a reading counts: a
+// failed head read is not a vent here, so a dropped sample cannot split a pull.
+bool Machine::vented_while_brewing(const Reading& reading) const {
+  return state_ == MachineState::Brewing && shot_start_ && reading.head_bar &&
+         *reading.head_bar <= SHOT_VENT_BAR;
+}
+
+// MachineStateClassifier._held_pull_open.
+bool Machine::held_pull_open(double now_s) const {
+  return shot_suspended_at_ && shot_start_ && !shot_head_vented_ &&
+         now_s - *shot_suspended_at_ <= SHOT_MERGE_SECONDS;
+}
+
 void Machine::on_state_change(const std::string& next, double now_s, const Reading& reading) {
   if (next == "brewing") {
-    const bool resume = shot_suspended_at_ && shot_start_ && !shot_head_vented_ &&
-                        (now_s - *shot_suspended_at_ <= SHOT_MERGE_SECONDS) &&
-                        reading.flow_mls >= BREW_FLOW_MLS;
+    const bool resume = held_pull_open(now_s) && reading.flow_mls >= BREW_FLOW_MLS;
     if (resume) {
       shot_suspended_at_.reset();
     } else {

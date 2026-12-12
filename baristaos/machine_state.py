@@ -375,8 +375,12 @@ class MachineStateClassifier:
             # Publish a new state only once the candidate has held long enough.
             # Brewing is published immediately: a shot timer that starts a
             # second late is worse than an occasional false start.
-            promote = candidate == MachineState.BREWING or (
-                now - self._candidate_since >= self.dwell_seconds
+            # A measured vent ends the pull at once. Waiting out the dwell
+            # would let the next pull start inside it and join this one.
+            promote = (
+                candidate == MachineState.BREWING
+                or now - self._candidate_since >= self.dwell_seconds
+                or self._vented_while_brewing(head_bar)
             )
             if promote and candidate != self.state:
                 change = self._on_state_change(
@@ -524,10 +528,12 @@ class MachineStateClassifier:
         # is fitted and still below ready pressure does: that is warm-up
         # or the power-on fill, not a shot. Only for opening one: a shot
         # already running keeps going while the boiler sags under the draw.
+        # A held pull is the same shot, so its resume skips the gate too.
         boiler_ready = (
             boiler_bar is None
             or boiler_bar >= self.ready_min_bar
             or self.state == MachineState.BREWING
+            or self._held_pull_open(now)
         )
         # Head pressure on its own is never a shot. The power-on fill has
         # real flow and a few bar at the head, but the boiler is still cold.
@@ -630,13 +636,30 @@ class MachineStateClassifier:
         if self._shot_peak_head is None or head_bar > self._shot_peak_head:
             self._shot_peak_head = head_bar
 
-    def _resume_continues(self, now: float, flow_mls: float, flow_known: bool) -> bool:
-        """True when this sample is the rest of a pull that has not vented."""
+    def _vented_while_brewing(self, head_bar: Optional[float]) -> bool:
+        """True on a measured vent while Brewing is still published.
+
+        Only a reading counts. A failed head read is not a vent here, so a
+        dropped sample cannot split a pull.
+        """
+        return (
+            self.state == MachineState.BREWING
+            and self._shot_start is not None
+            and head_bar is not None
+            and head_bar <= self.shot_vent_bar
+        )
+
+    def _held_pull_open(self, now: float) -> bool:
+        """True while a paused pull that has not vented can still continue."""
         if self._shot_suspended_at is None or self._shot_start is None:
             return False
         if self._shot_head_vented:
             return False
-        if now - self._shot_suspended_at > self.shot_merge_seconds:
+        return now - self._shot_suspended_at <= self.shot_merge_seconds
+
+    def _resume_continues(self, now: float, flow_mls: float, flow_known: bool) -> bool:
+        """True when this sample is the rest of a pull that has not vented."""
+        if not self._held_pull_open(now):
             return False
         return bool(flow_known and flow_mls >= self.brew_flow_mls)
 

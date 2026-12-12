@@ -7,7 +7,9 @@ Wants=network-online.target time-sync.target
 Type=notify
 NotifyAccess=main
 WatchdogSec=30
-# Point these at the checkout and the interpreter that has the deps.
+# Hand-install template. install.sh writes this unit with User= set to
+# the service account and ExecStart pointed at .venv/bin/python.
+# Do not hardcode that account here.
 # Flow calibration is ~/.baristaos/flow.json for the service user
 # (pulses_per_liter). A reinstall must not delete that file.
 # FLOW_PULSES_PER_LITER overrides it for one process and does not replace it.

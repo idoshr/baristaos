@@ -166,7 +166,8 @@
     flex: 1 1 auto;
     min-width: 0;
     margin-left: auto;
-    gap: 0;
+    gap: 4px;
+    justify-content: flex-end;
     overflow: hidden;
   }
 
@@ -218,7 +219,7 @@
     min-width: 44px;
     height: 44px;
     padding: 0;
-    margin-left: -6px;
+    margin-left: 0;
   }
   #settings {
     position: relative;
@@ -227,7 +228,7 @@
     min-width: 44px;
     height: 44px;
     padding: 0;
-    margin-left: -4px;
+    margin-left: 0;
   }
   #wake-text {
     position: absolute;
@@ -545,7 +546,10 @@
   header .conn {
     display: inline-flex;
     align-items: center;
+    justify-content: center;
     flex: none;
+    width: 16px;
+    min-width: 16px;
   }
   header .dot { background: var(--acc, var(--matcha-ink)); }
   header .dot.off { background: var(--mute, var(--ink-faint)); }
@@ -611,7 +615,7 @@
       min-height: 0;
       overflow: hidden;
       display: grid;
-      grid-template-columns: repeat(3, minmax(280px, 1fr));
+      grid-template-columns: minmax(240px, 0.9fr) minmax(240px, 0.9fr) minmax(380px, 1.5fr);
       grid-template-rows: minmax(0, 1fr);
       gap: 8px;
       align-items: stretch;
@@ -915,6 +919,14 @@
     color: var(--mute, var(--ink-faint));
   }
 
+  .last-shot-line {
+    margin: 10px 0 0;
+    font-size: 15px;
+    font-weight: 650;
+    color: var(--ink);
+    font-variant-numeric: tabular-nums;
+  }
+
   .warm {
     display: flex;
     align-items: center;
@@ -926,7 +938,7 @@
     flex: 1;
     height: 6px;
     border-radius: 999px;
-    background: var(--bg);
+    background: color-mix(in srgb, var(--ink) 22%, var(--card));
     overflow: hidden;
   }
 
@@ -1505,6 +1517,7 @@
     cursor: pointer;
   }
 
+  .recent-tile .ml-row { display: none; }
   .recent-tile .ml {
     font-size: 17px;
     font-weight: 700;
@@ -1570,7 +1583,10 @@
       row-gap: 0;
       align-items: center;
     }
-    .recent-tile .ml { grid-area: ml; font-size: 20px; line-height: 1; }
+    .recent-tile .ml { grid-area: ml; font-size: 16px; line-height: 1; }
+    .recent-tile .ml-short,
+    .recent-tile .ml small { display: none; }
+    .recent-tile .ml-row { display: inline; }
     .recent-tile .t { grid-area: when; margin-top: 0; line-height: 1; }
     .recent-tile .t-day,
     .recent-tile .t-time { display: none; }
@@ -2172,8 +2188,9 @@
       <div class="state-detail" id="state-detail">waiting for the machine</div>
       <div class="warm" id="warm" hidden>
         <div class="warm-track" aria-hidden="true"><i id="warm-fill"></i></div>
-        <span class="warm-eta" id="warm-eta"></span>
+        <span class="warm-eta" id="warm-eta" hidden></span>
       </div>
+      <p class="last-shot-line" id="last-shot-line" hidden></p>
       <div class="shot" id="shot" hidden>
         <div class="trow">
           <div class="timer"><b id="shot-seconds">0</b><small>s</small>
@@ -2534,6 +2551,26 @@ function renderState(machine, pressure, recent) {
     detailEl.hidden = detail === "";
   }
   paintWarm(machine, boilerBar);
+  const lastLine = document.getElementById('last-shot-line');
+  const newest = recent && recent[0];
+  // last_shot is only this process. After a restart the saved shot is in recent.
+  const lastShot = (machine && machine.last_shot) || (
+    newest && typeof newest.seconds === 'number' && typeof newest.ml === 'number'
+      ? newest
+      : null
+  );
+  const sameShot = !!(
+    lastShot && newest
+    && Math.abs(Number(newest.seconds) - Number(lastShot.seconds)) < 0.05
+    && Math.abs(Number(newest.ml) - Number(lastShot.ml)) < 0.05
+  );
+  // An older cached script has no formatter. Skip the line rather than
+  // aborting the rest of this status render.
+  const lastText = presentation.showShot || typeof DashboardLogic.lastShotLine !== 'function'
+    ? ""
+    : DashboardLogic.lastShotLine(lastShot, sameShot && newest.volume_suspect === true);
+  lastLine.hidden = !lastText;
+  lastLine.textContent = lastText;
 
   syncBrewbar();
 }
@@ -2578,10 +2615,7 @@ function paintWarm(machine, boilerBar) {
   if (!heating) return;
   const progress = DashboardLogic.warmingProgress(boilerBar);
   document.getElementById('warm-fill').style.width = `${Math.round(progress * 100)}%`;
-  const eta = DashboardLogic.formatEta(
-    DashboardLogic.warmingEtaSeconds(boilerBar, machine.since_seconds)
-  );
-  document.getElementById('warm-eta').textContent = eta || '';
+  document.getElementById('warm-eta').textContent = '';
 }
 
 // ---- sticky brew bar -----------------------------------------------------
@@ -2712,14 +2746,23 @@ function paintRecentTiles(tiles) {
 
     const ml = document.createElement('div');
     ml.className = 'ml' + (suspect ? ' unreliable' : '');
+    const short = document.createElement('span');
+    short.className = 'ml-short';
+    const unit = document.createElement('small');
+    const row = document.createElement('span');
+    row.className = 'ml-row';
+    short.textContent = suspect ? '?' : Number(shot.ml).toFixed(0);
+    if (!suspect) unit.textContent = ' ml';
     if (suspect) {
-      ml.textContent = '?';
+      row.textContent = typeof DashboardLogic.recentSuspectFigure === 'function'
+        ? DashboardLogic.recentSuspectFigure(shot.seconds)
+        : `${Number(shot.seconds).toFixed(0)} s · ?`;
+    } else if (typeof DashboardLogic.recentFigure === 'function') {
+      row.textContent = DashboardLogic.recentFigure(shot.seconds, shot.ml);
     } else {
-      ml.append(document.createTextNode(Number(shot.ml).toFixed(0)));
-      const unit = document.createElement('small');
-      unit.textContent = ' ml';
-      ml.append(unit);
+      row.textContent = `${Number(shot.ml).toFixed(0)} ml`;
     }
+    ml.append(short, unit, row);
 
     const bar = document.createElement('div');
     bar.className = 'recent-bar';

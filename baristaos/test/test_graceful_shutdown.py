@@ -210,6 +210,34 @@ class TestGracefulShutdown(unittest.TestCase):
         self.assertEqual(today["shots"], 2)
         self.assertEqual(today["ml"], 50.0)
 
+    def test_shutdown_feeds_the_tank_before_closing_the_open_pull(self):
+        # Closing a suspect pull discounts the tank, so the tank must hold
+        # the final flow total first.
+        from unittest import mock
+
+        from baristaos.app import BaristaOS
+
+        calls = mock.Mock()
+        history = mock.Mock()
+        history.totals_on_local_day.return_value = (0, 0, 0.0)
+        app = BaristaOS(
+            web_server=None,
+            tank=calls.tank,
+            shot_history=history,
+            classifier=calls.classifier,
+        )
+        with mock.patch(
+            "baristaos.app.collect_sensor_readings", return_value={"tank_ml": 200.0}
+        ):
+            app.shutdown()
+        order = [
+            name
+            for name, _, _ in calls.mock_calls
+            if name in ("tank.update", "classifier.close_open_pull")
+        ]
+        self.assertEqual(order, ["tank.update", "classifier.close_open_pull"])
+        calls.tank.update.assert_called_once_with(200.0)
+
     def test_open_pull_is_closed_on_shutdown(self):
         from unittest import mock
 

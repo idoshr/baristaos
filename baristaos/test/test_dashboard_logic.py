@@ -534,6 +534,15 @@ class TestShippedShell:
         assert "min-width: 0" in _css_rule(self.page, ".recent-tile")
         bar = _css_rule(self.page, ".recent-bar")
         assert "height: 4px" in bar
+        assert call("logic.recentFigure(26, 38)") == "26 s · 38 ml"
+        assert call("logic.lastShotLine({seconds: 36.7, ml: 17.5})") == (
+            "Last shot 36.7 s · 17.5 ml"
+        )
+        assert call("logic.recentSuspectFigure(29.4)") == "29.4 s · ?"
+        assert call("logic.lastShotLine({seconds: 29.4, ml: 328.1}, true)") == (
+            "Last shot 29.4 s · ?"
+        )
+        assert "recentSuspectFigure(shot.seconds)" in self.page
         assert call("logic.recentTile(26, 34, 25, 30)")["label"] == "On target"
         assert call("logic.recentTile(26, 34, 25, 30)")["bar"] == 34 / 45
         short = call("logic.recentTile(12, 22, 25, 30)")
@@ -1214,7 +1223,10 @@ class TestDesktopGrid:
         ).read_text(encoding="utf-8")
 
     def test_three_columns_from_1000(self):
-        at = self.page.find("grid-template-columns: repeat(3, minmax(280px, 1fr))")
+        at = self.page.find(
+            "grid-template-columns: minmax(240px, 0.9fr) "
+            "minmax(240px, 0.9fr) minmax(380px, 1.5fr)"
+        )
         assert at > 0
         block = self.page[at - 1200 : at + 4000]
         assert "@media (min-width: 1000px)" in block

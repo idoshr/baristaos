@@ -237,6 +237,14 @@ class WaterFlowAnalogSensor(AnalogSensor):
                     count += 1
             return count
 
+    def last_pulse_at(self, end: float) -> Optional[float]:
+        """Timestamp of the newest pulse at or before ``end``, if any is kept."""
+        with self._pulse_lock:
+            for ts in reversed(self._pulse_times):
+                if ts <= end:
+                    return ts
+            return None
+
     def count_before(self, instant: float) -> int:
         """Lifetime pulses strictly earlier than ``instant``."""
         with self._pulse_lock:

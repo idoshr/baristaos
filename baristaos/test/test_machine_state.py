@@ -335,6 +335,21 @@ class TestPulseGatedShots(unittest.TestCase):
             seen.add(self.tick(9.5, boiler, pulses=1))
         self.assertEqual(seen, {MachineState.BREWING})
 
+    def test_a_short_low_head_pulse_pour_is_not_lengthened_into_a_shot(self):
+        from baristaos.shot_history import ShotHistory
+
+        history = ShotHistory(state_path=None, now=lambda: 1_700_000_000.0)
+        self.classifier.shot_history = history
+        for _ in range(20):
+            self.tick(1.0, 1.2)
+        for _ in range(20):
+            self.tick(1.5, 1.2, pulses=1)
+        for _ in range(25):
+            self.tick(2.5, 1.2, pulses=1)
+        for _ in range(30):
+            self.tick(0.2, 1.2)
+        self.assertEqual(history.list_payload()["count"], 0)
+
     def test_a_cold_boiler_still_stops_a_shot_from_opening(self):
         for _ in range(30):
             self.tick(2.4, 0.0)

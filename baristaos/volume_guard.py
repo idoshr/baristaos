@@ -38,9 +38,14 @@ def held_high(samples: Optional[Sequence[dict]], hold_seconds: float) -> bool:
     """
     start = None
     for sample in samples or ():
-        if not isinstance(sample, dict) or not reading_is_high(
-            sample.get("flow_mls"), sample.get("head_bar")
-        ):
+        if not isinstance(sample, dict):
+            start = None
+            continue
+        # A filled point repeats the last reading across a stall. It is
+        # not an observation, so it neither continues nor breaks a hold.
+        if sample.get("filled") is True:
+            continue
+        if not reading_is_high(sample.get("flow_mls"), sample.get("head_bar")):
             start = None
             continue
         moment = _number(sample.get("t"))

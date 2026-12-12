@@ -37,6 +37,7 @@ jobs:
         id: check
         run: |
           set +e
+          set -o pipefail
           python scripts/check_links.py | tee link-report.txt
           echo "exit_code=$?" >> "$GITHUB_OUTPUT"
 

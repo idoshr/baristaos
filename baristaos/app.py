@@ -1,7 +1,7 @@
 import math
 import signal
 import threading
-from time import monotonic
+from time import localtime, monotonic
 from typing import Any, Optional
 
 from baristaos.analog_sensor.analog_sensor import AnalogSensor
@@ -14,6 +14,7 @@ from baristaos.water_tank import WaterTank
 from baristaos.web.status_server import (
     StatusServer,
     collect_sensor_readings,
+    flow_total_ml,
     sensor_text,
 )
 
@@ -111,6 +112,14 @@ class BaristaOS:
                 if classifier is not None
                 else MachineStateClassifier(shot_history=self.shot_history)
             )
+            if getattr(self.classifier, "on_suspect_shot", False) is None:
+                # Same as the web server: a suspect shot's water comes back
+                # out of the tank, so Home Assistant sees the same figure.
+                self.classifier.on_suspect_shot = self._discount_suspect
+            _count, _reliable, omitted = self.shot_history.totals_on_local_day(
+                localtime()[:3]
+            )
+            self.tank.settle_legacy_suspect(omitted)
         self.render_interval: float = render_interval
         self.ha_update_interval: float = ha_update_interval
         self._last_ha_update: float = 0.0
@@ -211,6 +220,10 @@ class BaristaOS:
     def _feed_headless(self, health) -> None:
         """Advance state, tank and history when no web server is running."""
         readings = collect_sensor_readings(self.all_sensors, health)
+        # The tank first: a shot the classifier closes as suspect is
+        # discounted from usage that already includes its water.
+        if readings["tank_ml"] is not None:
+            self.tank.update(readings["tank_ml"])
         self.classifier.update(
             readings["head_bar"],
             readings["boiler_bar"],
@@ -218,8 +231,6 @@ class BaristaOS:
             readings["total_ml"],
             flow_sensor=readings["flow_sensor"],
         )
-        if readings["tank_ml"] is not None:
-            self.tank.update(readings["tank_ml"])
 
     def _install_signals(self) -> bool:
         if threading.current_thread() is not threading.main_thread():
@@ -251,6 +262,9 @@ class BaristaOS:
         self._stop_sensors()
         close = getattr(self.classifier, "close_open_pull", None)
         if close is not None:
+            # Closing a suspect pull discounts the tank, so the tank needs
+            # the flow total the pull was measured against.
+            self._quiet("Could not update the water tank", self._feed_tank_final)
             self._quiet("Could not close the open pull", close)
         self._flush_history()
         # close() does the final save and stops the writer under one
@@ -264,6 +278,18 @@ class BaristaOS:
                 self._quiet("Could not save the water tank", save)
         if self._publisher is not None:
             self._publisher.stop()
+
+    def _discount_suspect(self, ml: float) -> float:
+        """Same as the web server: feed the live meter total, then discount."""
+        return self.tank.discount_at_total(ml, flow_total_ml(self.all_sensors))
+
+    def _feed_tank_final(self) -> None:
+        """Give the tank the last flow total, once the sensors have stopped."""
+        now = monotonic()
+        health = {name: item.snapshot(now) for name, item in self._health.items()}
+        readings = collect_sensor_readings(self.all_sensors, health)
+        if readings["tank_ml"] is not None:
+            self.tank.update(readings["tank_ml"])
 
     def _stop_sensors(self) -> None:
         for sensor in list(self.all_sensors):

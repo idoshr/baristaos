@@ -80,10 +80,11 @@ class Machine {
   void take_shot_outcome();
   void clear_open_shot();
   void sample_curve(double now_s, const Reading& reading);
-  bool vented_while_brewing(const Reading& reading) const;
+  bool vented_while_brewing(const Reading& reading, bool flow_stopped) const;
+  bool flow_stopped(double now_s, const Reading& input) const;
   bool held_pull_open(double now_s) const;
   void note_pending_peak(const Reading& reading, double now_s);
-  void note_shot_head(const Reading& reading);
+  void note_shot_head(const Reading& reading, bool flow_stopped);
   void begin_shot(double now_s, const Reading& reading);
   double flush_seconds() const;
   void note_pulses(double now_s, const Reading& reading);

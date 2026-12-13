@@ -350,13 +350,44 @@ TEST_CASE("a vent inside the dwell closes the pull") {
   Meter meter;
   pour_pulses(machine, clock, meter, 30, 0.1, 0.0, 1.2, 0.0);
   pour_pulses(machine, clock, meter, 200, 0.1, 9.0, 1.2, 1.7);
-  // 0.4 s of a vented head, less than the 0.8 s dwell. The pulse window
-  // still holds the last pulses, so the next pull reads as brewing at once.
-  pour_pulses(machine, clock, meter, 4, 0.1, 0.2, 1.2, 0.0);
+  // 0.7 s of a vented head: long enough for the meter to show the water
+  // stopped, less than the 0.8 s dwell. The next pull follows at once.
+  pour_pulses(machine, clock, meter, 7, 0.1, 0.2, 1.2, 0.0);
   pour_pulses(machine, clock, meter, 200, 0.1, 9.0, 1.2, 1.7);
   pour_pulses(machine, clock, meter, 40, 0.1, 0.0, 1.2, 0.0);
   REQUIRE(machine.saved().size() == 2);
   for (const barista::SavedShot& shot : machine.saved()) CHECK(shot.seconds < 21.0);
+}
+
+TEST_CASE("a low head sample while water flows does not split the pull") {
+  barista::Machine machine;
+  Clock clock;
+  Meter meter;
+  pour_pulses(machine, clock, meter, 30, 0.1, 0.0, 1.2, 0.0);
+  pour_pulses(machine, clock, meter, 100, 0.1, 9.0, 1.2, 1.7);
+  // One valid low reading mid-pour. The meter still counts: not a vent.
+  pour_pulses(machine, clock, meter, 1, 0.1, 0.2, 1.2, 1.7);
+  pour_pulses(machine, clock, meter, 100, 0.1, 9.0, 1.2, 1.7);
+  // A pause that keeps the head charged still holds.
+  pour_pulses(machine, clock, meter, 30, 0.1, 8.0, 1.2, 0.0);
+  pour_pulses(machine, clock, meter, 100, 0.1, 9.0, 1.2, 1.7);
+  pour_pulses(machine, clock, meter, 40, 0.1, 0.0, 1.2, 0.0);
+  REQUIRE(machine.saved().size() == 1);
+  CHECK(machine.saved()[0].seconds > 29.0);
+}
+
+TEST_CASE("a short vent with the water just stopped waits for the dwell") {
+  barista::Machine machine;
+  Clock clock;
+  Meter meter;
+  pour_pulses(machine, clock, meter, 30, 0.1, 0.0, 1.2, 0.0);
+  pour_pulses(machine, clock, meter, 100, 0.1, 9.0, 1.2, 1.7);
+  // 0.4 s: the meter has not yet shown the water stopped, and the dwell
+  // has not passed, so the pour that follows is the same pull.
+  pour_pulses(machine, clock, meter, 4, 0.1, 0.2, 1.2, 0.0);
+  pour_pulses(machine, clock, meter, 100, 0.1, 9.0, 1.2, 1.7);
+  pour_pulses(machine, clock, meter, 40, 0.1, 0.0, 1.2, 0.0);
+  CHECK(machine.saved().size() == 1);
 }
 
 TEST_CASE("a failed head read inside the dwell does not split the pull") {
@@ -484,7 +515,7 @@ TEST_CASE("a vented pull keeps its pulses out of the next") {
   const int64_t before = meter.pulses;
   pour_pulses(machine, clock, meter, 200, 0.1, 9.0, 1.2, 1.7);
   const int64_t first = meter.pulses - before;
-  pour_pulses(machine, clock, meter, 4, 0.1, 0.2, 1.2, 0.0);
+  pour_pulses(machine, clock, meter, 7, 0.1, 0.2, 1.2, 0.0);
   const int64_t between = meter.pulses;
   pour_pulses(machine, clock, meter, 200, 0.1, 9.0, 1.2, 1.7);
   const int64_t second = meter.pulses - between;
@@ -505,7 +536,7 @@ TEST_CASE("a closed pull's last pulses do not open the next") {
   Meter meter;
   pour_pulses(machine, clock, meter, 30, 0.1, 0.0, 1.2, 0.0);
   pour_pulses(machine, clock, meter, 200, 0.1, 9.0, 1.2, 1.7);
-  pour_pulses(machine, clock, meter, 1, 0.1, 0.2, 1.2, 0.0);
+  pour_pulses(machine, clock, meter, 7, 0.1, 0.2, 1.2, 0.0);
   REQUIRE_FALSE(machine.shot_open());
   // One new pulse with the head high again. The window still holds the
   // last pull's pulses, but one pulse is not flow.

@@ -358,14 +358,14 @@ class TestPulseGatedShots(unittest.TestCase):
         self.assertEqual(state, MachineState.HEATING)
 
     def test_a_vent_inside_the_dwell_closes_the_pull(self):
-        # The pump stops and the head vents for 0.4 s, less than the 0.8 s
-        # dwell, before the next pull. The meter's window still holds the
-        # last pulses, so the next pull reads as brewing at once. Two pulls.
+        # The pump stops and the head vents for 0.7 s: long enough for the
+        # meter to show the water stopped, less than the 0.8 s dwell. The
+        # next pull follows at once. Two pulls.
         for _ in range(30):
             self.tick(0.0, 1.2)
         for _ in range(200):
             self.tick(9.0, 1.2, pulses=1)
-        for _ in range(4):
+        for _ in range(7):
             self.tick(0.2, 1.2)
         for _ in range(200):
             self.tick(9.0, 1.2, pulses=1)
@@ -383,7 +383,7 @@ class TestPulseGatedShots(unittest.TestCase):
             self.tick(0.0, 1.2)
         for _ in range(200):
             self.tick(9.0, 1.2, pulses=1)
-        for _ in range(4):
+        for _ in range(7):
             self.tick(0.2, 1.2)
         for _ in range(200):
             self.tick(9.0, 1.2, pulses=1)
@@ -400,7 +400,8 @@ class TestPulseGatedShots(unittest.TestCase):
             self.tick(0.0, 1.2)
         for _ in range(200):
             self.tick(9.0, 1.2, pulses=1)
-        self.tick(0.2, 1.2)
+        for _ in range(7):
+            self.tick(0.2, 1.2)
         self.assertNotEqual(self.classifier.state, MachineState.BREWING)
         # The head reads high again with one new pulse. The window still
         # holds the last pull's pulses, but one pulse is not flow.
@@ -408,6 +409,43 @@ class TestPulseGatedShots(unittest.TestCase):
         self.assertNotEqual(self.classifier.state, MachineState.BREWING)
         self.tick(9.0, 1.2, pulses=1)
         self.assertEqual(self.classifier.state, MachineState.BREWING)
+
+    def test_a_low_head_sample_while_water_flows_does_not_split_the_pull(self):
+        # One electrically valid low reading mid-pour. The meter still
+        # counts, so it is not a vent: one pull, and it can still hold.
+        for _ in range(30):
+            self.tick(0.0, 1.2)
+        for _ in range(100):
+            self.tick(9.0, 1.2, pulses=1)
+        self.tick(0.2, 1.2, pulses=1)
+        for _ in range(100):
+            self.tick(9.0, 1.2, pulses=1)
+        # A pause that keeps the head charged, then the same pour again.
+        for _ in range(30):
+            self.tick(8.0, 1.2)
+        for _ in range(100):
+            self.tick(9.0, 1.2, pulses=1)
+        for _ in range(40):
+            self.tick(0.0, 1.2)
+        history = self.classifier.snapshot()["history"]
+        self.assertEqual(len(history), 1)
+        self.assertGreater(history[0]["seconds"], 29.0)
+
+    def test_a_short_vent_with_the_water_just_stopped_waits_for_the_dwell(self):
+        # 0.4 s of low head: the meter has not yet shown the water stopped,
+        # and the dwell has not passed, so the pour that follows is the
+        # same pull.
+        for _ in range(30):
+            self.tick(0.0, 1.2)
+        for _ in range(100):
+            self.tick(9.0, 1.2, pulses=1)
+        for _ in range(4):
+            self.tick(0.2, 1.2)
+        for _ in range(100):
+            self.tick(9.0, 1.2, pulses=1)
+        for _ in range(40):
+            self.tick(0.0, 1.2)
+        self.assertEqual(len(self.classifier.snapshot()["history"]), 1)
 
     def test_a_failed_head_read_inside_the_dwell_does_not_split_the_pull(self):
         # No head reading is not a measured vent: the pull goes on.

@@ -68,6 +68,7 @@ MachineState Machine::update(double now_s, const Reading& input) {
   const bool flow_known = true;
   Reading reading = input;
   note_pulses(now_s, reading);
+  const bool stopped = flow_stopped(now_s, input);
   if (reading.pulses) {
     // Same as MachineStateClassifier._gate_flow: enough pulses in the window
     // are flow even while the rate is still zero; none is none.
@@ -82,7 +83,7 @@ MachineState Machine::update(double now_s, const Reading& input) {
   }
   note_boiler_rate(reading, now_s);
   note_pending_peak(reading, now_s);
-  note_shot_head(reading);
+  note_shot_head(reading, stopped);
 
   if (shot_suspended_at_) {
     const bool resume = held_pull_open(now_s) && reading.flow_mls >= BREW_FLOW_MLS;
@@ -100,10 +101,10 @@ MachineState Machine::update(double now_s, const Reading& input) {
     candidate_since_ = now_s;
     have_candidate_ = true;
   }
-  // MachineStateClassifier: a measured vent ends the pull at once, so the
-  // next pull cannot start inside the dwell and join this one.
+  // MachineStateClassifier: a measured vent with the water stopped ends the
+  // pull at once, so the next pull cannot start inside the dwell and join it.
   const bool promote = candidate == "brewing" || (now_s - candidate_since_ >= DWELL_SECONDS) ||
-                       vented_while_brewing(reading);
+                       vented_while_brewing(reading, stopped);
   if (promote && parse_state(candidate) != state_) {
     on_state_change(candidate, now_s, reading);
   }
@@ -148,12 +149,13 @@ void Machine::note_pending_peak(const Reading& reading, double now_s) {
 
 // MachineStateClassifier._note_shot_head. Venting does not depend on flow.
 // The peak does: pressure after the pump has stopped is not the pour.
-void Machine::note_shot_head(const Reading& reading) {
+void Machine::note_shot_head(const Reading& reading, bool flow_stopped) {
   if (!shot_start_) return;
   // Only a reading marks a vent; a missing one leaves the flag as it was.
   if (!reading.head_bar) return;
   if (*reading.head_bar <= SHOT_VENT_BAR) {
-    shot_head_vented_ = true;
+    // A low head while the meter still counts is a glitch, not a vent.
+    if (flow_stopped) shot_head_vented_ = true;
     return;
   }
   if (reading.flow_mls < BREW_FLOW_MLS) return;
@@ -318,9 +320,22 @@ void Machine::note_boiler_rate(const Reading& reading, double now_s) {
 
 // MachineStateClassifier._vented_while_brewing. Only a reading counts: a
 // failed head read is not a vent here, so a dropped sample cannot split a pull.
-bool Machine::vented_while_brewing(const Reading& reading) const {
+// Nor is a low head while the meter still counts.
+bool Machine::vented_while_brewing(const Reading& reading, bool flow_stopped) const {
   return state_ == MachineState::Brewing && shot_start_ && reading.head_bar &&
-         *reading.head_bar <= SHOT_VENT_BAR;
+         *reading.head_bar <= SHOT_VENT_BAR && flow_stopped;
+}
+
+// MachineStateClassifier._flow_stopped: with pulses, none for as long as one
+// pulse takes at BREW_FLOW_MLS; without, the reported rate. Call after
+// note_pulses, so this sample's pulses are already marked.
+bool Machine::flow_stopped(double now_s, const Reading& input) const {
+  if (input.pulses) {
+    if (pulse_marks_.empty()) return true;
+    const double quiet = input.ml_per_pulse / BREW_FLOW_MLS;
+    return now_s - pulse_marks_.back().t > quiet;
+  }
+  return input.flow_mls < BREW_FLOW_MLS;
 }
 
 // MachineStateClassifier._held_pull_open.

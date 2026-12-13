@@ -622,10 +622,10 @@ rinse with no brew pressure, and a backflush that barely moves water, update
 the tank and are not shots. A pause that stays above 0.5 bar is the same
 shot when flow returns within 10 s. Once the head vents (0.5 bar or less
 with the water stopped), the next one is a new shot. One low head reading
-while water still flows is not a vent. The dashboard marks the 25–30 s window on the shot timer, so you
-can see a shot running fast or long while it happens. Saved rows keep that
-verdict in words, not only in colour. That same shot is appended to the shot
-history below.
+while water still flows is not a vent. The dashboard marks the 25–30 s
+window on the shot timer, so you can see a shot running fast or long while
+it happens. Saved rows keep that verdict in words, not only in colour. That
+same shot is appended to the shot history below.
 
 ### Shot history
 

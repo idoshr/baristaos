@@ -1,0 +1,70 @@
+name: Firmware
+
+# Host tests always run. The ESP-IDF image build runs only when firmware
+# or the shared contracts change, so a Python-only pull request stays on
+# the existing jobs.
+
+on:
+  push:
+    branches:
+      - main
+      - master
+  pull_request:
+
+jobs:
+  host-core:
+    name: host C++ tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure
+        env:
+          CXX: g++
+        run: cmake -S firmware/host -B firmware/host/build
+      - name: Build and test
+        run: |
+          cmake --build firmware/host/build
+          ctest --test-dir firmware/host/build --output-on-failure
+
+  changes:
+    name: firmware paths
+    runs-on: ubuntu-latest
+    outputs:
+      firmware: ${{ steps.filter.outputs.firmware }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dorny/paths-filter@v3
+        id: filter
+        with:
+          filters: |
+            firmware:
+              - 'firmware/**'
+              - 'contracts/**'
+              - '.github/workflows/firmware.yml'
+
+  idf:
+    name: esp32s3 build
+    needs: changes
+    if: needs.changes.outputs.firmware == 'true'
+    runs-on: ubuntu-latest
+    container:
+      image: espressif/idf:v5.4.2
+      options: --entrypoint ""
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build
+        run: |
+          . /opt/esp/idf/export.sh
+          idf.py -C firmware set-target esp32s3 build
+      - name: Build with flow counting off and the screen forced on
+        # The default build has flow on and screen auto-detect, so this
+        # covers the other branches of both options.
+        run: |
+          . /opt/esp/idf/export.sh
+          printf '# CONFIG_BARISTA_FLOW_ON_TF is not set\nCONFIG_BARISTA_DISPLAY_ALWAYS=y\n' > "${RUNNER_TEMP}/flow.defaults"
+          idf.py -C firmware -B "${RUNNER_TEMP}/build-flow" \
+            -D SDKCONFIG="${RUNNER_TEMP}/build-flow/sdkconfig" \
+            -D SDKCONFIG_DEFAULTS="${GITHUB_WORKSPACE}/firmware/sdkconfig.defaults;${RUNNER_TEMP}/flow.defaults" \
+            set-target esp32s3 build
+          grep -q '^# CONFIG_BARISTA_FLOW_ON_TF is not set$' "${RUNNER_TEMP}/build-flow/sdkconfig"
+          grep -q '^CONFIG_BARISTA_DISPLAY_ALWAYS=y$' "${RUNNER_TEMP}/build-flow/sdkconfig"

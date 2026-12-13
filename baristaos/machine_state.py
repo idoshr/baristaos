@@ -1,4 +1,5 @@
 """Classify what the espresso machine is doing from its live sensor readings."""
+import math
 import threading
 from time import localtime, monotonic
 from typing import Any, Callable, Optional
@@ -285,6 +286,10 @@ class MachineStateClassifier:
         # Lifetime ml from the same pulse read as the shot that just closed.
         self._meter_total_ml: Optional[float] = None
         self._shot_pulse_from: Optional[float] = None
+        # Newest pulse a closed pull has counted. A vent closes a pull at
+        # once, so the next one can open inside the gate window; its
+        # back-dated start must not count that water again.
+        self._pulses_claimed_at: Optional[float] = None
         # Last brewing sample, so a stalled loop can be told from a pause.
         self._brew_sample_at: Optional[float] = None
         self._last_shot: Optional[dict] = None
@@ -338,6 +343,7 @@ class MachineStateClassifier:
                 self._ml_today = ml
                 self._omitted_ml_today = omitted
         reported_flow = flow_mls
+        flow_stopped = self._flow_stopped(now, flow_sensor, reported_flow)
         self._meter_total_ml = None
         # Pulses only count on a sample that carries the meter. A failed flow
         # read passes none, and a flag left over from the last good sample
@@ -362,7 +368,7 @@ class MachineStateClassifier:
             self._roll_day_if_needed()
             self._update_boiler_rate(boiler_bar, now)
             self._note_pending_peak(head_bar, flow_mls, now)
-            self._note_shot_head(head_bar, flow_mls)
+            self._note_shot_head(head_bar, flow_mls, flow_stopped)
             if self._suspension_ended(now, flow_mls, flow_known):
                 outcome = self._take_shot_outcome(now)
                 self._clear_open_shot()
@@ -375,8 +381,13 @@ class MachineStateClassifier:
             # Publish a new state only once the candidate has held long enough.
             # Brewing is published immediately: a shot timer that starts a
             # second late is worse than an occasional false start.
-            promote = candidate == MachineState.BREWING or (
-                now - self._candidate_since >= self.dwell_seconds
+            # A measured vent with the water stopped ends the pull at once.
+            # Waiting out the dwell would let the next pull start inside it
+            # and join this one.
+            promote = (
+                candidate == MachineState.BREWING
+                or now - self._candidate_since >= self.dwell_seconds
+                or self._vented_while_brewing(head_bar, flow_stopped)
             )
             if promote and candidate != self.state:
                 change = self._on_state_change(
@@ -524,10 +535,12 @@ class MachineStateClassifier:
         # is fitted and still below ready pressure does: that is warm-up
         # or the power-on fill, not a shot. Only for opening one: a shot
         # already running keeps going while the boiler sags under the draw.
+        # A held pull is the same shot, so its resume skips the gate too.
         boiler_ready = (
             boiler_bar is None
             or boiler_bar >= self.ready_min_bar
             or self.state == MachineState.BREWING
+            or self._held_pull_open(now)
         )
         # Head pressure on its own is never a shot. The power-on fill has
         # real flow and a few bar at the head, but the boiler is still cold.
@@ -614,29 +627,78 @@ class MachineStateClassifier:
         if self._pending_peak_head is None or head_bar > self._pending_peak_head:
             self._pending_peak_head = head_bar
 
-    def _note_shot_head(self, head_bar: Optional[float], flow_mls: float) -> None:
+    def _note_shot_head(
+        self, head_bar: Optional[float], flow_mls: float, flow_stopped: bool
+    ) -> None:
         """Track the peak, and whether the group has vented, for the open pull.
 
-        Venting does not depend on flow. The flush peak does: pressure
+        A vent is a low head with the water stopped. One low sample while
+        the meter still counts is a glitch, not a vent: it must not stop a
+        later pause from holding. The flush peak needs flow too: pressure
         after the pump has stopped is not part of the pour.
+
+        Only a reading marks a vent. A missing one leaves the flag as it
+        was: one dropped sample would otherwise stop every later pause in
+        the pull from holding. A hold with no readings still ends when the
+        merge window runs out.
         """
         if self._shot_start is None:
             return
-        if head_bar is None or head_bar <= self.shot_vent_bar:
-            self._shot_head_vented = True
+        if head_bar is None:
+            return
+        if head_bar <= self.shot_vent_bar:
+            if flow_stopped:
+                self._shot_head_vented = True
             return
         if flow_mls < self.brew_flow_mls:
             return
         if self._shot_peak_head is None or head_bar > self._shot_peak_head:
             self._shot_peak_head = head_bar
 
-    def _resume_continues(self, now: float, flow_mls: float, flow_known: bool) -> bool:
-        """True when this sample is the rest of a pull that has not vented."""
+    def _vented_while_brewing(
+        self, head_bar: Optional[float], flow_stopped: bool
+    ) -> bool:
+        """True on a measured vent while Brewing is still published.
+
+        Only a reading counts. A failed head read is not a vent here, so a
+        dropped sample cannot split a pull. Nor is a low head while the
+        meter still counts: the pour goes on, and the dwell decides.
+        """
+        return (
+            self.state == MachineState.BREWING
+            and self._shot_start is not None
+            and head_bar is not None
+            and head_bar <= self.shot_vent_bar
+            and flow_stopped
+        )
+
+    def _flow_stopped(
+        self, now: float, flow_sensor: Any, flow_mls: Optional[float]
+    ) -> bool:
+        """True when this sample's meter shows the water has stopped.
+
+        With pulses: none for as long as one pulse takes at the brew flow
+        threshold, so the rate since the last one is below it. The pulse
+        gate takes a full window to clear, longer than the dwell. Without
+        a meter, the reported rate. A failed read confirms nothing.
+        """
+        if flow_sensor is not None:
+            quiet = 1000.0 / flow_sensor.pulses_per_liter / self.brew_flow_mls
+            last = flow_sensor.last_pulse_at(now)
+            return last is None or now - last > quiet
+        return flow_mls is not None and flow_mls < self.brew_flow_mls
+
+    def _held_pull_open(self, now: float) -> bool:
+        """True while a paused pull that has not vented can still continue."""
         if self._shot_suspended_at is None or self._shot_start is None:
             return False
         if self._shot_head_vented:
             return False
-        if now - self._shot_suspended_at > self.shot_merge_seconds:
+        return now - self._shot_suspended_at <= self.shot_merge_seconds
+
+    def _resume_continues(self, now: float, flow_mls: float, flow_known: bool) -> bool:
+        """True when this sample is the rest of a pull that has not vented."""
+        if not self._held_pull_open(now):
             return False
         return bool(flow_known and flow_mls >= self.brew_flow_mls)
 
@@ -674,14 +736,22 @@ class MachineStateClassifier:
             peak = self._pending_peak_head
         self._pending_peak_head = None
         self._shot_peak_head = peak
-        self._shot_head_vented = head_bar is None or (head_bar <= self.shot_vent_bar)
+        self._shot_head_vented = head_bar is not None and (
+            head_bar <= self.shot_vent_bar
+        )
         self._shot_suspended_at = None
         self._shot_pulse_from = None
         self._brew_sample_at = None
         self._open_held_high = False
         if self._flow_sensor is not None:
             # The pulses that opened the gate are already behind this sample.
-            self._shot_pulse_from = now - self.brew_pulse_window
+            start = now - self.brew_pulse_window
+            claimed = self._pulses_claimed_at
+            if claimed is not None and claimed >= start:
+                # Only pulses after the last pull's: flowing_seconds and
+                # count_before both treat ``start`` as inclusive.
+                start = math.nextafter(claimed, math.inf)
+            self._shot_pulse_from = start
 
     def _clear_open_shot(self) -> None:
         self._shot_start = None
@@ -730,9 +800,12 @@ class MachineStateClassifier:
         if sensor is None:
             self._flow_from_pulses = False
             return flow_mls
-        flowing = (
-            sensor.pulses_within(now, self.brew_pulse_window) >= self.brew_pulse_count
-        )
+        window = self.brew_pulse_window
+        claimed = self._pulses_claimed_at
+        if claimed is not None and now - claimed < window:
+            # A closed pull's last pulses cannot open the next one.
+            window = now - claimed
+        flowing = sensor.pulses_within(now, window) >= self.brew_pulse_count
         self._flow_from_pulses = flowing
         if not flowing:
             return 0.0 if flow_mls is not None else None
@@ -848,6 +921,10 @@ class MachineStateClassifier:
         """Decide whether the open pull is a shot. Does not clear it."""
         if self._shot_pulse_from is not None:
             self._shot_seconds, self._shot_ml = self._measure_pulses(now)
+            sensor = self._flow_sensor
+            last = None if sensor is None else sensor.last_pulse_at(now)
+            if last is not None:
+                self._pulses_claimed_at = last
         peak = self._shot_peak_head
         qualifies = (
             self._shot_seconds >= 2.0

@@ -620,11 +620,12 @@ counts that water and no shot is saved. A saved shot also needs at least
 2 s of flow, 5 ml, and a head peak at the brew threshold (2 bar). A flush or
 rinse with no brew pressure, and a backflush that barely moves water, update
 the tank and are not shots. A pause that stays above 0.5 bar is the same
-shot when flow returns within 10 s. Once the head vents, the next one is a
-new shot. The dashboard marks the 25–30 s window on the shot timer, so you
-can see a shot running fast or long while it happens. Saved rows keep that
-verdict in words, not only in colour. That same shot is appended to the shot
-history below.
+shot when flow returns within 10 s. Once the head vents (0.5 bar or less
+with the water stopped), the next one is a new shot. One low head reading
+while water still flows is not a vent. The dashboard marks the 25–30 s
+window on the shot timer, so you can see a shot running fast or long while
+it happens. Saved rows keep that verdict in words, not only in colour. That
+same shot is appended to the shot history below.
 
 ### Shot history
 

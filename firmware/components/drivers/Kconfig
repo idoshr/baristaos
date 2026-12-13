@@ -1,0 +1,39 @@
+menu "BaristaOS Lite"
+
+    config BARISTA_FLOW_ON_TF
+        bool "Count flow pulses on TF-card MISO (GPIO13)"
+        default y
+        help
+            On by default. Shots are gated on flow (#126, #127), so
+            without a pulse input the device never opens a shot.
+            Lite does not use the TF card. GPIO13 is the MISO line
+            (wiki, Pinouts, TF card interface; schematic net IO13 /
+            MISO through 0 ohm R108). GPIO13 is a 3.3 V input: feed
+            it from an open-collector stage such as the PC817
+            optocoupler, not straight from a 5 V meter. Leave a card
+            out of the TF socket. GPIO11 (MOSI) and GPIO12 (SCK)
+            stay with the socket. Turn this off only for a board
+            with no flow meter.
+
+    choice BARISTA_DISPLAY_MODE
+        prompt "Screen"
+        default BARISTA_DISPLAY_AUTO
+        help
+            Auto starts the RGB panel and LVGL only when the GT911
+            touch controller answers on I2C (0x5D or 0x14). Without
+            a screen the firmware runs headless: sensors, the shot
+            rules, and a JSON line on the serial console per saved
+            shot. The RGB data lines cannot report whether a panel
+            is plugged in, so the touch controller on the same
+            ribbon is the signal. A panel without touch needs
+            "Always".
+
+        config BARISTA_DISPLAY_AUTO
+            bool "Auto-detect"
+        config BARISTA_DISPLAY_ALWAYS
+            bool "Always on"
+        config BARISTA_DISPLAY_NEVER
+            bool "Never (headless)"
+    endchoice
+
+endmenu

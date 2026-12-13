@@ -386,25 +386,30 @@ class TestStallVersusPause(unittest.TestCase):
         self.clock.advance(1.0)
         self.classifier.update(0.0, 1.2, flow_mls=0.0, total_ml=0.0)
         total = 0.0
-        for _ in range(3):
+        # Long enough to be saved, so the saved curve can be checked.
+        for _ in range(8):
             total += 1.4
             self.clock.advance(1.0)
             self.classifier.update(9.0, 1.2, flow_mls=1.4, total_ml=total)
         # The loop was gone, and the next observation is a vented group.
-        # Dwell has not closed the shot yet. The stall still has to be covered.
+        # A measured vent closes the shot on that sample, without waiting
+        # for the dwell. The stall is covered before it is saved.
         self.clock.advance(3.0)
         self.classifier.update(0.2, 1.2, flow_mls=0.0, total_ml=total)
-        open_shot = self.history._active
-        self.assertIsNotNone(open_shot)
-        times = [point["t"] for point in open_shot.samples]
-        gaps = [b - a for a, b in zip(times, times[1:])]
-        self.assertTrue(times)
-        self.assertLess(max(gaps), 1.05)
-        covered_to = times[-1]
+        self.assertIsNone(self.history._active)
         for _ in range(3):
             self.clock.advance(0.2)
             self.classifier.update(0.2, 1.2, flow_mls=0.0, total_ml=total)
-        self.assertLessEqual(open_shot.samples[-1]["t"], covered_to + 0.05)
+        self.history.flush()
+        listed = self.history.list_payload()
+        self.assertEqual(listed["count"], 1)
+        saved = self.history.get(listed["shots"][0]["id"])
+        times = [point["t"] for point in saved["samples"]]
+        gaps = [b - a for a, b in zip(times, times[1:])]
+        self.assertTrue(times)
+        self.assertLess(max(gaps), 1.05)
+        # Covered to the vented sample, and nothing painted after it.
+        self.assertAlmostEqual(times[-1], 9.0, delta=0.05)
 
 
 class TestStallAcrossTheEndOfThePour(unittest.TestCase):

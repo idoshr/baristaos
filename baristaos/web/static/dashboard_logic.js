@@ -622,30 +622,46 @@
     return { hidden: true, source: null, samples: [], label: "" };
   }
 
-  function heroCurveFigure(samples) {
-    const points = (samples || []).filter(
-      (sample) =>
-        sample &&
-        typeof sample.head_bar === "number" &&
-        Number.isFinite(sample.head_bar) &&
-        typeof sample.t === "number" &&
-        Number.isFinite(sample.t)
-    );
-    if (!points.length) return null;
-    const tMax = HERO_CURVE_T_MAX;
-    const yOf = (bar) =>
+  function heroY(bar) {
+    return (
       (1 - Math.max(0, Math.min(HERO_CURVE_Y_MAX, bar)) / HERO_CURVE_Y_MAX) *
-      HERO_CURVE_HEIGHT;
-    const mapped = points.map((sample) => ({
-      x: (Math.max(0, Math.min(tMax, sample.t)) / tMax) * HERO_CURVE_WIDTH,
-      y: yOf(sample.head_bar),
-    }));
-    const line = mapped
+      HERO_CURVE_HEIGHT
+    );
+  }
+
+  // Head pressure on the fixed 0–40 s, 0–12 bar scale. The live curve and
+  // the reference behind it both go through here, so they share the axes.
+  function heroPoints(samples) {
+    const tMax = HERO_CURVE_T_MAX;
+    return (samples || [])
+      .filter(
+        (sample) =>
+          sample &&
+          typeof sample.head_bar === "number" &&
+          Number.isFinite(sample.head_bar) &&
+          typeof sample.t === "number" &&
+          Number.isFinite(sample.t)
+      )
+      .map((sample) => ({
+        x: (Math.max(0, Math.min(tMax, sample.t)) / tMax) * HERO_CURVE_WIDTH,
+        y: heroY(sample.head_bar),
+      }));
+  }
+
+  function heroPath(mapped) {
+    return mapped
       .map(
         (point, index) =>
           (index ? "L" : "M") + point.x.toFixed(2) + " " + point.y.toFixed(2)
       )
       .join(" ");
+  }
+
+  function heroCurveFigure(samples) {
+    const mapped = heroPoints(samples);
+    if (!mapped.length) return null;
+    const tMax = HERO_CURVE_T_MAX;
+    const line = heroPath(mapped);
     const first = mapped[0];
     const last = mapped[mapped.length - 1];
     const area =
@@ -677,7 +693,7 @@
       dot: { x: Number(last.x.toFixed(2)), y: Number(last.y.toFixed(2)) },
       // Dashed 9 bar guide, the same mark as the shot view. It is not
       // the peak: a curve that reaches 12 must not be labelled 9.0.
-      guideY: Number(yOf(9).toFixed(2)),
+      guideY: Number(heroY(9).toFixed(2)),
       axis: axis,
     };
   }
@@ -1191,7 +1207,270 @@
     };
   }
 
+  // ---- reference shot ----------------------------------------------------
+  // A saved shot can be the reference for its bean, or the default for
+  // shots without one. The server files a bean under this key, so both
+  // sides must apply the same rule: trimmed, single-spaced, lower case.
+  // The spaces are spelled out because \s and Python's str.split() differ
+  // (U+FEFF, U+0085, U+001C to U+001F): the same set is in reference_shots.py.
+  const BEAN_SPACES =
+    /[\t\n\v\f\r\x1c-\x20\x85\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]+/;
+
+  function beanWords(bean) {
+    return bean.split(BEAN_SPACES).filter(Boolean).join(" ");
+  }
+
+  function referenceKey(bean) {
+    if (typeof bean !== "string") return null;
+    const text = beanWords(bean).toLowerCase();
+    return text || null;
+  }
+
+  function referenceShotId(value) {
+    return typeof value === "number" && Number.isInteger(value) && value >= 1
+      ? value
+      : null;
+  }
+
+  function beanReferenceId(references, key) {
+    const beans = references && references.beans;
+    if (key == null || !beans || typeof beans !== "object") return null;
+    if (!Object.prototype.hasOwnProperty.call(beans, key)) return null;
+    return referenceShotId(beans[key]);
+  }
+
+  // The bean's own reference, then the default. One rule for the shot
+  // detail and for the live curve, so the two never disagree.
+  function referenceFor(bean, references) {
+    if (!references || typeof references !== "object") return null;
+    const own = beanReferenceId(references, referenceKey(bean));
+    if (own != null) return { id: own, kind: "bean" };
+    const fallback = referenceShotId(references.default);
+    return fallback == null ? null : { id: fallback, kind: "default" };
+  }
+
+  // What the shot detail shows: whether this shot is the reference for its
+  // bean, which other shot to lay behind it, and the action's wording.
+  function shotReference(shot, references) {
+    const body = shot || {};
+    const id = referenceShotId(body.id);
+    const key = referenceKey(body.bean);
+    const own =
+      key == null
+        ? referenceShotId(references && references.default)
+        : beanReferenceId(references, key);
+    const isReference = id != null && own === id;
+    const chosen = referenceFor(body.bean, references);
+    const compareId = chosen && chosen.id !== id ? chosen.id : null;
+    return {
+      isReference: isReference,
+      compareId: compareId,
+      action: isReference ? "Clear reference" : "Set as reference",
+    };
+  }
+
+  // Behind the live curve: the reference for the last bean saved, else the
+  // default. Null when the setting is off or there is nothing to show.
+  function liveReferenceId(references, lastBean) {
+    if (!references || references.live_overlay === false) return null;
+    const chosen = referenceFor(lastBean, references);
+    return chosen ? chosen.id : null;
+  }
+
+  // Says which shots the new reference is for, since the button does not.
+  function referenceToast(shot, set) {
+    if (!set) return "Reference cleared.";
+    const bean = shot && typeof shot.bean === "string" ? beanWords(shot.bean) : "";
+    return bean ? "Reference for " + bean + "." : "Reference for shots with no bean.";
+  }
+
+  // What a set or clear did, read from the references the server answered
+  // with rather than from the shot on screen: another screen may have
+  // changed this shot's bean meanwhile, so it was filed under another one.
+  // done is false then, and the shot should be read again.
+  function referenceOutcome(shot, set, references) {
+    const body = shot || {};
+    const id = referenceShotId(body.id);
+    const key = referenceKey(body.bean);
+    const held =
+      key == null
+        ? referenceShotId(references && references.default)
+        : beanReferenceId(references, key);
+    const done = id != null && (held === id) === !!set;
+    return {
+      done: done,
+      text: done ? referenceToast(body, set) : "This shot changed on another screen.",
+    };
+  }
+
+  function liveOverlaySetting(references) {
+    const on = !(references && references.live_overlay === false);
+    return { on: on, text: on ? "On" : "Off" };
+  }
+
+  // A difference with its sign. A true minus, like the Short verdict.
+  function signedFigure(delta, unit) {
+    if (typeof delta !== "number" || !isFinite(delta)) return "—";
+    const tenth = Math.round(delta * 10) / 10;
+    if (Math.abs(tenth) < 0.05) return "±0 " + unit;
+    const size = Math.abs(tenth);
+    const text =
+      Math.abs(size - Math.round(size)) < 0.05
+        ? String(Math.round(size))
+        : size.toFixed(1);
+    return (tenth > 0 ? "+" : "−") + text + " " + unit;
+  }
+
+  // This shot minus the reference. A suspect volume on either side makes
+  // the yield difference unknown, shown as "?" like the rest of the page.
+  function referenceDifferences(shot, reference) {
+    const a = shot || {};
+    const b = reference || {};
+    const suspect = a.volume_suspect === true || b.volume_suspect === true;
+    function diff(key) {
+      const left = a[key];
+      const right = b[key];
+      if (typeof left !== "number" || !isFinite(left)) return null;
+      if (typeof right !== "number" || !isFinite(right)) return null;
+      return left - right;
+    }
+    return [
+      {
+        key: "yield",
+        label: "Yield",
+        text: suspect ? "?" : signedFigure(diff("ml"), "ml"),
+        unreliable: suspect,
+      },
+      { key: "time", label: "Time", text: signedFigure(diff("seconds"), "s"), unreliable: false },
+      {
+        key: "peak",
+        label: "Peak",
+        text: signedFigure(diff("peak_head_bar"), "bar"),
+        unreliable: false,
+      },
+    ];
+  }
+
+  // The legend is not colour alone: the reference is the dashed line.
+  const REFERENCE_LEGEND = [
+    { key: "shot", text: "This shot", stroke: "solid" },
+    { key: "reference", text: "Reference", stroke: "dashed" },
+  ];
+
+  function referenceLegend() {
+    return REFERENCE_LEGEND.map(function (item) {
+      return { key: item.key, text: item.text, stroke: item.stroke };
+    });
+  }
+
+  // ---- shot detail charts --------------------------------------------------
+  // One SVG per series. Fixed floors keep one shot comparable with the
+  // next; a peak past the floor scales that chart up.
+  const SHOT_CHART = { width: 320, height: 96, pad: 6 };
+  const SHOT_CHART_FLOOR = { head_bar: 12, boiler_bar: 2, flow_mls: 3 };
+
+  function chartYMax(samples, key, floor, peak) {
+    let high = typeof peak === "number" ? peak : 0;
+    (samples || []).forEach(function (sample) {
+      if (typeof sample[key] === "number") high = Math.max(high, sample[key]);
+    });
+    return high <= floor ? floor : Math.ceil(high);
+  }
+
+  function chartTMax(samples) {
+    return Math.max.apply(
+      null,
+      (samples || []).map(function (sample) { return Number(sample.t) || 0; }).concat([0.001])
+    );
+  }
+
+  // The time axis of the whole detail. With a reference it runs to the
+  // later of the two shots, so both curves sit on the same seconds.
+  function shotChartsTMax(samples, refSamples) {
+    const own = chartTMax(samples);
+    if (!Array.isArray(refSamples) || !refSamples.length) return own;
+    return Math.max(own, chartTMax(refSamples));
+  }
+
+  function chartPoints(samples, key, tMax, yMax) {
+    const innerW = SHOT_CHART.width - SHOT_CHART.pad * 2;
+    const innerH = SHOT_CHART.height - SHOT_CHART.pad * 2;
+    const points = [];
+    (samples || []).forEach(function (sample) {
+      const value = sample[key];
+      if (typeof value !== "number" || Number.isNaN(value)) return;
+      const x = SHOT_CHART.pad + (sample.t / tMax) * innerW;
+      const y =
+        SHOT_CHART.pad + (1 - Math.max(0, Math.min(yMax, value)) / yMax) * innerH;
+      points.push([x, y]);
+    });
+    return points;
+  }
+
+  function chartLine(points) {
+    return points
+      .map(function (point, index) {
+        return (index ? "L" : "M") + point[0].toFixed(1) + " " + point[1].toFixed(1);
+      })
+      .join(" ");
+  }
+
+  // One chart: this shot's line and fill, and the reference's line on the
+  // same time axis and y-scale. Without a reference the scale and paths
+  // are the ones the detail has always drawn.
+  function shotChart(samples, key, options) {
+    const opts = options || {};
+    const floor = SHOT_CHART_FLOOR[key];
+    const refSamples = Array.isArray(opts.refSamples) ? opts.refSamples : null;
+    let yMax = chartYMax(samples, key, floor, opts.peak);
+    if (refSamples) yMax = Math.max(yMax, chartYMax(refSamples, key, floor, opts.refPeak));
+    const shared = typeof opts.tMax === "number" && isFinite(opts.tMax);
+    const tMax = shared ? opts.tMax : chartTMax(samples);
+    const points = chartPoints(samples, key, tMax, yMax);
+    const line = chartLine(points);
+    const base = (SHOT_CHART.height - SHOT_CHART.pad).toFixed(1);
+    const fill = points.length
+      ? line + " L" + points[points.length - 1][0].toFixed(1) + " " + base +
+        " L" + points[0][0].toFixed(1) + " " + base + " Z"
+      : "";
+    const last = samples && samples.length ? samples[samples.length - 1].t : 0;
+    return {
+      width: SHOT_CHART.width,
+      height: SHOT_CHART.height,
+      pad: SHOT_CHART.pad,
+      base: base,
+      tMax: tMax,
+      yMax: yMax,
+      line: line,
+      fill: fill,
+      dot: points.length === 1
+        ? { x: points[0][0].toFixed(1), y: points[0][1].toFixed(1) }
+        : null,
+      refLine: refSamples ? chartLine(chartPoints(refSamples, key, tMax, yMax)) : "",
+      end: shared ? tMax : last,
+    };
+  }
+
+  // The reference behind the live curve, on the hero's own scale.
+  function heroReferenceLine(samples) {
+    const mapped = heroPoints(samples);
+    return mapped.length ? heroPath(mapped) : "";
+  }
+
   return {
+    referenceKey: referenceKey,
+    referenceFor: referenceFor,
+    shotReference: shotReference,
+    liveReferenceId: liveReferenceId,
+    liveOverlaySetting: liveOverlaySetting,
+    referenceToast: referenceToast,
+    referenceOutcome: referenceOutcome,
+    signedFigure: signedFigure,
+    referenceDifferences: referenceDifferences,
+    referenceLegend: referenceLegend,
+    shotChartsTMax: shotChartsTMax,
+    shotChart: shotChart,
+    heroReferenceLine: heroReferenceLine,
     pillText: pillText,
     footerText: footerText,
     todayLine: todayLine,

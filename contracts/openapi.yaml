@@ -3,8 +3,8 @@ info:
   title: BaristaOS
   version: "1"
   description: >
-    The status and shot endpoints the dashboard already polls. BaristaOS Lite
-    will serve the same paths. This file is checked against the Pi server's
+    The status and shot endpoints the dashboard already polls, and the
+    reference shot routes. BaristaOS Lite will serve the same paths. This file is checked against the Pi server's
     responses in baristaos/test/test_contracts.py.
 paths:
   /api/status:
@@ -50,7 +50,108 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Shot"
+  /api/shots/{id}/reference:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: integer
+          minimum: 1
+      - $ref: "#/components/parameters/DashboardHeader"
+    post:
+      summary: Make this shot the reference for its bean, or the default reference when it has no bean.
+      description: >-
+        Replaces the reference that bean had. Beans match with case and
+        surrounding spaces ignored.
+      responses:
+        "200":
+          description: The references after the change.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ReferenceShots"
+        "403":
+          $ref: "#/components/responses/MissingHeader"
+        "404":
+          $ref: "#/components/responses/ShotNotFound"
+        "503":
+          $ref: "#/components/responses/NotSaved"
+    delete:
+      summary: Stop using this shot as a reference. A shot that is not one is left as it is.
+      responses:
+        "200":
+          description: The references after the change.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ReferenceShots"
+        "403":
+          $ref: "#/components/responses/MissingHeader"
+        "404":
+          $ref: "#/components/responses/ShotNotFound"
+        "503":
+          $ref: "#/components/responses/NotSaved"
+  /api/reference-shots:
+    get:
+      summary: Reference shot ids by bean, the default reference, and the live overlay setting.
+      responses:
+        "200":
+          description: The references. Ones whose shot left the history are already cleared.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ReferenceShots"
+    post:
+      summary: Turn the reference behind the live curve on or off.
+      parameters:
+        - $ref: "#/components/parameters/DashboardHeader"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [live_overlay]
+              properties:
+                live_overlay:
+                  type: boolean
+      responses:
+        "200":
+          description: The references after the change.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ReferenceShots"
+        "400":
+          description: The body is not an object with a boolean live_overlay.
+        "403":
+          $ref: "#/components/responses/MissingHeader"
+        "503":
+          $ref: "#/components/responses/NotSaved"
 components:
+  parameters:
+    DashboardHeader:
+      name: X-Espresso-Dashboard
+      in: header
+      required: true
+      description: >-
+        Writes need this header. A page on another site cannot send it
+        without a CORS preflight, which the server never grants.
+      schema:
+        type: string
+        enum: ["1"]
+  responses:
+    MissingHeader:
+      description: The X-Espresso-Dashboard header is missing.
+    ShotNotFound:
+      description: No saved shot has this id. Only the last 200 are kept.
+    NotSaved:
+      description: >-
+        The references could not be written, and the previous ones stay in
+        use. A change whose file reached the disk before a later step failed
+        is kept and answered with 200.
   schemas:
     ShotSample:
       type: object
@@ -134,6 +235,30 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/ShotSummary"
+        references:
+          $ref: "#/components/schemas/ReferenceShots"
+    ReferenceShots:
+      type: object
+      additionalProperties: false
+      description: >-
+        Kept in ~/.baristaos/reference_shots.json, outside the shot records.
+        A bean key is the shot's bean, trimmed, single-spaced and lower case.
+      required: [beans, default, live_overlay]
+      properties:
+        beans:
+          type: object
+          description: Bean key to the id of its reference shot.
+          additionalProperties:
+            type: integer
+            minimum: 1
+        default:
+          type: integer
+          minimum: 1
+          nullable: true
+          description: The reference for shots saved without a bean.
+        live_overlay:
+          type: boolean
+          description: Show the reference behind the live curve while a shot runs.
     Machine:
       type: object
       additionalProperties: false

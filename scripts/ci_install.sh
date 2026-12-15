@@ -121,12 +121,14 @@ sudo -u keily mkdir -p /home/keily/.baristaos/shots
 printf 'keep-flow-\x00\xff\n' | sudo -u keily tee /home/keily/.baristaos/flow.json >/dev/null
 printf 'keep-shots-\x01\n' | sudo -u keily tee /home/keily/.baristaos/shot_history.json >/dev/null
 printf 'keep-note-\x02\n' | sudo -u keily tee /home/keily/.baristaos/shots/note.json >/dev/null
+printf 'keep-refs-\x03\n' | sudo -u keily tee /home/keily/.baristaos/reference_shots.json >/dev/null
 
 hash_files() {
   sha256sum \
     /home/keily/.baristaos/flow.json \
     /home/keily/.baristaos/shot_history.json \
-    /home/keily/.baristaos/shots/note.json
+    /home/keily/.baristaos/shots/note.json \
+    /home/keily/.baristaos/reference_shots.json
 }
 
 mkdir -p /root/.smart_espresso
@@ -144,6 +146,7 @@ grep -q 'Keeping existing /home/keily/.baristaos/flow.json' /logs/reinstall.log
 cmp -s <(printf 'keep-flow-\x00\xff\n') /home/keily/.baristaos/flow.json
 cmp -s <(printf 'keep-shots-\x01\n') /home/keily/.baristaos/shot_history.json
 cmp -s <(printf 'keep-note-\x02\n') /home/keily/.baristaos/shots/note.json
+cmp -s <(printf 'keep-refs-\x03\n') /home/keily/.baristaos/reference_shots.json
 
 grep -q 'User=keily' /etc/systemd/system/baristaos.service
 systemd-analyze verify /etc/systemd/system/baristaos.service

@@ -374,6 +374,20 @@
   }
   .settings-row .grow, .picker-row .grow { flex: 1; min-width: 0; }
   .shot-value { font-size: 15px; font-weight: 650; color: var(--ink); }
+  /* On is filled, Off is outlined, and the word says which. */
+  .switch {
+    flex: 0 0 auto;
+    min-width: 56px;
+    min-height: 36px;
+    padding: 0 12px;
+    border-radius: 999px;
+    border: 1.5px solid var(--ink);
+    background: transparent;
+    color: var(--ink);
+    font: 700 13px var(--body);
+    cursor: pointer;
+  }
+  .switch[aria-checked="true"] { background: var(--ink); color: var(--card); }
   .settings-row b, .picker-row b {
     display: block;
     font-size: 16px;
@@ -1115,6 +1129,15 @@
     stroke-dasharray: 3 4;
     vector-effect: non-scaling-stroke;
   }
+  #hero-curve .ref-line {
+    fill: none;
+    stroke: var(--mute);
+    stroke-width: 2;
+    stroke-dasharray: 6 4;
+    vector-effect: non-scaling-stroke;
+    stroke-linejoin: round;
+  }
+  #hero-curve .ref-legend { margin-top: 6px; }
 
   @media (min-width: 1000px) {
     .state-label { font-size: 14px; padding: 7px 15px; }
@@ -1848,6 +1871,7 @@
     .shot-detail.rating { order: 1; }
     .shot-detail.note { order: 2; grid-column: 1 / -1; }
     .shot-details .shot-edit { order: 3; grid-column: 1 / -1; margin-top: 2px; }
+    .shot-details .shot-actions { order: 3; grid-column: 1 / -1; }
     .shot-detail-value { font-size: 14px; }
     .shot-detail.note .shot-detail-value {
       flex: 1 1 auto;
@@ -1894,6 +1918,45 @@
     stroke-dasharray: 3 4;
   }
   .curve .base { stroke: var(--edge); stroke-width: 1; }
+
+  /* Reference shot: a dashed line behind this shot's solid one, on the
+     same axes. Dashed, so the legend does not rest on colour. */
+  .curve .ref,
+  .ref-swatch .ref {
+    fill: none;
+    stroke: var(--mute);
+    stroke-width: 2;
+    stroke-dasharray: 6 4;
+    stroke-linejoin: round;
+  }
+  .curve .ref.unreliable { opacity: .35; }
+  .ref-swatch { display: block; width: 22px; height: 8px; flex: 0 0 auto; }
+  .ref-swatch .shot { stroke: var(--ink); stroke-width: 2.25; }
+  .ref-swatch .live { stroke: var(--acc); stroke-width: 2; }
+  .ref-compare { margin: 12px 2px 0; }
+  .ref-compare .curve-label { margin-top: 0; }
+  .ref-diff {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 2px 14px;
+    margin: 4px 0 0;
+    font-size: 14px;
+    color: var(--ink);
+  }
+  .ref-diff span { white-space: nowrap; }
+  .ref-diff b { font-weight: 700; }
+  .ref-diff .unreliable { color: var(--mute); }
+  .ref-legend {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px 14px;
+    margin: 8px 0 0;
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--ink-soft);
+  }
+  .ref-key { display: inline-flex; align-items: center; gap: 6px; }
+  .shot-actions { display: flex; flex-wrap: wrap; }
 
   /* ---- sensor rows ---- */
   .rows { display: flex; flex-direction: column; }
@@ -2213,6 +2276,7 @@
           <svg id="hero-curve-svg" viewBox="0 0 300 100" preserveAspectRatio="none"
                role="img" aria-label="This shot's pressure, bar">
             <line class="guide" id="hero-guide" x1="0" y1="25" x2="300" y2="25"></line>
+            <path class="ref-line" id="hero-ref" d=""></path>
             <path class="area" id="hero-area" d=""></path>
             <path class="curve-line" id="hero-line" d=""></path>
             <line class="base" x1="0" y1="100" x2="300" y2="100"></line>
@@ -2221,6 +2285,10 @@
         </div>
         <div class="tl" id="hero-curve-axis">
           <span>0 s</span><span>10</span><span>20</span><span>30</span><span>40 s</span>
+        </div>
+        <div class="ref-legend" id="hero-legend" hidden>
+          <span class="ref-key"><svg class="ref-swatch" viewBox="0 0 22 8" aria-hidden="true"><line class="live" x1="0" y1="4" x2="22" y2="4"/></svg>This shot</span>
+          <span class="ref-key"><svg class="ref-swatch" viewBox="0 0 22 8" aria-hidden="true"><line class="ref" x1="0" y1="4" x2="22" y2="4"/></svg>Reference</span>
         </div>      </div>    </div>
   </div>
 
@@ -2334,6 +2402,7 @@
     <div class="settings-card">
       <div class="settings-row"><span class="grow"><b>Shot time</b></span><span class="shot-value" id="shot-time-value">25 to 30 s</span></div>
       <div class="settings-row"><span class="grow"><b>Cup size</b></span><span class="shot-value" id="cup-size-value">36 ml</span></div>
+      <div class="settings-row"><span class="grow"><b id="live-ref-label">Reference during a shot</b><small>A dashed line behind the live curve</small></span><button type="button" class="switch" id="live-ref-switch" role="switch" aria-checked="true" aria-labelledby="live-ref-label">On</button></div>
     </div>
   </div>
   <div id="settings-picker" hidden>
@@ -2707,6 +2776,7 @@ function renderRecent(block) {
     last_dose: block && typeof block.last_dose === 'number' ? block.last_dose : undefined,
     last_bean: block && typeof block.last_bean === 'string' ? block.last_bean : '',
   };
+  const referencesMoved = applyReferences(block && block.references);
   const historySigNext = recent.map(shot => [
     shot.id, shot.seconds, shot.ml, shot.dose, shot.bean, shot.grind, shot.note, shot.rating,
   ].join(':')).join(',');
@@ -2719,7 +2789,16 @@ function renderRecent(block) {
     document.getElementById('history-list').innerHTML = '';
     return;
   }
-  if (historySigNext === historySig) return;
+  if (historySigNext === historySig) {
+    // Another phone set or cleared a reference: repaint the open shot. Not
+    // while its details are being edited: Save and Cancel repaint it with
+    // the references as they are then.
+    const editing = document.querySelector('#shot-sheet .shot-form');
+    if (referencesMoved && selectedShotId != null && !editing) {
+      showShot(selectedShotId, false, { keepEdits: true });
+    }
+    return;
+  }
   historySig = historySigNext;
   historyShots = recent;
   if (!recent.some(shot => shot.id === selectedShotId)) {
@@ -2805,17 +2884,67 @@ function paintRecentTiles(tiles) {
 // second, on-demand read of one shot, so opening the page still does not
 // pull a curve for every pull the machine has ever saved.
 
-const CURVE_WIDTH = 320, CURVE_HEIGHT = 96, CURVE_PAD = 6;
-// Fixed floors keep one shot comparable with the next. A peak past the
-// floor scales that chart up; it does not squash the others.
-const CURVE_FLOOR = { head_bar: 12, boiler_bar: 2, flow_mls: 3 };
-
 let historySig = '';
 let historyShots = [];
 let shotMemory = {};
 let selectedShotId = null;
 const shotCache = new Map();
 let shotLoadToken = 0;
+// Reference shot per bean, from shots.references on every status poll.
+// A server that does not send it leaves this empty: no overlay anywhere.
+const NO_REFERENCES = { beans: {}, default: null, live_overlay: true };
+let references = NO_REFERENCES;
+let referencesSig = JSON.stringify(NO_REFERENCES);
+
+// True when the references changed since the last poll.
+// True when the shot detail's comparison moved: a bean's reference or the
+// default. The live setting alone does not change the detail.
+function applyReferences(next) {
+  const valid = next && typeof next === 'object' && next.beans && typeof next.beans === 'object';
+  const chosen = valid ? next : NO_REFERENCES;
+  const sig = JSON.stringify(chosen);
+  if (sig === referencesSig) return false;
+  const detailBefore = JSON.stringify([references.beans, references.default]);
+  references = chosen;
+  referencesSig = sig;
+  paintLiveRefSwitch();
+  return JSON.stringify([chosen.beans, chosen.default]) !== detailBefore;
+}
+
+function paintLiveRefSwitch() {
+  const toggle = document.getElementById('live-ref-switch');
+  if (!toggle) return;
+  const setting = DashboardLogic.liveOverlaySetting(references);
+  toggle.setAttribute('aria-checked', String(setting.on));
+  toggle.textContent = setting.text;
+}
+
+// Saved shots never change their curve, so one read per shot is enough.
+async function loadShot(id) {
+  const cached = shotCache.get(id);
+  if (cached) return cached;
+  const res = await fetch(`/api/shots/${encodeURIComponent(id)}`, { cache: 'no-store' });
+  if (!res.ok) {
+    const error = new Error(res.status);
+    error.status = res.status;
+    throw error;
+  }
+  const shot = await res.json();
+  shotCache.set(id, shot);
+  return shot;
+}
+
+// The shot to lay behind this one, or null. A reference that has just
+// left the history answers 404; the next poll clears it, so no overlay.
+async function referenceShotFor(shot) {
+  const compareId = DashboardLogic.shotReference(shot, references).compareId;
+  if (compareId == null) return null;
+  try {
+    return await loadShot(compareId);
+  } catch (err) {
+    return null;
+  }
+}
 
 function shotWhenParts(iso) {
   const date = new Date(iso);
@@ -2898,30 +3027,54 @@ function toggleShot(id) {
   if (selectedShotId != null) showShot(selectedShotId, true);
 }
 
-async function showShot(id, scroll) {
+// How long the shot detail waits for an unread reference before it paints
+// the shot without one.
+const REFERENCE_WAIT_MS = 300;
+
+// keepEdits: a background repaint. Details opened for editing while the
+// shot or its reference loads stay open.
+async function showShot(id, scroll, { keepEdits = false } = {}) {
   const detail = document.getElementById('shot-sheet');
   if (!detail) return;
   detail.hidden = false;
   detail.className = 'history-detail';
   const token = ++shotLoadToken;
   const cached = shotCache.get(id);
-  if (cached) {
-    paintShot(detail, cached);
+  const compareId = cached
+    ? DashboardLogic.shotReference(cached, references).compareId
+    : null;
+  if (cached && (compareId == null || shotCache.has(compareId))) {
+    paintShot(detail, cached, compareId == null ? null : shotCache.get(compareId));
     if (scroll) revealShot(detail);
     return;
   }
-  detail.innerHTML = '<div class="history-meta">Reading the curve…</div>';
-  if (scroll) revealShot(detail);
-  try {
-    const res = await fetch(`/api/shots/${encodeURIComponent(id)}`, { cache: 'no-store' });
-    if (!res.ok) throw new Error(res.status);
-    const shot = await res.json();
-    shotCache.set(id, shot);
-    if (token !== shotLoadToken || selectedShotId !== id) return;
-    paintShot(detail, shot);
+  // A repaint of the shot already open keeps it up while the reference loads.
+  if (detail.dataset.shotId !== String(id)) {
+    delete detail.dataset.shotId;
+    detail.innerHTML = '<div class="history-meta">Reading the curve…</div>';
     if (scroll) revealShot(detail);
+  }
+  try {
+    const shot = await loadShot(id);
+    if (token !== shotLoadToken || selectedShotId !== id) return;
+    // The reference is extra: a slow read must not hold up the shot. Paint
+    // without it after a short wait, and draw it in when it arrives.
+    const pending = referenceShotFor(shot);
+    const waited = new Promise(resolve => setTimeout(resolve, REFERENCE_WAIT_MS));
+    const reference = await Promise.race([pending, waited]);
+    if (token !== shotLoadToken || selectedShotId !== id) return;
+    if (keepEdits && detail.querySelector('.shot-form')) return;
+    paintShot(detail, shot, reference || null);
+    if (scroll) revealShot(detail);
+    if (reference !== undefined) return;
+    const late = await pending;
+    const editing = detail.querySelector('.shot-form');
+    if (late && !editing && token === shotLoadToken && selectedShotId === id) {
+      paintShot(detail, shot, late);
+    }
   } catch (err) {
     if (token !== shotLoadToken || selectedShotId !== id) return;
+    delete detail.dataset.shotId;
     detail.innerHTML = '<div class="history-meta">Couldn\'t load this shot. Tap to try again.</div>';
   }
 }
@@ -2929,14 +3082,6 @@ async function showShot(id, scroll) {
 function revealShot(detail) {
   const reduce = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
   detail.scrollIntoView({ block: 'nearest', behavior: reduce ? 'auto' : 'smooth' });
-}
-
-function curveMax(samples, key, floor, peak) {
-  let high = typeof peak === 'number' ? peak : 0;
-  samples.forEach(sample => {
-    if (typeof sample[key] === 'number') high = Math.max(high, sample[key]);
-  });
-  return high <= floor ? floor : Math.ceil(high);
 }
 
 function formatScale(value) {
@@ -2950,58 +3095,37 @@ function secondsLabel(value) {
   return `${text} s`;
 }
 
-function curvePoints(samples, key, yMax) {
-  const tMax = Math.max(...samples.map(sample => Number(sample.t) || 0), 0.001);
-  const innerW = CURVE_WIDTH - CURVE_PAD * 2;
-  const innerH = CURVE_HEIGHT - CURVE_PAD * 2;
-  const points = [];
-  samples.forEach(sample => {
-    const value = sample[key];
-    if (typeof value !== 'number' || Number.isNaN(value)) return;
-    const x = CURVE_PAD + (sample.t / tMax) * innerW;
-    const y = CURVE_PAD + (1 - Math.max(0, Math.min(yMax, value)) / yMax) * innerH;
-    points.push([x, y]);
-  });
-  return points;
-}
-
-function linePath(points) {
-  return points
-    .map((point, index) => `${index ? 'L' : 'M'}${point[0].toFixed(1)} ${point[1].toFixed(1)}`)
-    .join(' ');
-}
-
-function chartBlock(title, samples, key, klass, yMax, unit, guide) {
-  const points = curvePoints(samples, key, yMax);
-  const end = secondsLabel(samples.length ? samples[samples.length - 1].t : 0);
-  const base = (CURVE_HEIGHT - CURVE_PAD).toFixed(1);
+// `figure` is DashboardLogic.shotChart: this shot's paths and, with a
+// reference, its dashed path on the same axes, painted underneath.
+function chartBlock(title, figure, klass, unit, guide, refClass) {
+  const width = figure.width, height = figure.height, pad = figure.pad;
+  const yMax = figure.yMax;
   let guideLine = '';
   if (guide != null && guide > 0 && guide < yMax) {
-    const y = CURVE_PAD + (1 - guide / yMax) * (CURVE_HEIGHT - CURVE_PAD * 2);
+    const y = pad + (1 - guide / yMax) * (height - pad * 2);
     guideLine =
-      `<line class="guide" x1="${CURVE_PAD}" y1="${y.toFixed(1)}" ` +
-      `x2="${CURVE_WIDTH - CURVE_PAD}" y2="${y.toFixed(1)}"/>`;
+      `<line class="guide" x1="${pad}" y1="${y.toFixed(1)}" ` +
+      `x2="${width - pad}" y2="${y.toFixed(1)}"/>`;
   }
-  const drawn = linePath(points);
-  const fill = points.length
-    ? `${drawn} L${points[points.length - 1][0].toFixed(1)} ${base} ` +
-      `L${points[0][0].toFixed(1)} ${base} Z`
+  const dot = figure.dot
+    ? `<circle class="${klass} dot" cx="${figure.dot.x}" cy="${figure.dot.y}" r="3.5"/>`
     : '';
-  const dot = points.length === 1
-    ? `<circle class="${klass} dot" cx="${points[0][0].toFixed(1)}" cy="${points[0][1].toFixed(1)}" r="3.5"/>`
+  const refLine = figure.refLine
+    ? `<path class="ref${refClass ? ` ${refClass}` : ''}" d="${figure.refLine}"/>`
     : '';
   const note = guide != null ? '9 bar guide' : `0–${formatScale(yMax)} ${unit}`;
+  const spoken = refLine ? `${title}, ${note}, with the reference` : `${title}, ${note}`;
   return `
     <div class="curve-label"><span>${title}</span><span>${note}</span></div>
-    <svg class="curve" viewBox="0 0 ${CURVE_WIDTH} ${CURVE_HEIGHT}" role="img"
-         aria-label="${title}, ${note}">
-      <line class="base" x1="${CURVE_PAD}" y1="${base}" x2="${CURVE_WIDTH - CURVE_PAD}" y2="${base}"/>
-      ${guideLine}
-      ${fill ? `<path class="${klass} fill" d="${fill}"/>` : ''}
-      ${drawn ? `<path class="${klass} line" d="${drawn}"/>` : ''}
+    <svg class="curve" viewBox="0 0 ${width} ${height}" role="img"
+         aria-label="${spoken}">
+      <line class="base" x1="${pad}" y1="${figure.base}" x2="${width - pad}" y2="${figure.base}"/>
+      ${guideLine}${refLine}
+      ${figure.fill ? `<path class="${klass} fill" d="${figure.fill}"/>` : ''}
+      ${figure.line ? `<path class="${klass} line" d="${figure.line}"/>` : ''}
       ${dot}
     </svg>
-    <div class="axis"><span>0 s</span><span>${end}</span></div>`;
+    <div class="axis"><span>0 s</span><span>${secondsLabel(figure.end)}</span></div>`;
 }
 
 function plottedSamples(shot) {
@@ -3012,7 +3136,48 @@ function plottedSamples(shot) {
   );
 }
 
-function paintShot(detail, shot) {
+// The comparison above the charts: the differences, then the legend when
+// both curves are on the charts. Nothing here without a reference.
+function referenceBlock(shot, reference, overlay) {
+  const diffs = DashboardLogic.referenceDifferences(shot, reference).map(item =>
+    `<span><span class="shot-detail-label">${escapeHtml(item.label)}</span> ` +
+    `<b${item.unreliable ? ' class="unreliable"' : ''}>${escapeHtml(item.text)}</b></span>`
+  ).join('');
+  const legend = overlay
+    ? '<div class="ref-legend">' + DashboardLogic.referenceLegend().map(item =>
+      '<span class="ref-key"><svg class="ref-swatch" viewBox="0 0 22 8" aria-hidden="true">' +
+      `<line class="${item.stroke === 'dashed' ? 'ref' : 'shot'}" x1="0" y1="4" x2="22" y2="4"/>` +
+      `</svg>${escapeHtml(item.text)}</span>`
+    ).join('') + '</div>'
+    : '';
+  return '<div class="ref-compare">' +
+    '<div class="curve-label"><span>This shot vs reference</span>' +
+    `<span>${escapeHtml(shotWhen(reference.started_at))}</span></div>` +
+    `<p class="ref-diff">${diffs}</p>${legend}</div>`;
+}
+
+async function toggleReference(shot, isReference, button) {
+  button.disabled = true;
+  try {
+    const res = await fetch(`/api/shots/${encodeURIComponent(shot.id)}/reference`, {
+      method: isReference ? 'DELETE' : 'POST',
+      headers: { 'X-Espresso-Dashboard': '1' },
+    });
+    if (!res.ok) throw new Error(res.status);
+    const next = await res.json();
+    applyReferences(next);
+    const outcome = DashboardLogic.referenceOutcome(shot, !isReference, next);
+    // Filed under another bean than the one on screen: read the shot again.
+    if (!outcome.done) shotCache.delete(shot.id);
+    showToast(outcome.text);
+  } catch (err) {
+    showToast('Could not save the reference.');
+  }
+  button.disabled = false;
+  if (selectedShotId === shot.id) showShot(shot.id, false);
+}
+
+function paintShot(detail, shot, reference) {
   const samples = plottedSamples(shot);
   const seconds = Number(shot.seconds);
   const ml = Number(shot.ml);
@@ -3035,24 +3200,34 @@ function paintShot(detail, shot) {
       ? '<span class="unreliable">?</span>'
       : escapeHtml(`${shot.peak_flow_mls.toFixed(1)} ml/s`));
   }
+  // The reference for this shot's bean, never the shot itself. With both
+  // curves present, every chart runs on the same seconds and the head and
+  // flow charts carry the reference as a dashed line on the same y-scale.
+  const ref = reference && reference.id !== shot.id ? reference : null;
+  const refSamples = ref ? plottedSamples(ref) : [];
+  const overlay = samples.length > 0 && refSamples.length > 0;
+  const tMax = overlay ? DashboardLogic.shotChartsTMax(samples, refSamples) : null;
+  const figure = (key, peak, refPeak) => DashboardLogic.shotChart(samples, key, {
+    peak: peak,
+    tMax: tMax,
+    refSamples: overlay && refPeak !== undefined ? refSamples : null,
+    refPeak: refPeak,
+  });
   let charts = '';
   if (samples.length) {
     charts = chartBlock(
-      'Head pressure', samples, 'head_bar', 'head',
-      curveMax(samples, 'head_bar', CURVE_FLOOR.head_bar, shot.peak_head_bar),
-      'bar', 9,
+      'Head pressure', figure('head_bar', shot.peak_head_bar, ref && ref.peak_head_bar),
+      'head', 'bar', 9,
     );
     if (samples.some(sample => typeof sample.boiler_bar === 'number')) {
       charts += chartBlock(
-        'Boiler', samples, 'boiler_bar', 'boiler',
-        curveMax(samples, 'boiler_bar', CURVE_FLOOR.boiler_bar, shot.peak_boiler_bar),
-        'bar', null,
+        'Boiler', figure('boiler_bar', shot.peak_boiler_bar, undefined),
+        'boiler', 'bar', null,
       );
     }
     const flowChart = chartBlock(
-      'Flow', samples, 'flow_mls', 'flow',
-      curveMax(samples, 'flow_mls', CURVE_FLOOR.flow_mls, shot.peak_flow_mls),
-      'ml/s', null,
+      'Flow', figure('flow_mls', shot.peak_flow_mls, ref && ref.peak_flow_mls),
+      'flow', 'ml/s', null, ref && ref.volume_suspect === true ? 'unreliable' : '',
     );
     charts += suspect
       ? `<div class="flow-unreliable">${flowChart}<p class="flow-note">This line comes from the same pulses.</p></div>`
@@ -3060,6 +3235,8 @@ function paintShot(detail, shot) {
   } else {
     charts = '<div class="history-meta">This shot was saved without a curve.</div>';
   }
+  if (ref) charts = referenceBlock(shot, ref, overlay) + charts;
+  detail.dataset.shotId = String(shot.id);
   detail.innerHTML = `<div class="history-meta">${bits.join(' · ')}</div><div class="shot-charts">${charts}</div>`;
   const notice = DashboardLogic.shotCalibrationHint(shot);
   if (notice) {
@@ -3095,7 +3272,16 @@ function paintShot(detail, shot) {
   edit.className = 'shot-edit';
   edit.textContent = 'Edit';
   edit.addEventListener('click', () => openShotForm(detail, shot));
-  details.append(edit);
+  const view = DashboardLogic.shotReference(shot, references);
+  const mark = document.createElement('button');
+  mark.type = 'button';
+  mark.className = 'shot-edit';
+  mark.textContent = view.action;
+  mark.addEventListener('click', () => toggleReference(shot, view.isReference, mark));
+  const actions = document.createElement('div');
+  actions.className = 'shot-actions';
+  actions.append(edit, mark);
+  details.append(actions);
   detail.querySelector('.history-meta').insertAdjacentElement('afterend', details);
   bindShotShare(shot);
 }
@@ -3173,7 +3359,7 @@ function openShotForm(detail, shot) {
   cancel.type = 'button';
   cancel.className = 'shot-edit';
   cancel.textContent = 'Cancel';
-  cancel.addEventListener('click', () => paintShot(detail, shot));
+  cancel.addEventListener('click', () => showShot(shot.id, false));
   actions.append(save, cancel);
   form.append(actions);
   const existing = detail.querySelector('.shot-details');
@@ -3215,7 +3401,7 @@ async function saveShotDetails(detail, shot, form) {
     if (typeof saved.dose === 'number') shotMemory.last_dose = saved.dose;
     if (typeof saved.bean === 'string' && saved.bean) shotMemory.last_bean = saved.bean;
     paintHistoryList();
-    paintShot(detail, saved);
+    if (selectedShotId === saved.id) showShot(saved.id, false);
   } catch (err) {
     showToast('Could not save this shot.');
   }
@@ -4122,6 +4308,50 @@ let pollInFlight = false;
 let liveCurve = { startedAt: null, samples: [] };
 // The newest saved shot, loaded from /api/shots/<id> for Ready.
 let lastCurve = { id: null, samples: [] };
+// The reference behind the live curve. It loads beside the live curve,
+// never in front of it, and paints when it arrives. A shot the server no
+// longer has is not asked for again; a read that failed is, after a pause.
+let liveRef = { id: null, samples: [], done: true, loading: false, failures: 0, retryAt: 0 };
+let heroShotActive = false;
+// While a refresh runs, liveCurve can still hold the last shot's samples:
+// a paint then would show them as this shot. The refresh paints at its end.
+let heroRefreshing = false;
+
+function repaintHeroCurve() {
+  if (!heroRefreshing) paintHeroCurve(machineState, heroShotActive);
+}
+
+function syncLiveReference() {
+  const wanted = DashboardLogic.liveReferenceId(references, shotMemory.last_bean);
+  if (wanted !== liveRef.id) {
+    liveRef = {
+      id: wanted, samples: [], done: wanted == null, loading: false, failures: 0, retryAt: 0,
+    };
+  }
+  const entry = liveRef;
+  if (entry.done || entry.loading || Date.now() < entry.retryAt) return;
+  entry.loading = true;
+  loadLiveReference(entry).catch(err => console.warn('reference curve:', err));
+}
+
+async function loadLiveReference(entry) {
+  try {
+    const shot = await loadShot(entry.id);
+    entry.samples = plottedSamples(shot);
+    entry.done = true;
+  } catch (err) {
+    if (err && err.status === 404) {
+      // Gone from the history. The next poll clears that reference.
+      entry.done = true;
+    } else {
+      entry.failures += 1;
+      entry.retryAt = Date.now() + Math.min(30000, 2000 * 2 ** (entry.failures - 1));
+    }
+  } finally {
+    entry.loading = false;
+  }
+  if (liveRef === entry && entry.samples.length) repaintHeroCurve();
+}
 
 function paintHeroCurve(machine, shotActive) {
   const slot = DashboardLogic.heroCurveSlot({
@@ -4148,6 +4378,13 @@ function paintHeroCurve(machine, shotActive) {
     guide.setAttribute('y1', String(figure.guideY));
     guide.setAttribute('y2', String(figure.guideY));
   }
+  // Only behind a running shot, and only the reference the setting allows.
+  const wanted = DashboardLogic.liveReferenceId(references, shotMemory.last_bean);
+  const refLine = slot.source === 'live' && wanted != null && wanted === liveRef.id
+    ? DashboardLogic.heroReferenceLine(liveRef.samples)
+    : '';
+  document.getElementById('hero-ref').setAttribute('d', refLine);
+  document.getElementById('hero-legend').hidden = !refLine;
   const dot = document.getElementById('hero-dot');
   dot.hidden = false;
   dot.style.left = `${figure.dot.x / figure.width * 100}%`;
@@ -4163,8 +4400,11 @@ async function refreshHeroCurve(data) {
   const shotActive = DashboardLogic.livePresentation(
     machine, headBar(data && data.pressure)
   ).showShot;
+  heroShotActive = shotActive;
+  heroRefreshing = true;
   try {
     if (shotActive) {
+      syncLiveReference();
       const request = DashboardLogic.curveRequest(liveCurve);
       const url = request.after == null
         ? '/api/shots/current'
@@ -4196,9 +4436,31 @@ async function refreshHeroCurve(data) {
     }
   } catch (err) {
     console.warn('hero curve:', err);
+  } finally {
+    heroRefreshing = false;
   }
   paintHeroCurve(machine, shotActive);
 }
+
+document.getElementById('live-ref-switch').addEventListener('click', async () => {
+  const toggle = document.getElementById('live-ref-switch');
+  const next = !DashboardLogic.liveOverlaySetting(references).on;
+  toggle.disabled = true;
+  try {
+    const res = await fetch('/api/reference-shots', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Espresso-Dashboard': '1' },
+      body: JSON.stringify({ live_overlay: next }),
+    });
+    if (!res.ok) throw new Error(res.status);
+    applyReferences(await res.json());
+    if (heroShotActive) syncLiveReference();
+    repaintHeroCurve();
+  } catch (err) {
+    showToast('Could not save this setting.');
+  }
+  toggle.disabled = false;
+});
 
 async function poll() {
   clearTimeout(pollTimer);

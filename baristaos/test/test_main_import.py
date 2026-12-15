@@ -14,7 +14,12 @@ from pathlib import Path
 from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[2]
-REAL_FILES = ("shot_history.json", "water_tank.json", "machine_profile.json")
+REAL_FILES = (
+    "shot_history.json",
+    "water_tank.json",
+    "machine_profile.json",
+    "reference_shots.json",
+)
 # Cleared so settings in the caller's shell cannot steer the run.
 CLEARED = (
     "ADC_TYPE",
@@ -25,6 +30,7 @@ CLEARED = (
     "MACHINE_PROFILE",
     "MACHINE_PROFILE_STATE",
     "PRESSURE_OFFSET_DIR",
+    "REFERENCE_SHOTS_STATE",
     "SHOT_HISTORY_MAX",
     "SHOT_HISTORY_STATE",
     "WATER_TANK_ML",
@@ -136,6 +142,8 @@ assert main.main(["--sim"]) == 0
 assert main.client_ha is not None
 assert main.web_server is not None
 assert main.web_server.shot_history.simulated
+references = main.web_server.references.state_path
+assert references.endswith("/.baristaos/sim_reference_shots.json"), references
 print("sim-ok")
 """
         )
@@ -154,7 +162,7 @@ _, _, _, serve, _ = main.build_from_env(sim=False)
 _, _, _, again, _ = main.build_from_env(sim=False)
 assert again is serve, "a second build opened the state files again"
 assert not serve.shot_history.simulated
-for part in (serve.shot_history, serve.tank, serve.profiles):
+for part in (serve.shot_history, serve.tank, serve.profiles, serve.references):
     print("PATH", part.state_path)
 print("hw-ok")
 """
@@ -188,6 +196,107 @@ except ValueError:
     pass
 else:
     raise AssertionError("a second SHOT_HISTORY_MAX got the first server back")
+import os
+
+# Another reference file on the same shot log: refused, not a second
+# set of tank and shot-history writers on the same files.
+try:
+    main.build_from_env(
+        sim=False, environ={"REFERENCE_SHOTS_STATE": "~/.baristaos/other_refs.json"}
+    )
+except ValueError as error:
+    assert "REFERENCE_SHOTS_STATE" in str(error), error
+else:
+    raise AssertionError("a second reference file got a server")
+# Other shot files but the same reference file: one writer per file.
+try:
+    main.build_from_env(
+        sim=False, environ={"SHOT_HISTORY_STATE": "~/.baristaos/other_shots.json"}
+    )
+except ValueError as error:
+    assert "already open" in str(error), error
+else:
+    raise AssertionError("two servers share one reference file")
+from baristaos.state_home import expand_state_path
+assert not os.path.exists(expand_state_path("~/.baristaos/other_shots.json"))
+# A reference file that is this dashboard's own shot log: refused before
+# any store opens, so the shot log is never written as references.
+others = {
+    "MACHINE_PROFILE_STATE": "~/.baristaos/p2.json",
+    "WATER_TANK_STATE": "~/.baristaos/t2.json",
+    "SHOT_HISTORY_STATE": "~/.baristaos/s2.json",
+}
+try:
+    main.build_from_env(
+        sim=False, environ=dict(others, REFERENCE_SHOTS_STATE="~/.baristaos/s2.json")
+    )
+except ValueError as error:
+    assert "also a state file" in str(error), error
+else:
+    raise AssertionError("the shot log was taken as the reference file")
+# The open dashboard's reference file through a linked folder: the same file.
+state = expand_state_path("~/.baristaos")
+link = state + "-link"
+os.symlink(state, link)
+try:
+    main.build_from_env(
+        sim=False,
+        environ=dict(others, REFERENCE_SHOTS_STATE=link + "/reference_shots.json"),
+    )
+except ValueError as error:
+    assert "already open" in str(error), error
+else:
+    raise AssertionError("a linked folder hid a shared reference file")
+# A shot log that is the open dashboard's reference file.
+try:
+    main.build_from_env(
+        sim=False,
+        environ=dict(
+            others,
+            SHOT_HISTORY_STATE="~/.baristaos/reference_shots.json",
+            REFERENCE_SHOTS_STATE="~/.baristaos/r2.json",
+        ),
+    )
+except ValueError as error:
+    assert "reference file of an open dashboard" in str(error), error
+else:
+    raise AssertionError("a shot log took the open reference file")
+# Each store keeps a .bak beside its file, and a write replaces it: a file
+# that is another store's .bak, or has one as its own, is the same clash.
+clashes = (
+    # This dashboard: the reference file is the shot log's .bak, and back.
+    (dict(others, REFERENCE_SHOTS_STATE="~/.baristaos/s2.json.bak"), "also a state file"),
+    (
+        dict(
+            others,
+            SHOT_HISTORY_STATE="~/.baristaos/r2.json.bak",
+            REFERENCE_SHOTS_STATE="~/.baristaos/r2.json",
+        ),
+        "also a state file",
+    ),
+    # The open dashboard: its shot log's .bak, its reference file's .bak.
+    (
+        dict(others, REFERENCE_SHOTS_STATE="~/.baristaos/shot_history.json.bak"),
+        "already open",
+    ),
+    (
+        dict(
+            others,
+            SHOT_HISTORY_STATE="~/.baristaos/reference_shots.json.bak",
+            REFERENCE_SHOTS_STATE="~/.baristaos/r2.json",
+        ),
+        "reference file of an open dashboard",
+    ),
+)
+for environ, refused in clashes:
+    try:
+        main.build_from_env(sim=False, environ=environ)
+    except ValueError as error:
+        assert refused in str(error), error
+    else:
+        raise AssertionError(f"a .bak clash got a server: {environ}")
+for name in ("p2.json", "t2.json", "s2.json", "r2.json"):
+    assert not os.path.exists(expand_state_path("~/.baristaos/" + name)), name
 
 # The app shut down: its writers are stopped, so a new build opens anew.
 serve.shot_history.close()
@@ -238,6 +347,23 @@ print("sim-max-ok")
         result = self._run(script, SHOT_HISTORY_MAX="5")
         self.assertIn("sim-max-ok", result.stdout)
         self.assertEqual(self._real_files(), [])
+
+
+class TestReferencePath(unittest.TestCase):
+    def test_sim_has_its_own_file_and_the_variable_overrides_both(self):
+        import main
+
+        env = {k: v for k, v in os.environ.items() if k != "REFERENCE_SHOTS_STATE"}
+        with mock.patch.dict(os.environ, env, clear=True):
+            self.assertEqual(
+                main._reference_path(False), "~/.baristaos/reference_shots.json"
+            )
+            self.assertEqual(
+                main._reference_path(True), "~/.baristaos/sim_reference_shots.json"
+            )
+        with mock.patch.dict(os.environ, {"REFERENCE_SHOTS_STATE": "/srv/refs.json"}):
+            self.assertEqual(main._reference_path(True), "/srv/refs.json")
+            self.assertEqual(main._reference_path(False), "/srv/refs.json")
 
 
 class TestWebEnabled(unittest.TestCase):

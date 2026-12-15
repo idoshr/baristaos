@@ -12,6 +12,7 @@ from baristaos.analog_sensor.pressure_analog_sensor import PressureAnalogSensor
 from baristaos.analog_sensor.water_flow_sensor import WaterFlowAnalogSensor
 from baristaos.machine_profile import MachineProfileStore, ProfileError, global_settings
 from baristaos.machine_state import MachineStateClassifier
+from baristaos.reference_shots import ReferenceSaveError, ReferenceShots
 from baristaos.shot_history import ShotHistory
 from baristaos.water_tank import TankSaveError, WaterTank
 
@@ -86,6 +87,7 @@ class StatusServer:
         classifier: Optional[MachineStateClassifier] = None,
         shot_history: Optional[ShotHistory] = None,
         profiles: Optional[MachineProfileStore] = None,
+        references: Optional[ReferenceShots] = None,
     ):
         """
         Initialize the status server.
@@ -104,6 +106,8 @@ class StatusServer:
             profiles: Active machine profile. When supplied, the tank size
                 follows it, including a later switch. Omitted, a tank the
                 caller passed in is left as it is.
+            references: Reference shot per bean. Omitted, they are kept in
+                memory only, like the profile store above.
         """
         self.host = host
         self.port = port
@@ -118,6 +122,9 @@ class StatusServer:
             capacity = None if active is None else active.tank_capacity_ml
             self.tank = WaterTank(capacity_ml=capacity)
         self.shot_history = shot_history if shot_history is not None else ShotHistory()
+        self.references = (
+            references if references is not None else ReferenceShots(state_path=None)
+        )
         self.classifier = (
             classifier
             if classifier is not None
@@ -247,6 +254,28 @@ class StatusServer:
         )
 
         self.app.add_url_rule(
+            "/api/shots/<int:shot_id>/reference",
+            "set_reference_shot",
+            self._set_reference_shot,
+            methods=["POST"],
+        )
+        self.app.add_url_rule(
+            "/api/shots/<int:shot_id>/reference",
+            "clear_reference_shot",
+            self._clear_reference_shot,
+            methods=["DELETE"],
+        )
+        self.app.add_url_rule(
+            "/api/reference-shots", "reference_shots", self._reference_shots
+        )
+        self.app.add_url_rule(
+            "/api/reference-shots",
+            "update_reference_shots",
+            self._update_reference_shots,
+            methods=["POST"],
+        )
+
+        self.app.add_url_rule(
             "/api/tank/reset", "reset_tank", self._reset_tank, methods=["POST"]
         )
 
@@ -289,6 +318,64 @@ class StatusServer:
         if shot is None:
             return jsonify({"error": "shot not found"}), 404
         return jsonify(shot)
+
+    def references_payload(self) -> dict:
+        """Reference shot ids by bean, the default, and the live setting.
+
+        A reference whose shot has left the log is cleared here, quietly.
+        """
+        return self.references.public(self.shot_history.beans_of)
+
+    def _reference_shots(self):
+        return jsonify(self.references_payload())
+
+    def _set_reference_shot(self, shot_id):
+        """Make a saved shot the reference for its bean, or the default without one."""
+        if request.headers.get("X-Espresso-Dashboard") != "1":
+            return jsonify({"error": "missing dashboard header"}), 403
+        kept = self.shot_history.beans_of([shot_id])
+        if shot_id not in kept:
+            return jsonify({"error": "shot not found"}), 404
+        try:
+            self.references.set(shot_id, kept[shot_id])
+        except ReferenceSaveError as error:
+            print(error)
+            return jsonify({"error": "reference not saved"}), 503
+        return jsonify(self.references_payload())
+
+    def _clear_reference_shot(self, shot_id):
+        """Stop comparing against this shot. Not a reference already is fine."""
+        if request.headers.get("X-Espresso-Dashboard") != "1":
+            return jsonify({"error": "missing dashboard header"}), 403
+        if shot_id not in self.shot_history.beans_of([shot_id]):
+            return jsonify({"error": "shot not found"}), 404
+        try:
+            self.references.clear(shot_id)
+        except ReferenceSaveError as error:
+            print(error)
+            return jsonify({"error": "reference not saved"}), 503
+        return jsonify(self.references_payload())
+
+    def _update_reference_shots(self):
+        """Turn the reference behind the live curve on or off."""
+        if request.headers.get("X-Espresso-Dashboard") != "1":
+            return jsonify({"error": "missing dashboard header"}), 403
+        body = request.get_json(silent=True)
+        if not isinstance(body, dict):
+            return jsonify({"error": "expected an object"}), 400
+        extra = set(body) - {"live_overlay"}
+        if extra:
+            names = ", ".join(sorted(str(name) for name in extra))
+            return jsonify({"error": f"unknown fields: {names}"}), 400
+        enabled = body.get("live_overlay")
+        if not isinstance(enabled, bool):
+            return jsonify({"error": "live_overlay must be true or false"}), 400
+        try:
+            self.references.set_live_overlay(enabled)
+        except ReferenceSaveError as error:
+            print(error)
+            return jsonify({"error": "reference not saved"}), 503
+        return jsonify(self.references_payload())
 
     def _machine_profiles(self):
         """Built-in models plus the saved custom values."""
@@ -530,6 +617,9 @@ class StatusServer:
         # In memory, same as the machine and tank blocks. The curves are
         # not included; a tap on the dashboard fetches those by id.
         snapshot["shots"] = self.shot_history.status_summary(limit=self.RECENT_SHOTS)
+        # Small: a shot id per bean. Carried on every poll so a reference
+        # set on one phone shows on the kitchen tablet without a reload.
+        snapshot["shots"]["references"] = self.references_payload()
         return snapshot
 
     def _window_stats(

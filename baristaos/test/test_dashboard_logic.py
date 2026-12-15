@@ -2219,6 +2219,11 @@ class TestReferenceShot:
             "if (keepEdits && detail.querySelector('.shot-form')) return;"
             in show[show.index("await Promise.race") : first]
         )
+        # A failed background repaint leaves the open details alone too.
+        failed = show[show.index("} catch (err) {") :]
+        assert failed.index(
+            "if (keepEdits && detail.querySelector('.shot-form')) return;"
+        ) < failed.index("Couldn\\'t load this shot.")
         assert (
             "cancel.addEventListener('click', () => showShot(shot.id, false));" in page
         )

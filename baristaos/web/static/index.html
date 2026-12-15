@@ -3157,6 +3157,9 @@ async function showShot(id, scroll, { keepEdits = false } = {}) {
     }
   } catch (err) {
     if (token !== shotLoadToken || selectedShotId !== id) return;
+    // A failed background repaint leaves details opened for editing alone,
+    // as a successful one does. The shot can be read again; a draft can't.
+    if (keepEdits && detail.querySelector('.shot-form')) return;
     delete detail.dataset.shotId;
     detail.innerHTML = '<div class="history-meta">Couldn\'t load this shot. Tap to try again.</div>';
   }

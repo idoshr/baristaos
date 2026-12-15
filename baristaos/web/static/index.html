@@ -2826,6 +2826,7 @@ function renderRecent(block) {
   const referencesMoved = applyReferences(block && block.references);
   const historySigNext = recent.map(shot => [
     shot.id, shot.seconds, shot.ml, shot.dose, shot.bean, shot.grind, shot.note, shot.rating,
+    shot.possible_channeling, shot.channeling_at,
   ].join(':')).join(',');
   if (!recent.length) {
     historySig = '';
@@ -2848,6 +2849,15 @@ function renderRecent(block) {
   }
   historySig = historySigNext;
   historyShots = recent;
+  // A restart with other channeling thresholds changes the flag on a
+  // saved shot. Its curve is the same, but a cached detail keeps the old one.
+  for (const shot of recent) {
+    const cached = shotCache.get(shot.id);
+    if (cached && (cached.possible_channeling !== shot.possible_channeling ||
+        cached.channeling_at !== shot.channeling_at)) {
+      shotCache.delete(shot.id);
+    }
+  }
   if (!recent.some(shot => shot.id === selectedShotId)) {
     selectedShotId = null;
     document.getElementById('shot-sheet').hidden = true;
@@ -3046,7 +3056,7 @@ function paintHistoryList() {
       : `${Number(shot.seconds).toFixed(0)} s · ${volumeText} · ${verdict.label}`;
 
     button.append(mark, when, stats);
-    const channeling = DashboardLogic.channelingNote(shot);
+    const channeling = shotChanneling(shot);
     if (channeling) {
       const flags = document.createElement('span');
       flags.className = 'shot-flags';
@@ -3189,6 +3199,15 @@ function chartBlock(title, figure, klass, unit, guide, refClass) {
     <div class="axis"><span>0 s</span><span>${secondsLabel(figure.end)}</span></div>`;
 }
 
+// The chip's words for a shot, or null. Just after an update the page can
+// run with the previous dashboard_logic.js from the cache, which has no
+// channelingNote: no chip then, rather than no history.
+function shotChanneling(shot) {
+  return typeof DashboardLogic.channelingNote === 'function'
+    ? DashboardLogic.channelingNote(shot)
+    : null;
+}
+
 // The warning mark and words of the Possible channeling chip. The tip
 // goes in the title, and in full beside the chip on the shot detail.
 function channelingChip(note, withTime) {
@@ -3283,7 +3302,7 @@ function paintShot(detail, shot, reference) {
   const refSamples = ref ? plottedSamples(ref) : [];
   const overlay = samples.length > 0 && refSamples.length > 0;
   const tMax = overlay ? DashboardLogic.shotChartsTMax(samples, refSamples) : null;
-  const channeling = DashboardLogic.channelingNote(shot);
+  const channeling = shotChanneling(shot);
   const figure = (key, peak, refPeak, markAt) => DashboardLogic.shotChart(samples, key, {
     peak: peak,
     tMax: tMax,

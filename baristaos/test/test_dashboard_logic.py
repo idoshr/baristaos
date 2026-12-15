@@ -2291,18 +2291,57 @@ class TestChannelingChip:
         page = self.page
         paint = page[page.index("function paintShot(") :]
         paint = paint[: paint.index("\n}\n")]
-        assert "DashboardLogic.channelingNote(shot)" in paint
+        assert "shotChanneling(shot)" in paint
         assert "channelingChip(channeling, true)" in paint
         assert "tip.textContent = channeling.tip;" in paint
         assert "channeling ? channeling.at : null" in paint
         row = page[page.index("function paintHistoryList(") :]
         row = row[: row.index("\n}\n")]
-        assert "DashboardLogic.channelingNote(shot)" in row
+        assert "shotChanneling(shot)" in row
         assert "channelingChip(channeling, false)" in row
         chart = page[page.index("function chartBlock(") :]
         chart = chart[: chart.index("\n}\n")]
         assert 'class="channeling-mark"' in chart
         assert "possible channeling marked at" in chart
+
+    def test_an_older_cached_logic_module_gives_no_chip_not_an_error(self):
+        # Just after an update the page can run with the previous
+        # dashboard_logic.js from the service worker cache.
+        page = self.page
+        assert page.count("DashboardLogic.channelingNote(") == 1
+        helper = page[page.index("function shotChanneling(") :]
+        helper = helper[: helper.index("\n}\n") + 2]
+        script = (
+            "const helper = process.argv[1];\n"
+            "const build = logic => new Function('DashboardLogic',"
+            " helper + '; return shotChanneling;')(logic);\n"
+            "const flagged = {possible_channeling: true, channeling_at: 18.33};\n"
+            "const current = build(require(process.argv[2]))(flagged);\n"
+            "const older = build({})(flagged);\n"
+            "process.stdout.write(JSON.stringify([current, older]));\n"
+        )
+        result = subprocess.run(
+            ["node", "-e", script, helper, str(LOGIC)],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        current, older = json.loads(result.stdout)
+        assert current["label"] == "Possible channeling"
+        assert older is None
+
+    def test_a_changed_flag_repaints_the_row_and_drops_the_cached_detail(self):
+        # Other thresholds after a restart change the flag on a saved shot.
+        page = self.page
+        recent = page[page.index("function renderRecent(") :]
+        recent = recent[: recent.index("\n}\n")]
+        sig = recent[recent.index("const historySigNext") :]
+        sig = sig[: sig.index(";")]
+        assert "shot.possible_channeling, shot.channeling_at" in sig
+        drop = recent[recent.index("historySig = historySigNext;") :]
+        assert "cached.possible_channeling !== shot.possible_channeling" in drop
+        assert "cached.channeling_at !== shot.channeling_at" in drop
+        assert drop.index("shotCache.delete(shot.id)") < drop.index("showShot(")
 
     def test_the_chip_is_not_colour_alone_and_uses_the_notice_tokens(self):
         page = self.page

@@ -681,8 +681,9 @@ on the head pressure chart.
 It looks at extraction only. Extraction starts `CHANNELING_SETTLE_SECONDS`
 after head pressure first reaches `CHANNELING_BREW_BAR`, and ends
 `CHANNELING_TAIL_SECONDS` before the shot ends (the saved duration, or the
-last reading if the curve is shorter). Preinfusion and the fall in pressure
-as a shot is stopped are outside it. A shot is flagged when, inside
+last reading if the curve is shorter). The saved duration leaves out a pause,
+so any pause in the shot is added back first. Preinfusion and the fall in
+pressure as a shot is stopped are outside it. A shot is flagged when, inside
 `CHANNELING_WINDOW_SECONDS`:
 
 - head pressure falls by at least `CHANNELING_DROP_BAR`, or
@@ -690,10 +691,11 @@ as a shot is stopped are outside it. A shot is flagged when, inside
   (up by 0.5 bar at most) or falling.
 
 Readings arrive about three times a second. Each curve is smoothed with a
-median of three readings, so a change has to last two readings to count.
-Points marked `filled` repeat the last reading across a stall and are
-skipped. A shot whose volume is suspect has unreliable flow, so only its
-pressure is checked.
+median of three readings, so a change has to last two readings to count,
+and the first and last readings never count on their own. Points marked
+`filled` repeat the last reading across a stall and are skipped. A shot
+whose volume is suspect has unreliable flow, so only its pressure is
+checked.
 
 The defaults come from the replay shots in the repository (shots 76 to 80,
 the Appartamento replay and the recorded session), none of which is

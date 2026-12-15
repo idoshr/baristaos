@@ -142,9 +142,9 @@ def build_web_server(sim=False):
     run never opens the real profile, tank or shot history. A process gets
     one open server per set of state files: a second call returns the first,
     so two tank or shot-history writers never share a file. A second call
-    with a different WEB_HOST, WEB_PORT, SHOT_HISTORY_MAX or
-    REFERENCE_SHOTS_STATE raises ``ValueError`` rather than quietly returning
-    a server without them. So does a reference file that shares a name with
+    with a different WEB_HOST, WEB_PORT, SHOT_HISTORY_MAX,
+    REFERENCE_SHOTS_STATE or CHANNELING_* threshold raises ``ValueError``
+    rather than quietly returning a server without them. So does a reference file that shares a name with
     a state file, this server's or another open one's, counting the ``.bak``
     each store keeps beside its file: a write to one would replace the other.
     Once that server's stores are closed (the app shut down), a call builds a
@@ -167,18 +167,21 @@ def build_web_server(sim=False):
             del _web_servers[held_key]
     cached = _web_servers.get(key)
     if cached is not None:
-        wanted = (host, port, max_shots, reference_file)
+        # The shot log caches each shot's channeling flag, so other
+        # thresholds need their own log, not new values on this one.
+        wanted = (host, port, max_shots, reference_file, channeling)
         held = (
             cached.host,
             cached.port,
             _server_max_shots(cached),
             _state_file(cached.references.state_path),
+            cached.shot_history.channeling,
         )
         if wanted != held:
             raise ValueError(
                 "a dashboard on these state files is already open with "
-                "WEB_HOST, WEB_PORT, SHOT_HISTORY_MAX, REFERENCE_SHOTS_STATE = "
-                f"{held}, not {wanted}"
+                "WEB_HOST, WEB_PORT, SHOT_HISTORY_MAX, REFERENCE_SHOTS_STATE, "
+                f"CHANNELING_* = {held}, not {wanted}"
             )
         return cached
     # One writer per file: no name the reference store writes is a name

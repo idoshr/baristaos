@@ -16,13 +16,16 @@ Extraction is the stretch between two points on the curve:
 - It ends ``tail_seconds`` before the shot ends, which is the shot's
   ``seconds`` or the last reading, whichever is earlier. The fall in
   pressure and the change in flow as a shot is stopped are in that tail.
+  ``seconds`` is flowing time and leaves out a pause, while each sample's
+  ``t`` runs on through it, so each pause before the end is added back.
 
 Samples arrive at about 3 Hz. Each series is smoothed with a median of
 three readings, so a change must last at least two readings to count. A
-single-sample spike is noise, not a channel. Points marked ``filled`` repeat
-the last reading across a stall and are skipped: they are not observations.
-A shot whose volume is suspect has unreliable flow, so only its pressure
-is checked.
+single-sample spike is noise, not a channel. The first and last readings
+have one neighbour each, so they never count on their own. Points marked
+``filled`` repeat the last reading across a stall and are skipped: they
+are not observations. A shot whose volume is suspect has unreliable flow,
+so only its pressure is checked.
 """
 
 import math
@@ -36,6 +39,12 @@ from typing import Mapping, Optional, Sequence
 FLAT_BAR = 0.5
 
 TIP = "Check puck prep: distribution, tamp and dose."
+
+# The log stores nothing while a shot is paused, and it bridges a render
+# stall longer than a second with ``filled`` points
+# (``MachineStateClassifier.STALL_GAP_SECONDS``). So a longer gap between
+# two points of the curve is a pause.
+PAUSE_GAP_SECONDS = 1.0
 
 
 @dataclass(frozen=True)
@@ -168,6 +177,33 @@ def _readings(samples, stop: Optional[float]):
     return times, heads, flows
 
 
+def _pour_end(samples, seconds: Optional[float]) -> Optional[float]:
+    """The shot's ``seconds`` on the samples' clock, or None without it.
+
+    ``seconds`` is flowing time, so a pause is left out of it, but the
+    samples' ``t`` runs on through one. Each pause that starts before the
+    end moves the end later by the length of its gap. That also adds back
+    up to one reading of flowing time, which the tail covers. A curve that
+    runs on after the shot, as some old records do, has no gap before the
+    end and keeps it.
+    """
+    if seconds is None:
+        return None
+    end = seconds
+    previous = None
+    for sample in samples or ():
+        moment = _number(sample.get("t")) if isinstance(sample, dict) else None
+        if moment is None or (previous is not None and moment <= previous):
+            continue
+        if previous is not None:
+            if previous >= end:
+                break
+            if moment - previous > PAUSE_GAP_SECONDS:
+                end += moment - previous
+        previous = moment
+    return end
+
+
 def _extraction(times, heads, seconds, thresholds: ChannelingThresholds):
     """``(start, end)`` of extraction on the curve, or None when there is none.
 
@@ -196,12 +232,12 @@ def channeling_at(
 ) -> Optional[float]:
     """Seconds into the shot where channeling first shows, or None.
 
-    ``seconds`` is the saved shot duration, on the same clock as each
-    sample's ``t``. The time returned is the reading where pressure had
-    fallen by ``drop_bar``, or flow had risen by ``flow_rise_mls``, within
-    ``window_seconds``.
+    ``seconds`` is the saved shot duration, which leaves out pauses. It is
+    put on the samples' clock first. The time returned is a sample's ``t``:
+    the reading where pressure had fallen by ``drop_bar``, or flow had risen
+    by ``flow_rise_mls``, within ``window_seconds``.
     """
-    limit = _number(seconds)
+    limit = _pour_end(samples, _number(seconds))
     times, raw_heads, raw_flows = _readings(samples, limit)
     if len(times) < 3:
         return None
@@ -221,16 +257,20 @@ def _first_change(times, span, window_seconds, changed) -> Optional[float]:
     """The first reading where ``changed(earlier, later)`` holds inside the window.
 
     Both readings sit inside extraction, at most ``window_seconds`` apart.
+    The median leaves the first and last readings of the series as read,
+    so neither counts on its own. A change that lasts two readings still
+    shows on the reading before the last.
     """
     start, end = span
     window = window_seconds + 1e-9
-    for later, moment in enumerate(times):
+    for later in range(1, len(times) - 1):
+        moment = times[later]
         if moment < start:
             continue
         if moment > end:
             break
         earlier = later - 1
-        while earlier >= 0 and times[earlier] >= start:
+        while earlier >= 1 and times[earlier] >= start:
             if moment - times[earlier] > window:
                 break
             if changed(earlier, later):

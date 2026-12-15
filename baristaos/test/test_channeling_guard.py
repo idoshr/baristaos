@@ -246,6 +246,40 @@ class TestSyntheticCurves(unittest.TestCase):
         self.assertIsNotNone(moment)
         self.assertAlmostEqual(moment, 18.0, delta=1.0)
 
+    def test_a_lone_last_flow_reading_is_not_evidence(self):
+        # Flow stops reporting after 18 s, so the spike at 18 s is the last
+        # flow reading and has no later neighbour to confirm it.
+        def spike_then_silence(after):
+            samples = curve()
+            for point in samples:
+                if point["t"] == 18.0:
+                    point["flow_mls"] = 3.0
+                elif point["t"] > after:
+                    point["flow_mls"] = None
+            return samples
+
+        self.assertIsNone(channeling_at(spike_then_silence(18.0), 30.0))
+        # One more normal reading at 18.33 s: the median removes the spike.
+        normal = spike_then_silence(18.33)
+        self.assertIsNone(channeling_at(normal, 30.0))
+        # A rise that lasts two readings still counts, ending the series or not.
+        lasting = spike_then_silence(18.33)
+        lasting[[point["t"] for point in lasting].index(18.33)]["flow_mls"] = 3.0
+        self.assertEqual(channeling_at(lasting, 30.0), 18.0)
+
+    def test_a_lone_last_pressure_dip_is_not_evidence_with_no_tail(self):
+        def held(t, head, flow):
+            return (9.0, 1.8) if t >= 7.5 else (head, flow)
+
+        no_tail = ChannelingThresholds(tail_seconds=0.0)
+        samples = curve(change=held)
+        samples[-1]["head_bar"] = 7.0
+        self.assertIsNone(channeling_at(samples, 30.0, thresholds=no_tail))
+        samples[-2]["head_bar"] = 7.0
+        self.assertEqual(
+            channeling_at(samples, 30.0, thresholds=no_tail), samples[-2]["t"]
+        )
+
     def test_a_suspect_volume_checks_pressure_only(self):
         spike = curve(change=flow_spike_at(18.0))
         self.assertIsNotNone(channeling_at(spike, 30.0, volume_suspect=False))
@@ -316,6 +350,53 @@ class TestExtractionWindow(unittest.TestCase):
         samples = curve(seconds=45.0, change=drop_at(29.0, until=43.0))
         self.assertIsNone(channeling_at(samples, 30.0))
         self.assertIsNotNone(channeling_at(samples, None))
+
+    def test_a_pause_moves_the_end_on_the_samples_clock(self):
+        # 30 flowing seconds with a 6 s pause after 12 s: nothing is stored
+        # while paused, and ``t`` runs on through it, so the curve ends at
+        # 36 s. A drop at 29 s on that clock is 7 s before the end.
+        def paused(samples):
+            return [
+                dict(point, t=round(point["t"] + 6.0, 2))
+                if point["t"] > 12.0
+                else point
+                for point in samples
+            ]
+
+        samples = paused(curve(change=drop_at(23.0)))
+        self.assertEqual(samples[-1]["t"], 36.0)
+        moment = channeling_at(samples, 30.0)
+        self.assertIsNotNone(moment)
+        self.assertAlmostEqual(moment, 29.0, delta=0.7)
+        # The ramp-down at the true end is still in the tail.
+        self.assertIsNone(channeling_at(paused(curve()), 30.0))
+
+    def test_only_a_gap_before_the_end_is_a_pause(self):
+        pour_end = channeling_guard._pour_end
+        steady = [{"t": round(index * STEP, 2)} for index in range(91)]
+        self.assertEqual(pour_end(steady, 30.0), 30.0)
+        self.assertIsNone(pour_end(steady, None))
+        # A 4 s gap at 10 s moves the end by its length.
+        gapped = [
+            dict(point, t=round(point["t"] + 4.0, 2)) if point["t"] > 10.0 else point
+            for point in steady
+        ]
+        self.assertAlmostEqual(pour_end(gapped, 30.0), 34.33, places=2)
+        # The same gap after the end, as in a curve that ran on: no change.
+        late = [
+            dict(point, t=round(point["t"] + 4.0, 2)) if point["t"] > 31.0 else point
+            for point in steady + [{"t": 31.0 + index * STEP} for index in range(1, 9)]
+        ]
+        self.assertEqual(pour_end(late, 30.0), 30.0)
+        # A stall bridged with filled points is flowing time, not a pause.
+        bridged = steady[:31] + [
+            {"t": round(10.0 + index * 0.25, 2), "filled": True}
+            for index in range(1, 8)
+        ]
+        bridged += [point for point in steady if point["t"] > 12.0]
+        self.assertEqual(pour_end(bridged, 30.0), 30.0)
+        # Unreadable or repeated times are passed over.
+        self.assertEqual(pour_end([None, {"t": "x"}, {"t": 1}, {"t": 1}], 30.0), 30.0)
 
     def test_the_end_is_the_last_reading_when_the_curve_is_shorter(self):
         samples = [point for point in curve(change=drop_at(18.0)) if point["t"] <= 20.0]

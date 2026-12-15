@@ -1755,6 +1755,17 @@
     return body;
   }
 
+  // The file of the shot on screen. Its started_at lets the Pi refuse a
+  // newer shot that took the same id, as the upload does.
+  function visualizerFileUrl(shot) {
+    const id = shot && shot.id != null ? String(shot.id) : "";
+    const url = "/api/shots/" + encodeURIComponent(id) + "/visualizer";
+    if (shot && typeof shot.started_at === "string" && shot.started_at) {
+      return url + "?started_at=" + encodeURIComponent(shot.started_at);
+    }
+    return url;
+  }
+
   function visualizerSuspectConfirm() {
     return {
       title: "Upload this shot?",
@@ -1906,6 +1917,7 @@
     visualizerOutcome: visualizerOutcome,
     visualizerSuspectConfirm: visualizerSuspectConfirm,
     visualizerUploadBody: visualizerUploadBody,
+    visualizerFileUrl: visualizerFileUrl,
     visualizerSettingsText: visualizerSettingsText,
     visualizerAccountBody: visualizerAccountBody,
     bagFormBody: bagFormBody,

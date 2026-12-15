@@ -766,6 +766,39 @@ class TestCalibrationClaims(unittest.TestCase):
             main._check_visualizer_file(frozenset(), str(self.dir / "flow.json.bak"))
 
 
+class TestStateNames(unittest.TestCase):
+    def test_a_linked_calibration_stays_claimed_once_a_write_replaces_the_link(self):
+        import main
+
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        folder = Path(scratch.name)
+        (folder / "target.json").write_text("{}")
+        os.symlink(folder / "target.json", folder / "pressure_head.json")
+        os.symlink(folder / "pressure_head.json", folder / "account-link.json")
+        claimed = mock.patch.object(main, "_calibration_names", set())
+        claimed.start()
+        self.addCleanup(claimed.stop)
+        with mock.patch.dict(
+            os.environ,
+            {
+                "FLOW_CALIBRATION_PATH": str(folder / "flow.json"),
+                "PRESSURE_OFFSET_DIR": str(folder),
+            },
+        ), mock.patch.object(main, "_web_servers", {}):
+            with contextlib.redirect_stdout(io.StringIO()):
+                main.build_analog_devices(
+                    adc_type="ADS1115", adc_builder=TestCalibrationClaims._no_adc
+                )
+        # A learned offset is written over the entry: the link becomes a file.
+        os.remove(folder / "pressure_head.json")
+        (folder / "pressure_head.json").write_text('{"offset_voltage": 0.5}')
+        for account in ("account-link.json", "pressure_head.json", "target.json"):
+            with self.subTest(account=account):
+                with self.assertRaisesRegex(ValueError, "calibration file"):
+                    main._check_visualizer_file(frozenset(), str(folder / account))
+
+
 class TestWebEnabled(unittest.TestCase):
     def test_empty_or_unset_means_on(self):
         import main

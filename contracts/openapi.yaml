@@ -295,6 +295,16 @@ paths:
         the shot's seconds, like the dashboard's charts, and points marked
         filled are left out because they were not measured. A simulated
         shot says so in its notes.
+      parameters:
+        - name: started_at
+          in: query
+          required: false
+          schema:
+            type: string
+          description: >-
+            The shot's started_at as the dashboard showed it. When sent, a
+            shot with another started_at is refused (shot_changed), so the
+            file is never a newer shot's that took the id after a restart.
       responses:
         "200":
           description: >-
@@ -317,8 +327,10 @@ paths:
       description: >-
         The Pi sends the file GET returns to
         https://visualizer.coffee/api/shots/upload, so the account never
-        reaches the browser. Uploading a shot again updates the same
-        Visualizer shot. Simulated shots are refused. A shot whose volume is
+        reaches the browser. Once Visualizer has saved a shot, uploading it
+        again to the same account updates that shot; see VisualizerFailed
+        for a retry while it is still being saved. The account is the one
+        saved when the request arrives. Simulated shots are refused. A shot whose volume is
         suspect needs confirm_suspect. The dashboard sends the started_at it
         showed, so a newer shot that took the id after a restart is never
         sent in its place.

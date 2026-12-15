@@ -914,9 +914,12 @@ Boiler pressure, the volume in ml and the rating stay on BaristaOS.
 `GET /api/shots/<id>/visualizer` downloads the file.
 `POST /api/shots/<id>/visualizer` uploads it and answers `{"id", "url"}`;
 send `{"confirm_suspect": true}` for a suspect shot. The dashboard also
-sends the shot's `started_at`: a shot can be lost in a restart before it
-reaches the disk, and its id then goes to the next shot, so a different
-`started_at` is refused (`shot_changed`) instead of sending that one. A
+sends the shot's `started_at`, in the body and as `?started_at=` on the
+file link: a shot can be lost in a restart before it reaches the disk,
+and its id then goes to the next shot, so a different `started_at` is
+refused (`shot_changed`) instead of sending or giving that one. What
+happened, **Try again** and the file link stay with the shot that was
+shared. A
 refusal before the upload answers `409`, a failed upload `502` (or `504`
 for a timeout), each with `error` and `reason`. `POST /api/visualizer` with
 `{"email", "password"}` or `{"token"}` saves the account, and `DELETE` on

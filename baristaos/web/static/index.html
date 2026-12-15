@@ -3635,7 +3635,7 @@ function paintShot(detail, shot, reference) {
   const above = detail.querySelector('.channeling-note') ||
     detail.querySelector('.history-meta');
   above.insertAdjacentElement('afterend', details);
-  paintVisualizerStatus(shot.id);
+  paintVisualizerStatus(shot);
   bindShotShare(shot);
 }
 
@@ -3775,7 +3775,9 @@ function bindShotShare(shot) {
 // ---- Share to Visualizer ---------------------------------------------------
 // The Pi uploads with the account saved in Settings; the page only says what
 // happened. What happened stays with the shot for this visit, so a repaint
-// of the open shot keeps it.
+// of the open shot keeps it. It is kept with the shot that was shared, not
+// only its id: a newer shot that takes the id after a restart never shows
+// it, and Try again and the file link stay with the shot they were for.
 const visualizerOutcomes = new Map();
 const visualizerBusy = new Set();
 let visualizerShot = null;
@@ -3789,7 +3791,7 @@ const visualizerConfirmQueue = [];
 // then stays out of sight until the next load, rather than throwing.
 function visualizerLogicReady() {
   return ['visualizerOutcome', 'visualizerSuspectConfirm', 'visualizerSettingsText',
-    'visualizerAccountBody', 'visualizerUploadBody']
+    'visualizerAccountBody', 'visualizerUploadBody', 'visualizerFileUrl']
     .every(name => typeof DashboardLogic[name] === 'function');
 }
 
@@ -3805,16 +3807,16 @@ function bindVisualizerShare(shot) {
   button.onclick = () => shareToVisualizer(shot, false);
 }
 
-function visualizerFileLink(shotId) {
+function visualizerFileLink(shot) {
   const link = document.createElement('a');
   link.className = 'shot-edit';
-  link.href = `/api/shots/${encodeURIComponent(shotId)}/visualizer`;
+  link.href = DashboardLogic.visualizerFileUrl(shot);
   link.setAttribute('download', '');
   link.textContent = 'Download Visualizer file';
   return link;
 }
 
-function visualizerPanel(shotId, outcome) {
+function visualizerPanel(shot, outcome) {
   const box = document.createElement('div');
   box.className = 'visualizer-status' + (outcome.kind === 'done' ? '' : ' error');
   box.setAttribute('role', outcome.kind === 'done' ? 'status' : 'alert');
@@ -3837,13 +3839,10 @@ function visualizerPanel(shotId, outcome) {
     again.type = 'button';
     again.className = 'shot-edit';
     again.textContent = 'Try again';
-    again.addEventListener('click', () => {
-      const shot = shotCache.get(shotId) || (visualizerShot && visualizerShot.id === shotId ? visualizerShot : null);
-      if (shot) shareToVisualizer(shot, false);
-    });
+    again.addEventListener('click', () => shareToVisualizer(shot, false));
     actions.append(again);
   }
-  if (outcome.offerFile) actions.append(visualizerFileLink(shotId));
+  if (outcome.offerFile) actions.append(visualizerFileLink(shot));
   if (outcome.offerSettings) {
     const setup = document.createElement('button');
     setup.type = 'button';
@@ -3856,14 +3855,16 @@ function visualizerPanel(shotId, outcome) {
   return box;
 }
 
-function paintVisualizerStatus(shotId) {
+// ``shown`` is the shot open in the detail.
+function paintVisualizerStatus(shown) {
   const detail = document.getElementById('shot-sheet');
-  if (!detail || detail.dataset.shotId !== String(shotId)) return;
+  if (!shown || !detail || detail.dataset.shotId !== String(shown.id)) return;
   const old = detail.querySelector('.visualizer-status');
   if (old) old.remove();
-  const outcome = visualizerOutcomes.get(shotId);
-  if (!outcome) return;
-  const panel = visualizerPanel(shotId, outcome);
+  const kept = visualizerOutcomes.get(shown.id);
+  // What happened to another shot that had this id says nothing here.
+  if (!kept || kept.shot.started_at !== shown.started_at) return;
+  const panel = visualizerPanel(kept.shot, kept.outcome);
   const after = detail.querySelector('.shot-details, .shot-form');
   if (after) after.insertAdjacentElement('afterend', panel);
   else detail.append(panel);
@@ -3874,7 +3875,7 @@ async function shareToVisualizer(shot, confirmed) {
   if (!shot || visualizerBusy.has(shot.id)) return;
   visualizerBusy.add(shot.id);
   visualizerOutcomes.delete(shot.id);
-  paintVisualizerStatus(shot.id);
+  paintVisualizerStatus(visualizerShot);
   if (visualizerShot && visualizerShot.id === shot.id) bindVisualizerShare(visualizerShot);
   let status = 0;
   let body = null;
@@ -3896,8 +3897,13 @@ async function shareToVisualizer(shot, confirmed) {
     openVisualizerConfirm(shot);
     return;
   }
-  visualizerOutcomes.set(shot.id, outcome);
-  const panel = paintVisualizerStatus(shot.id);
+  // The page's copy of this shot is out of date: opening it again reads
+  // the shot afresh rather than sending the same start time again.
+  if (status === 409 && body && body.reason === 'shot_changed') shotCache.delete(shot.id);
+  visualizerOutcomes.set(shot.id, { shot: shot, outcome: outcome });
+  const onScreen = visualizerShot && visualizerShot.id === shot.id &&
+    visualizerShot.started_at === shot.started_at;
+  const panel = onScreen ? paintVisualizerStatus(visualizerShot) : null;
   if (panel) panel.scrollIntoView({ block: 'nearest' });
   else showToast(outcome.message);
 }

@@ -932,6 +932,22 @@ class TestFileRoute(ServerTestCase):
         self.http.post("/api/shots/76/visualizer", json={}, headers=HEADER)
         self.assertEqual(self.mock.requests[-1]["body"], downloaded)
 
+    def test_the_link_names_the_shot_it_was_offered_for(self):
+        # The page's link carries the start time it showed: after a restart a
+        # newer shot can hold the id, and its file is never given instead.
+        shown = self.history.get(79)["started_at"]
+        response = self.http.get(
+            "/api/shots/76/visualizer", query_string={"started_at": shown}
+        )
+        self.assertEqual(response.status_code, 409)
+        self.assertEqual(response.get_json()["reason"], "shot_changed")
+        same = self.history.get(76)["started_at"]
+        response = self.http.get(
+            "/api/shots/76/visualizer", query_string={"started_at": same}
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.get_data(), shot_file_bytes(self.history.get(76)))
+
     def test_a_simulated_shot_downloads_marked(self):
         response = self.http.get("/api/shots/81/visualizer")
         self.assertEqual(response.status_code, 200)

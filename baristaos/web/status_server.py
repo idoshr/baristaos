@@ -568,11 +568,16 @@ class StatusServer:
         """The shot as the file Visualizer reads, to upload by hand.
 
         Works with or without an account, and for a simulated shot too:
-        the file says in its notes that it is one.
+        the file says in its notes that it is one. The dashboard's link
+        names the shot's start time too, as the upload does, so it never
+        gives a newer shot that took the id.
         """
         shot = self.shot_history.get(shot_id)
         if shot is None:
             return jsonify({"error": "shot not found"}), 404
+        seen = request.args.get("started_at")
+        if seen is not None and seen != shot.get("started_at"):
+            return _visualizer_refusal("shot_changed")
         try:
             body = shot_file_bytes(shot)
         except NoCurve:

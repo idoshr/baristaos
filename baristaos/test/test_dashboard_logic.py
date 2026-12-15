@@ -2807,6 +2807,13 @@ class TestVisualizerOutcome:
             "confirm_suspect": True
         }
 
+    def test_the_file_link_names_the_shot_it_showed(self):
+        shot = json.dumps({"id": 7, "started_at": "2026-12-15T08:00:00+02:00"})
+        assert call("logic.visualizerFileUrl(%s)" % shot) == (
+            "/api/shots/7/visualizer?started_at=2026-12-15T08%3A00%3A00%2B02%3A00"
+        )
+        assert call("logic.visualizerFileUrl({id: 7})") == "/api/shots/7/visualizer"
+
     def test_account_form_body(self):
         assert call(
             "logic.visualizerAccountBody('password', {email: ' a@b.co ', password: ' pw '})"
@@ -2868,7 +2875,7 @@ class TestVisualizerPage:
     def test_the_fallback_is_a_plain_download_link(self):
         link = self.page[self.page.index("function visualizerFileLink(") :]
         link = link[: link.index("\n}\n")]
-        assert "`/api/shots/${encodeURIComponent(shotId)}/visualizer`" in link
+        assert "link.href = DashboardLogic.visualizerFileUrl(shot);" in link
         assert "link.setAttribute('download', '')" in link
         assert "'Download Visualizer file'" in link
 
@@ -2907,6 +2914,7 @@ class TestVisualizerPage:
             "visualizerSettingsText",
             "visualizerAccountBody",
             "visualizerUploadBody",
+            "visualizerFileUrl",
         ):
             assert f"'{name}'" in ready
         bind = self._function("function bindVisualizerShare(")
@@ -2931,6 +2939,32 @@ class TestVisualizerPage:
         )
         go = self.page[start : self.page.index("\n});\n", start)]
         assert "shareToVisualizer(pending.shot, true);" in go
+
+    def test_what_happened_stays_with_the_shot_that_was_shared(self):
+        # After a restart a newer shot can take the id. What happened, Try
+        # again and the file link stay with the shot that was shared.
+        panel = self._function("function visualizerPanel(")
+        assert (
+            "again.addEventListener('click', () => shareToVisualizer(shot, false));"
+            in panel
+        )
+        assert "shotCache" not in panel
+        assert "visualizerFileLink(shot)" in panel
+        paint = self._function("function paintVisualizerStatus(")
+        assert (
+            "if (!kept || kept.shot.started_at !== shown.started_at) return;" in paint
+        )
+        share = self._function("async function shareToVisualizer(")
+        assert (
+            "visualizerOutcomes.set(shot.id, { shot: shot, outcome: outcome });"
+            in share
+        )
+        assert "visualizerShot.started_at === shot.started_at" in share
+        # A shot that changed is read afresh when it is opened again.
+        assert share.index("shotCache.delete(shot.id)") < share.index(
+            "visualizerOutcomes.set("
+        )
+        assert "body.reason === 'shot_changed'" in share
 
     def test_a_waiting_confirmation_keeps_its_shot(self):
         confirm = self._function("function openVisualizerConfirm(")

@@ -549,6 +549,18 @@ class TestVisualizerContracts(unittest.TestCase):
                 400,
             )
 
+        file_query = {
+            item["name"]: item
+            for item in OPENAPI["paths"]["/api/shots/{id}/visualizer"]["get"][
+                "parameters"
+            ]
+        }
+        self.assertEqual(file_query["started_at"]["in"], "query")
+        self.assertFalse(file_query["started_at"]["required"])
+        changed = client.get("/api/shots/76/visualizer?started_at=2000-01-01T00:00:00Z")
+        self.assertEqual(changed.status_code, 409)
+        jsonschema.validate(changed.get_json(), error_schema)
+
         upload_schema = OPENAPI["paths"]["/api/shots/{id}/visualizer"]["post"]
         body_schema = _openapi_to_json_schema(
             upload_schema["requestBody"]["content"]["application/json"]["schema"]
@@ -623,7 +635,8 @@ class TestVisualizerContracts(unittest.TestCase):
         for path in paths:
             item = OPENAPI["paths"][path]
             self.assertNotIn(ref, item.get("parameters", []), path)
-            self.assertNotIn("parameters", item["get"], path)
+            # Reads need no header.
+            self.assertNotIn(ref, item["get"].get("parameters", []), path)
             for method in ("post", "delete"):
                 if method not in item:
                     continue

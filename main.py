@@ -440,13 +440,21 @@ def _state_file(path: Optional[str]) -> Optional[str]:
 
 
 def _state_names(*paths: Optional[str]) -> FrozenSet[str]:
-    """Every name stores on ``paths`` replace: each file and its ``.bak``."""
+    """Every name stores on ``paths`` replace: each file and its ``.bak``.
+
+    A name that is a link counts twice: as the file it leads to, and as the
+    entry itself in its resolved folder. A write replaces the entry, so a
+    link can become a plain file there while the old target stays as it
+    was, and both must stay claimed.
+    """
     names = set()
     for path in paths:
         if path:
             expanded = expand_state_path(path)
-            names.add(os.path.realpath(expanded))
-            names.add(os.path.realpath(expanded + ".bak"))
+            for name in (expanded, expanded + ".bak"):
+                names.add(os.path.realpath(name))
+                folder, entry = os.path.split(name)
+                names.add(os.path.join(os.path.realpath(folder), entry))
     return frozenset(names)
 
 

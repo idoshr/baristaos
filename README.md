@@ -876,8 +876,9 @@ can't upload (403), a file it refused or the 30 shots a day limit (422),
 too many uploads (429), a timeout and no network. Visualizer matches an
 upload to an earlier one from the same account by its curves, so uploading
 the same shot again updates that shot rather than adding a new one. That
-holds once the earlier upload has been saved: after a timeout, check
-Visualizer before you try again.
+holds once the earlier upload has been saved. Trying again while
+Visualizer is still saving it can add the shot twice, so after a timeout,
+check Visualizer before you try again.
 
 #### The file
 

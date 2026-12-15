@@ -740,6 +740,10 @@ class TestUploadClient(MockTestCase):
         self.assertLess(time.monotonic() - started, 1.4)
         self.assertEqual(error.reason, "timeout")
         self.assertIn("didn't answer in time", error.message)
+        # Visualizer's match by curves is not unique while the first upload
+        # is still being saved, so the message never promises one copy.
+        self.assertIn("before you try again", error.message)
+        self.assertIn("can add it twice", error.message)
 
     def test_network_error(self):
         closed = MockVisualizer()
@@ -756,9 +760,10 @@ class TestUploadClient(MockTestCase):
         self.assertEqual(error.reason, "upstream")
         self.assertIn("HTTP 500", error.message)
         self.mock.answer(200, {"id": "../../somewhere-else"})
-        self.assertEqual(
-            self.upload(VisualizerCredentials(token=TOKEN)).reason, "upstream"
-        )
+        error = self.upload(VisualizerCredentials(token=TOKEN))
+        self.assertEqual(error.reason, "upstream")
+        self.assertIn("before you try again", error.message)
+        self.assertIn("can add it twice", error.message)
         self.mock.answer(200, None)
         self.assertEqual(
             self.upload(VisualizerCredentials(token=TOKEN)).reason, "upstream"

@@ -722,7 +722,8 @@ class VisualizerClient:
             raise UploadError(
                 "timeout",
                 "Visualizer didn't answer in time, so the shot may already be "
-                "there. Check your shots on Visualizer before you try again.",
+                "there. Check your shots on Visualizer before you try again: "
+                "trying again while it's still being saved can add it twice.",
             ) from None
         except requests.RequestException:
             # ``from None``: the request's error text and its chain stay out
@@ -745,6 +746,7 @@ class VisualizerClient:
             raise UploadError(
                 "upstream",
                 "Visualizer answered without a link to the shot. It may be there "
-                "anyway: check your shots on Visualizer before you try again.",
+                "anyway: check your shots on Visualizer before you try again. "
+                "Trying again while it's still being saved can add it twice.",
             )
         return UploadResult(shot_id, self.shot_url.format(id=shot_id))

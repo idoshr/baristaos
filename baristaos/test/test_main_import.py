@@ -38,6 +38,7 @@ CLEARED = (
     "REFERENCE_SHOTS_STATE",
     "SHOT_HISTORY_MAX",
     "SHOT_HISTORY_STATE",
+    "VISUALIZER_STATE",
     "WATER_TANK_ML",
     "WATER_TANK_STATE",
     "WEB_HOST",
@@ -151,6 +152,8 @@ references = main.web_server.references.state_path
 assert references.endswith("/.baristaos/sim_reference_shots.json"), references
 beans = main.web_server.beans.state_path
 assert beans.endswith("/.baristaos/sim_beans.json"), beans
+account = main.web_server.visualizer.state_path
+assert account.endswith("/.baristaos/sim_visualizer.json"), account
 print("sim-ok")
 """
         )
@@ -174,6 +177,11 @@ for part in parts + (serve.beans,):
     print("PATH", part.state_path)
 # Each new shot is linked to the active bag.
 assert serve.shot_history._bag_source == serve.beans.active_id
+# The Visualizer file is read on use: building the dashboard writes nothing.
+import os
+account = serve.visualizer.state_path
+assert account.endswith("/.baristaos/visualizer.json"), account
+assert not os.path.exists(account), account
 print("hw-ok")
 """
         )
@@ -478,6 +486,71 @@ print("order-ok")
         result = self._run(script, WEB_PORT="abc")
         self.assertIn("order-ok", result.stdout)
 
+    def test_the_visualizer_file_is_never_another_stores_file(self):
+        # Clearing the account deletes its file, so it is never a state file.
+        script = (
+            _NO_SENSORS
+            + """
+import os
+from baristaos.state_home import expand_state_path
+
+_, _, _, serve, _ = main.build_from_env(sim=False)
+# The open dashboard with another account file: refused, not a second server.
+try:
+    main.build_from_env(
+        sim=False, environ={"VISUALIZER_STATE": "~/.baristaos/other_v.json"}
+    )
+except ValueError as error:
+    assert "VISUALIZER_STATE" in str(error), error
+else:
+    raise AssertionError("a second Visualizer file got the open server")
+others = {
+    "MACHINE_PROFILE_STATE": "~/.baristaos/p2.json",
+    "WATER_TANK_STATE": "~/.baristaos/t2.json",
+    "SHOT_HISTORY_STATE": "~/.baristaos/s2.json",
+    "REFERENCE_SHOTS_STATE": "~/.baristaos/r2.json",
+    "BEAN_BAGS_STATE": "~/.baristaos/b2.json",
+}
+clashes = (
+    # This dashboard's own files and their .bak.
+    (dict(others, VISUALIZER_STATE="~/.baristaos/s2.json"), "also a state file"),
+    (dict(others, VISUALIZER_STATE="~/.baristaos/b2.json.bak"), "also a state file"),
+    (dict(others, VISUALIZER_STATE="~/.baristaos/r2.json"), "also a state file"),
+    # The open dashboard's files.
+    (
+        dict(others, VISUALIZER_STATE="~/.baristaos/shot_history.json"),
+        "already open",
+    ),
+    (dict(others, VISUALIZER_STATE="~/.baristaos/beans.json.bak"), "already open"),
+    # A shot log that is the open dashboard's Visualizer file.
+    (
+        dict(
+            others,
+            SHOT_HISTORY_STATE="~/.baristaos/visualizer.json",
+            VISUALIZER_STATE="~/.baristaos/v2.json",
+        ),
+        "Visualizer file of an open dashboard",
+    ),
+)
+for environ, refused in clashes:
+    try:
+        main.build_from_env(sim=False, environ=environ)
+    except ValueError as error:
+        assert refused in str(error), (environ, error)
+    else:
+        raise AssertionError(f"a Visualizer clash got a server: {environ}")
+for name in ("p2.json", "t2.json", "s2.json", "r2.json", "b2.json", "v2.json"):
+    assert not os.path.exists(expand_state_path("~/.baristaos/" + name)), name
+# Other state files sharing the default account file: fine, it is not cached.
+_, _, _, second, _ = main.build_from_env(sim=False, environ=others)
+assert second is not serve
+assert second.visualizer.state_path == serve.visualizer.state_path
+print("visualizer-clash-ok")
+"""
+        )
+        result = self._run(script)
+        self.assertIn("visualizer-clash-ok", result.stdout)
+
     def test_sim_dashboard_honours_shot_history_max(self):
         script = """
 import main
@@ -524,6 +597,23 @@ class TestBeansPath(unittest.TestCase):
         with mock.patch.dict(os.environ, {"BEAN_BAGS_STATE": "/srv/beans.json"}):
             self.assertEqual(main._beans_path(True), "/srv/beans.json")
             self.assertEqual(main._beans_path(False), "/srv/beans.json")
+
+
+class TestVisualizerPath(unittest.TestCase):
+    def test_sim_has_its_own_file_and_the_variable_overrides_both(self):
+        import main
+
+        env = {k: v for k, v in os.environ.items() if k != "VISUALIZER_STATE"}
+        with mock.patch.dict(os.environ, env, clear=True):
+            self.assertEqual(
+                main._visualizer_path(False), "~/.baristaos/visualizer.json"
+            )
+            self.assertEqual(
+                main._visualizer_path(True), "~/.baristaos/sim_visualizer.json"
+            )
+        with mock.patch.dict(os.environ, {"VISUALIZER_STATE": "/srv/v.json"}):
+            self.assertEqual(main._visualizer_path(True), "/srv/v.json")
+            self.assertEqual(main._visualizer_path(False), "/srv/v.json")
 
 
 class TestWebEnabled(unittest.TestCase):

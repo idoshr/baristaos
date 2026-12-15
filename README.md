@@ -329,6 +329,7 @@ export SHOT_HISTORY_STATE="~/.baristaos/shot_history.json"
 export SHOT_HISTORY_MAX="200"      # Completed shots kept on disk
 export REFERENCE_SHOTS_STATE="~/.baristaos/reference_shots.json"
 export BEAN_BAGS_STATE="~/.baristaos/beans.json"
+export VISUALIZER_STATE="~/.baristaos/visualizer.json"  # Mode 0600
 
 export DHT_ENABLE="True"          # Ambient DHT22/AM2302 sensor (GPIO)
 export DHT_PIN="4"                # BCM pin number for the DHT22
@@ -474,8 +475,9 @@ python scripts/hil_checklist.py --sim
 heats, runs a shot, flushes, steams, faults the head for two seconds,
 and repeats. Simulator shot history defaults to
 `~/.baristaos/sim_shot_history.json`, its reference shots to
-`~/.baristaos/sim_reference_shots.json`, and its bean bags to
-`~/.baristaos/sim_beans.json`.
+`~/.baristaos/sim_reference_shots.json`, its bean bags to
+`~/.baristaos/sim_beans.json`, and its Visualizer account to
+`~/.baristaos/sim_visualizer.json`.
 
 `--record` writes `t,ch,volts` (channel 0 head, 1 boiler, 2 flow).
 CI replays `baristaos/test/replay/session.csv`: three shots and one
@@ -838,6 +840,79 @@ bag in use as `beans.active`, with `beans.low_shots`. The writes need the
 `POST /api/beans/active` with `{"id": 3}` (or `null`) picks the bag in
 use, and `POST /api/beans/settings` with `{"low_shots": 3}` sets the
 notice. A refused field answers `400` with `error` and `field`.
+
+### Share to Visualizer
+
+An open shot has a **Share to Visualizer** button next to **Download
+image**, the shot card button.
+It uploads the shot to [Visualizer](https://visualizer.coffee), and once
+that works it links to the shot there. The Pi does the upload, not the
+phone. A Flask worker waits for Visualizer for up to 5 s to connect and
+15 s for the answer, so the render loop and the machine state keep
+running.
+
+**Download Visualizer file** gives the same file to upload yourself, on
+Visualizer's upload page. It works with or without an account saved.
+
+Settings has a **Visualizer** section. Save your Visualizer email and
+password, or paste a token instead (it needs the `upload` or `write`
+scope, and a Visualizer token lasts a week). **Remove** deletes the
+account from the Pi.
+
+The account lives in `VISUALIZER_STATE` (default
+`~/.baristaos/visualizer.json`, `~/.baristaos/sim_visualizer.json` for
+the simulator). The file is written with mode 0600, and a file that
+other users can read is set back to 0600 when it is read. No API returns
+the account: `GET /api/visualizer` answers only `{"configured": true}` or
+`false`. The email, password and token are never logged, and text that
+Visualizer sends back has them taken out before it is shown.
+
+A simulated shot is not uploaded. A shot whose volume is suspect asks
+first, and its notes say the flow line may be wrong. Visualizer's own
+limits come back as messages: a wrong password (401), an account that
+can't upload (403), a file it refused or the 30 shots a day limit (422),
+too many uploads (429), a timeout and no network. Uploading the same
+shot again updates it on Visualizer rather than adding a new one.
+
+#### The file
+
+Visualizer works out what made a file from what is in it, and reads any
+JSON with a top-level `samples` key as a GaggiMate shot. A BaristaOS shot
+has one, so it is never sent as it is. It is written in the shape that
+Visualizer's Decent JSON parser reads, and has no `samples` key:
+
+```json
+{"timestamp": 1762586882,
+ "elapsed": [0.0, 0.3, 0.6],
+ "pressure": {"pressure": [0.4, 2.1, 6.8]},
+ "flow": {"flow": [0.0, 0.3, 1.1]},
+ "app": {"data": {"settings": {"bean_type": "Kiambu", "bean_weight": "18.0",
+                               "grinder_setting": "2.5",
+                               "espresso_notes": "Syrupy"}}}}
+```
+
+`timestamp` is `started_at`, `elapsed` is `samples[].t` (Visualizer's
+`timeframe`), and the two curves are head pressure and flow
+(`espresso_pressure` and `espresso_flow`). The bean, dose (in grams),
+grind and note go to `bean_type`, `bean_weight`, `grinder_setting` and
+`espresso_notes`. Visualizer serves a shot as `timeframe` and `data`, but
+its parser does not read that shape back: such a file has no curve, and
+Visualizer refuses it.
+
+The curve is the one the dashboard draws, cut at the shot's duration.
+Points marked `filled` only repeat the last reading across a stall, and
+Visualizer can't mark a point as not measured, so they are left out and
+Visualizer draws a straight line between the real readings either side.
+Boiler pressure, the volume in ml and the rating stay on BaristaOS.
+
+`GET /api/shots/<id>/visualizer` downloads the file.
+`POST /api/shots/<id>/visualizer` uploads it and answers `{"id", "url"}`;
+send `{"confirm_suspect": true}` for a suspect shot. A refusal before the
+upload answers `409`, a failed upload `502` (or `504` for a timeout),
+each with `error` and `reason`. `POST /api/visualizer` with
+`{"email", "password"}` or `{"token"}` saves the account, and `DELETE` on
+the same path removes it. The writes need the `X-Espresso-Dashboard: 1`
+header.
 
 ### Water Tank
 

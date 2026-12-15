@@ -2716,3 +2716,164 @@ class TestBeanBags:
         assert "body.glance .bean-status," in self.page
         assert 'class="bean-notice bean-status" id="bean-notice"' in self.page
         assert "notice.className = 'bean-notice';" in self.page
+
+
+VISUALIZER_URL = "https://visualizer.coffee/shots/15d4ec9f-7f86-4f63-b2ac-cfce8277f33f"
+
+
+class TestVisualizerOutcome:
+    """What the page shows after Share to Visualizer, for each answer."""
+
+    def outcome(self, status, body):
+        return call("logic.visualizerOutcome(%d, %s)" % (status, json.dumps(body)))
+
+    def test_success_links_the_shot(self):
+        done = self.outcome(200, {"id": "x", "url": VISUALIZER_URL})
+        assert done["kind"] == "done"
+        assert done["url"] == VISUALIZER_URL
+        assert done["message"] == "Uploaded to Visualizer."
+        assert done["offerFile"] is False
+
+    def test_only_a_visualizer_shot_link_is_ever_linked(self):
+        for url in (
+            "https://evil.example/shots/15d4ec9f-7f86-4f63-b2ac-cfce8277f33f",
+            "javascript:alert(1)",
+            VISUALIZER_URL + "/../../x",
+            None,
+        ):
+            outcome = self.outcome(200, {"url": url})
+            assert outcome["kind"] == "error"
+            assert outcome["url"] is None
+            assert outcome["offerFile"] is True
+
+    def test_not_set_up_offers_settings_and_the_file(self):
+        setup = self.outcome(409, {"reason": "not_configured", "error": "Set it up."})
+        assert setup["kind"] == "setup"
+        assert setup["message"] == "Set it up."
+        assert setup["offerFile"] and setup["offerSettings"]
+
+    def test_a_suspect_shot_asks_first(self):
+        assert self.outcome(409, {"reason": "volume_suspect"})["kind"] == "confirm"
+        copy = call("logic.visualizerSuspectConfirm()")
+        assert copy["go"] == "Upload anyway"
+        assert "volume" in " ".join(copy["lines"])
+
+    def test_errors_show_the_servers_sentence_and_the_file(self):
+        cases = {
+            "auth": (502, True, True, False),
+            "forbidden": (502, True, True, False),
+            "daily_limit": (502, True, False, False),
+            "rejected": (502, True, False, False),
+            "rate_limited": (502, True, False, True),
+            "timeout": (504, True, False, True),
+            "network": (502, True, False, True),
+            "upstream": (502, True, False, True),
+            "simulated": (409, True, False, False),
+            "no_curve": (409, False, False, False),
+        }
+        for reason, (status, file, settings, retry) in cases.items():
+            outcome = self.outcome(
+                status, {"reason": reason, "error": f"Said {reason}."}
+            )
+            assert outcome["kind"] == "error", reason
+            assert outcome["message"] == f"Said {reason}.", reason
+            assert outcome["offerFile"] is file, reason
+            assert outcome["offerSettings"] is settings, reason
+            assert outcome["retry"] is retry, reason
+
+    def test_no_answer_and_an_odd_answer_still_read_well(self):
+        offline = self.outcome(0, None)
+        assert offline["kind"] == "error"
+        assert "same Wi-Fi" in offline["message"]
+        odd = self.outcome(500, "<html>")
+        assert (
+            odd["message"]
+            == "Couldn't upload this shot. Try again, or download the file."
+        )
+        assert odd["offerFile"] is True
+
+    def test_account_form_body(self):
+        assert call(
+            "logic.visualizerAccountBody('password', {email: ' a@b.co ', password: ' pw '})"
+        ) == {"body": {"email": "a@b.co", "password": " pw "}}
+        assert call("logic.visualizerAccountBody('token', {token: ' t0k '})") == {
+            "body": {"token": "t0k"}
+        }
+        assert (
+            call("logic.visualizerAccountBody('password', {email: 'nope'})")["field"]
+            == "email"
+        )
+        assert (
+            call(
+                "logic.visualizerAccountBody('password', {email: 'a@b.co', password: ''})"
+            )["field"]
+            == "password"
+        )
+        assert call("logic.visualizerAccountBody('token', {token: '  '})")["field"] == (
+            "token"
+        )
+
+    def test_settings_text_never_shows_the_account(self):
+        assert call("logic.visualizerSettingsText(false)")["title"] == "Not set up"
+        saved = call("logic.visualizerSettingsText(true)")
+        assert saved["title"] == "Account saved"
+        assert "@" not in saved["detail"]
+
+
+class TestVisualizerPage:
+    """The button, the Settings section and the panel, as shipped."""
+
+    def setup_method(self):
+        self.page = (
+            Path(__file__).resolve().parents[1] / "web" / "static" / "index.html"
+        ).read_text(encoding="utf-8")
+
+    def test_the_button_sits_next_to_the_share_card_button(self):
+        head = self.page[self.page.index('<span class="head-actions">') :]
+        head = head[: head.index("</span>")]
+        share = head.index('id="shot-share"')
+        upload = head.index('id="shot-visualizer"')
+        assert share < upload < head.index('id="all-shots"')
+        assert ">Share to Visualizer</button>" in head
+        bind = self.page[self.page.index("function bindShotShare(") :]
+        bind = bind[: bind.index("\n}\n")]
+        assert "bindVisualizerShare(shot);" in bind
+
+    def test_settings_has_a_visualizer_section_with_no_logo(self):
+        sheet = self.page[self.page.index('id="settings-screen"') :]
+        sheet = sheet[: sheet.index('id="settings-picker"')]
+        section = sheet[sheet.index('id="visualizer-label"') :]
+        assert ">Visualizer</div>" in sheet
+        assert 'id="visualizer-form"' in section
+        assert 'name="password" type="password"' in section
+        assert 'name="token" type="password"' in section
+        assert "<img" not in section and "<svg" not in section
+        assert "logo" not in self.page.lower().split("visualizer-label")[1][:4000]
+
+    def test_the_fallback_is_a_plain_download_link(self):
+        link = self.page[self.page.index("function visualizerFileLink(") :]
+        link = link[: link.index("\n}\n")]
+        assert "`/api/shots/${encodeURIComponent(shotId)}/visualizer`" in link
+        assert "link.setAttribute('download', '')" in link
+        assert "'Download Visualizer file'" in link
+
+    def test_messages_are_text_and_the_link_opens_safely(self):
+        panel = self.page[self.page.index("function visualizerPanel(") :]
+        panel = panel[: panel.index("\n}\n")]
+        assert "line.textContent = outcome.message;" in panel
+        assert "innerHTML" not in panel
+        assert "open.rel = 'noopener noreferrer';" in panel
+        share = self.page[self.page.index("async function shareToVisualizer(") :]
+        share = share[: share.index("\n}\n")]
+        assert "'X-Espresso-Dashboard': '1'" in share
+        assert "confirm_suspect: true" in share
+
+    def test_typed_secrets_do_not_stay_in_the_page(self):
+        close = self.page[self.page.index("function closeSettings(") :]
+        close = close[: close.index("\n}\n")]
+        assert "resetVisualizerForm(false);" in close
+        save = self.page[self.page.index("async function saveVisualizerAccount(") :]
+        save = save[: save.index("\n}\n")]
+        assert save.index("if (res.ok)") < save.index("resetVisualizerForm(false);")
+        # The account is sent once, in a POST body, never in a URL.
+        assert "fetch('/api/visualizer', {\n      method: 'POST'" in save

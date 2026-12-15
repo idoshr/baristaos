@@ -23,6 +23,8 @@ from baristaos.shot_history import DEFAULT_STATE_PATH as DEFAULT_SHOT_HISTORY_PA
 from baristaos.shot_history import ShotHistory
 from baristaos.state_home import expand_state_path
 from baristaos.utils import strtobool
+from baristaos.visualizer import DEFAULT_STATE_PATH as DEFAULT_VISUALIZER_PATH
+from baristaos.visualizer import VisualizerSettings
 from baristaos.water_tank import DEFAULT_STATE_PATH, WaterTank
 from baristaos.web.status_server import StatusServer
 
@@ -136,6 +138,12 @@ def _beans_path(sim):
     return os.environ.get("BEAN_BAGS_STATE", default)
 
 
+def _visualizer_path(sim):
+    """The Visualizer account file. Only the dashboard reads it."""
+    default = "~/.baristaos/sim_visualizer.json" if sim else DEFAULT_VISUALIZER_PATH
+    return os.environ.get("VISUALIZER_STATE", default)
+
+
 def _link_saved_bag(history, sim):
     """Link new shots to the bag chosen on the dashboard, while it is off.
 
@@ -176,11 +184,13 @@ def build_web_server(sim=False):
     one open server per set of state files: a second call returns the first,
     so two tank or shot-history writers never share a file. A second call
     with a different WEB_HOST, WEB_PORT, SHOT_HISTORY_MAX,
-    REFERENCE_SHOTS_STATE, BEAN_BAGS_STATE or CHANNELING_* threshold raises
-    ``ValueError`` rather than quietly returning a server without them. So
-    does a reference or bean bags file that shares a name with a state file,
-    this server's or another open one's, counting the ``.bak`` each store
-    keeps beside its file: a write to one would replace the other.
+    REFERENCE_SHOTS_STATE, BEAN_BAGS_STATE, VISUALIZER_STATE or CHANNELING_*
+    threshold raises ``ValueError`` rather than quietly returning a server
+    without them. So does a reference, bean bags or Visualizer file that
+    shares a name with a state file, this server's or another open one's,
+    counting the ``.bak`` each store keeps beside its file: a write to one
+    would replace the other. Two dashboards may share a Visualizer file:
+    it is read on each use, never cached.
     Once that server's stores are closed (the app shut down), a call builds a
     new one.
     """
@@ -194,6 +204,8 @@ def build_web_server(sim=False):
     reference_file = _state_file(reference_path)
     beans_path = _beans_path(sim)
     beans_file = _state_file(beans_path)
+    visualizer_path = _visualizer_path(sim)
+    visualizer_file = _state_file(visualizer_path)
     key = tuple(
         os.path.abspath(os.path.expanduser(path))
         for path in (profile_path, tank_path, shot_path)
@@ -205,20 +217,30 @@ def build_web_server(sim=False):
     if cached is not None:
         # The shot log caches each shot's channeling flag, so other
         # thresholds need their own log, not new values on this one.
-        wanted = (host, port, max_shots, reference_file, beans_file, channeling)
+        wanted = (
+            host,
+            port,
+            max_shots,
+            reference_file,
+            beans_file,
+            visualizer_file,
+            channeling,
+        )
         held = (
             cached.host,
             cached.port,
             _server_max_shots(cached),
             _state_file(cached.references.state_path),
             _state_file(cached.beans.state_path),
+            _state_file(cached.visualizer.state_path),
             cached.shot_history.channeling,
         )
         if wanted != held:
             raise ValueError(
                 "a dashboard on these state files is already open with "
                 "WEB_HOST, WEB_PORT, SHOT_HISTORY_MAX, REFERENCE_SHOTS_STATE, "
-                f"BEAN_BAGS_STATE, CHANNELING_* = {held}, not {wanted}"
+                "BEAN_BAGS_STATE, VISUALIZER_STATE, CHANNELING_* = "
+                f"{held}, not {wanted}"
             )
         return cached
     # One writer per file: no name the reference or bean bags store writes
@@ -229,6 +251,10 @@ def build_web_server(sim=False):
             ("REFERENCE_SHOTS_STATE", reference_path),
             ("BEAN_BAGS_STATE", beans_path),
         ),
+    )
+    _check_visualizer_file(
+        _state_names(profile_path, tank_path, shot_path, reference_path, beans_path),
+        visualizer_path,
     )
     profiles = MachineProfileStore(
         state_path=profile_path,
@@ -258,6 +284,7 @@ def build_web_server(sim=False):
             shot_history=history,
             references=ReferenceShots(state_path=reference_path),
             beans=BeanBags(state_path=beans_path),
+            visualizer=VisualizerSettings(state_path=visualizer_path),
         )
         cleanup.pop_all()
     _web_servers[key] = server
@@ -311,6 +338,43 @@ def _check_dashboard_files(own: FrozenSet[str], stores) -> None:
                     f"{_state_file(theirs[attribute])} is the {label} of an "
                     "open dashboard, counting each file's .bak"
                 )
+
+
+def _check_visualizer_file(own: FrozenSet[str], path: str) -> None:
+    """Refuse a Visualizer file that is a state file, here or in an open dashboard.
+
+    Clearing the account deletes the file, so it must never be the shot log
+    or another store's file, or a ``.bak`` of one. ``own`` is every name
+    this dashboard's other stores write. A Visualizer file that another
+    open dashboard also uses is fine: it is read on each use.
+    """
+    names = _state_names(path)
+    if names & own:
+        raise ValueError(
+            f"VISUALIZER_STATE {_state_file(path)} is also a state file "
+            "of this dashboard, counting each file's .bak"
+        )
+    for other in _web_servers.values():
+        taken = _state_names(
+            other.profiles.state_path,
+            other.tank.state_path,
+            other.shot_history.state_path,
+            *(
+                getattr(other, attribute).state_path
+                for attribute, _ in _DASHBOARD_STORES
+            ),
+        )
+        if names & taken:
+            raise ValueError(
+                f"VISUALIZER_STATE {_state_file(path)} is already open "
+                "by a dashboard on other state files, counting each file's .bak"
+            )
+        theirs = _state_names(other.visualizer.state_path)
+        if theirs & own and theirs != names:
+            raise ValueError(
+                f"{_state_file(other.visualizer.state_path)} is the Visualizer "
+                "file of an open dashboard, counting each file's .bak"
+            )
 
 
 def _state_file(path: Optional[str]) -> Optional[str]:

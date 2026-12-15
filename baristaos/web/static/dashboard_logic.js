@@ -1676,6 +1676,115 @@
     };
   }
 
+  // ---- Visualizer ---------------------------------------------------------
+  // The Pi uploads, so the browser only ever sees what happened. Every
+  // answer of POST /api/shots/{id}/visualizer becomes one of:
+  //   done      uploaded; url is the shot on visualizer.coffee
+  //   confirm   the volume is suspect: ask, then send confirm_suspect
+  //   setup     no account saved: offer Settings and the file
+  //   error     anything else: the server's sentence, and the file
+  const VISUALIZER_SHOT_URL =
+    /^https:\/\/visualizer\.coffee\/shots\/[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/;
+  const VISUALIZER_FALLBACK =
+    "Couldn't upload this shot. Try again, or download the file.";
+
+  function visualizerShotUrl(url) {
+    return typeof url === "string" && VISUALIZER_SHOT_URL.test(url) ? url : null;
+  }
+
+  // ``status`` 0 means the Pi itself did not answer.
+  function visualizerOutcome(status, body) {
+    const answer = body && typeof body === "object" ? body : {};
+    const said = typeof answer.error === "string" && answer.error.trim()
+      ? answer.error.trim()
+      : "";
+    if (status === 200) {
+      const url = visualizerShotUrl(answer.url);
+      if (url) {
+        return {
+          kind: "done", message: "Uploaded to Visualizer.", url: url,
+          offerFile: false, offerSettings: false, retry: false,
+        };
+      }
+      return {
+        kind: "error", message: VISUALIZER_FALLBACK, url: null,
+        offerFile: true, offerSettings: false, retry: true,
+      };
+    }
+    if (status === 0) {
+      return {
+        kind: "error",
+        message: "Can't reach the machine. Check you're on the same Wi-Fi, then try again.",
+        url: null, offerFile: false, offerSettings: false, retry: true,
+      };
+    }
+    const reason = typeof answer.reason === "string" ? answer.reason : "";
+    if (status === 409 && reason === "volume_suspect") {
+      return {
+        kind: "confirm", message: said, url: null,
+        offerFile: false, offerSettings: false, retry: false,
+      };
+    }
+    if (status === 409 && reason === "not_configured") {
+      return {
+        kind: "setup",
+        message: said || "Visualizer isn't set up. Add your account in Settings, or download the file.",
+        url: null, offerFile: true, offerSettings: true, retry: false,
+      };
+    }
+    const again = ["timeout", "network", "rate_limited", "upstream"].indexOf(reason) >= 0;
+    return {
+      kind: "error",
+      message: said || VISUALIZER_FALLBACK,
+      url: null,
+      offerFile: reason !== "no_curve",
+      offerSettings: reason === "auth" || reason === "forbidden",
+      retry: again,
+    };
+  }
+
+  function visualizerSuspectConfirm() {
+    return {
+      title: "Upload this shot?",
+      lines: [
+        "Its volume isn't plausible for an espresso, so the flow line may be wrong too.",
+        "Visualizer will show it as measured. The notes on Visualizer will say so.",
+      ],
+      go: "Upload anyway",
+    };
+  }
+
+  // What the Settings row says. The account itself is never shown.
+  function visualizerSettingsText(configured) {
+    if (configured) {
+      return {
+        title: "Account saved",
+        detail: "On this Pi only. Share to Visualizer uploads with it.",
+      };
+    }
+    return {
+      title: "Not set up",
+      detail: "Add your visualizer.coffee account to upload shots from the history.",
+    };
+  }
+
+  // The body of POST /api/visualizer, or the first field to fix.
+  function visualizerAccountBody(method, values) {
+    const raw = values || {};
+    if (method === "token") {
+      const token = typeof raw.token === "string" ? raw.token.trim() : "";
+      if (!token) return { error: "Paste a Visualizer token.", field: "token" };
+      return { body: { token: token } };
+    }
+    const email = typeof raw.email === "string" ? raw.email.trim() : "";
+    const password = typeof raw.password === "string" ? raw.password : "";
+    if (!email || email.indexOf("@") < 1) {
+      return { error: "Enter the email you sign in to Visualizer with.", field: "email" };
+    }
+    if (!password) return { error: "Enter your Visualizer password.", field: "password" };
+    return { body: { email: email, password: password } };
+  }
+
   return {
     referenceKey: referenceKey,
     referenceFor: referenceFor,
@@ -1781,6 +1890,11 @@
     bagGroups: bagGroups,
     bagNames: bagNames,
     lowShotsChoices: lowShotsChoices,
+    visualizerShotUrl: visualizerShotUrl,
+    visualizerOutcome: visualizerOutcome,
+    visualizerSuspectConfirm: visualizerSuspectConfirm,
+    visualizerSettingsText: visualizerSettingsText,
+    visualizerAccountBody: visualizerAccountBody,
     bagFormBody: bagFormBody,
     shotCalibrationHint: shotCalibrationHint,
     nowCalibrationHint: nowCalibrationHint,

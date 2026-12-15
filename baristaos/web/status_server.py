@@ -6,7 +6,7 @@ import threading
 from time import localtime, monotonic
 from typing import Optional
 
-from flask import Flask, jsonify, request, send_from_directory
+from flask import Flask, Response, jsonify, request, send_from_directory
 
 from baristaos.analog_sensor.pressure_analog_sensor import PressureAnalogSensor
 from baristaos.analog_sensor.water_flow_sensor import WaterFlowAnalogSensor
@@ -15,6 +15,17 @@ from baristaos.machine_profile import MachineProfileStore, ProfileError, global_
 from baristaos.machine_state import MachineStateClassifier
 from baristaos.reference_shots import ReferenceSaveError, ReferenceShots
 from baristaos.shot_history import ShotHistory
+from baristaos.visualizer import (
+    NoCurve,
+    UploadError,
+    VisualizerClient,
+    VisualizerInputError,
+    VisualizerSaveError,
+    VisualizerSettings,
+    credentials_from_body,
+    shot_file_bytes,
+    shot_filename,
+)
 from baristaos.water_tank import TankSaveError, WaterTank
 
 
@@ -90,6 +101,8 @@ class StatusServer:
         profiles: Optional[MachineProfileStore] = None,
         references: Optional[ReferenceShots] = None,
         beans: Optional[BeanBags] = None,
+        visualizer: Optional[VisualizerSettings] = None,
+        visualizer_client: Optional[VisualizerClient] = None,
     ):
         """
         Initialize the status server.
@@ -112,6 +125,10 @@ class StatusServer:
                 memory only, like the profile store above.
             beans: Bean bags. Omitted, they are kept in memory only. Each
                 shot the log opens is linked to the active bag.
+            visualizer: The Visualizer account. Omitted, it is kept in
+                memory only.
+            visualizer_client: Sends shots to Visualizer. Omitted, the real
+                site is used; the tests pass one aimed at a mock server.
         """
         self.host = host
         self.port = port
@@ -130,6 +147,14 @@ class StatusServer:
             references if references is not None else ReferenceShots(state_path=None)
         )
         self.beans = beans if beans is not None else BeanBags(state_path=None)
+        self.visualizer = (
+            visualizer
+            if visualizer is not None
+            else VisualizerSettings(state_path=None)
+        )
+        self.visualizer_client = (
+            visualizer_client if visualizer_client is not None else VisualizerClient()
+        )
         self.shot_history.link_bags(self.beans.active_id)
         # A bag file restored from its .bak can miss a bag whose shots are
         # still in the log. Its id stays taken, so no new bag inherits them.
@@ -308,6 +333,33 @@ class StatusServer:
         )
 
         self.app.add_url_rule(
+            "/api/shots/<int:shot_id>/visualizer",
+            "visualizer_file",
+            self._visualizer_file,
+        )
+        self.app.add_url_rule(
+            "/api/shots/<int:shot_id>/visualizer",
+            "upload_to_visualizer",
+            self._upload_to_visualizer,
+            methods=["POST"],
+        )
+        self.app.add_url_rule(
+            "/api/visualizer", "visualizer_settings", self._visualizer_settings
+        )
+        self.app.add_url_rule(
+            "/api/visualizer",
+            "save_visualizer_settings",
+            self._save_visualizer_settings,
+            methods=["POST"],
+        )
+        self.app.add_url_rule(
+            "/api/visualizer",
+            "clear_visualizer_settings",
+            self._clear_visualizer_settings,
+            methods=["DELETE"],
+        )
+
+        self.app.add_url_rule(
             "/api/tank/reset", "reset_tank", self._reset_tank, methods=["POST"]
         )
 
@@ -477,6 +529,106 @@ class StatusServer:
             self.beans.set_low_shots(body["low_shots"])
 
         return self._bean_write(settings)
+
+    def _visualizer_settings(self):
+        """Whether a Visualizer account is saved. Never the account itself."""
+        return jsonify(self.visualizer.public())
+
+    def _save_visualizer_settings(self):
+        """Save an email and password, or a token, replacing any saved one."""
+        if request.headers.get("X-Espresso-Dashboard") != "1":
+            return jsonify({"error": "missing dashboard header"}), 403
+        body = request.get_json(silent=True)
+        try:
+            credentials = credentials_from_body(body)
+        except VisualizerInputError as error:
+            answer = {"error": str(error)}
+            if error.field:
+                answer["field"] = error.field
+            return jsonify(answer), 400
+        try:
+            self.visualizer.save(credentials)
+        except VisualizerSaveError as error:
+            print(error)
+            return jsonify({"error": "Couldn't save the account on the Pi."}), 503
+        return jsonify(self.visualizer.public())
+
+    def _clear_visualizer_settings(self):
+        """Forget the Visualizer account. Nothing saved is fine."""
+        if request.headers.get("X-Espresso-Dashboard") != "1":
+            return jsonify({"error": "missing dashboard header"}), 403
+        try:
+            self.visualizer.clear()
+        except VisualizerSaveError as error:
+            print(error)
+            return jsonify({"error": "Couldn't remove the account from the Pi."}), 503
+        return jsonify(self.visualizer.public())
+
+    def _visualizer_file(self, shot_id):
+        """The shot as the file Visualizer reads, to upload by hand.
+
+        Works with or without an account, and for a simulated shot too:
+        the file says in its notes that it is one.
+        """
+        shot = self.shot_history.get(shot_id)
+        if shot is None:
+            return jsonify({"error": "shot not found"}), 404
+        try:
+            body = shot_file_bytes(shot)
+        except NoCurve:
+            return _visualizer_refusal("no_curve")
+        return Response(
+            body,
+            mimetype="application/json",
+            headers={
+                "Content-Disposition": f'attachment; filename="{shot_filename(shot)}"',
+                "Cache-Control": "no-store",
+            },
+        )
+
+    def _upload_to_visualizer(self, shot_id):
+        """Send one saved shot to the Visualizer account.
+
+        Runs on the Flask worker that took the request. The shot is copied
+        out of the log first, so no lock the render loop or the machine
+        state takes is held while Visualizer answers.
+        """
+        if request.headers.get("X-Espresso-Dashboard") != "1":
+            return jsonify({"error": "missing dashboard header"}), 403
+        body = request.get_json(silent=True) if request.get_data() else {}
+        if not isinstance(body, dict):
+            return jsonify({"error": "expected an object"}), 400
+        extra = set(body) - {"confirm_suspect"}
+        if extra:
+            names = ", ".join(sorted(str(name) for name in extra))
+            return jsonify({"error": f"unknown fields: {names}"}), 400
+        confirmed = body.get("confirm_suspect", False)
+        if not isinstance(confirmed, bool):
+            return jsonify({"error": "confirm_suspect must be true or false"}), 400
+        shot = self.shot_history.get(shot_id)
+        if shot is None:
+            return jsonify({"error": "shot not found"}), 404
+        if shot.get("simulated") is True:
+            return _visualizer_refusal("simulated")
+        credentials = self.visualizer.credentials()
+        if credentials is None:
+            return _visualizer_refusal("not_configured")
+        try:
+            payload = shot_file_bytes(shot)
+        except NoCurve:
+            return _visualizer_refusal("no_curve")
+        # Asked only once the shot could be sent at all.
+        if shot.get("volume_suspect") is True and not confirmed:
+            return _visualizer_refusal("volume_suspect")
+        try:
+            result = self.visualizer_client.upload(payload, credentials)
+        except UploadError as error:
+            # The reason and status only: the message is for the dashboard.
+            print(f"Visualizer upload of shot {shot_id} failed: {error.reason}")
+            status = 504 if error.reason == "timeout" else 502
+            return jsonify({"error": error.message, "reason": error.reason}), status
+        print(f"Uploaded shot {shot_id} to Visualizer")
+        return jsonify(result.public())
 
     def _machine_profiles(self):
         """Built-in models plus the saved custom values."""
@@ -977,6 +1129,35 @@ def collect_sensor_readings(sensors, health) -> dict:
         "flow_failed": flow_failed,
         "flow_points": flow_points,
     }
+
+
+# Refusals before anything is sent to Visualizer: (status, message).
+_VISUALIZER_REFUSALS = {
+    "not_configured": (
+        409,
+        "Visualizer isn't set up. Add your account in Settings, or download "
+        "the file and upload it on visualizer.coffee.",
+    ),
+    "simulated": (
+        409,
+        "This is a simulated shot, so it stays off Visualizer. The file is "
+        "still there to download.",
+    ),
+    "volume_suspect": (
+        409,
+        "This shot's volume isn't plausible for an espresso, so its flow line "
+        "may be wrong. Confirm to upload it anyway.",
+    ),
+    "no_curve": (
+        409,
+        "This shot was saved without a curve, so Visualizer has nothing to show.",
+    ),
+}
+
+
+def _visualizer_refusal(reason: str):
+    status, message = _VISUALIZER_REFUSALS[reason]
+    return jsonify({"error": message, "reason": reason}), status
 
 
 def _parse_limit(raw: Optional[str]):

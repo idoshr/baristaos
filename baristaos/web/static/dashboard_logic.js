@@ -1714,7 +1714,10 @@
     if (status === 0) {
       return {
         kind: "error",
-        message: "Can't reach the machine. Check you're on the same Wi-Fi, then try again.",
+        // The Pi may have taken the request before the answer was lost.
+        message: "Lost touch with the machine, so this shot may already be on " +
+          "Visualizer. Check you're on the same Wi-Fi and look on Visualizer " +
+          "before you try again.",
         url: null, offerFile: false, offerSettings: false, retry: true,
       };
     }

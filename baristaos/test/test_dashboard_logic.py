@@ -2786,6 +2786,9 @@ class TestVisualizerOutcome:
         offline = self.outcome(0, None)
         assert offline["kind"] == "error"
         assert "same Wi-Fi" in offline["message"]
+        # The answer can be lost after the Pi took the request.
+        assert "may already be on Visualizer" in offline["message"]
+        assert "before you try again" in offline["message"]
         odd = self.outcome(500, "<html>")
         assert (
             odd["message"]
@@ -2965,6 +2968,17 @@ class TestVisualizerPage:
             "visualizerOutcomes.set("
         )
         assert "body.reason === 'shot_changed'" in share
+
+    def test_a_shot_whose_start_time_moved_is_read_afresh(self):
+        # A clock step re-stamps an unsynced shot. The cached detail would
+        # keep sending the old start time, so the summary drops it.
+        stale = self._function("function dropStaleFlags(")
+        assert "cached.started_at !== shot.started_at" in stale
+        assert "shotCache.delete(shot.id);" in stale
+        # The poll only reaches it when the list's signature moves.
+        start = self.page.index("const historySigNext = recent.map(shot => [")
+        sig = self.page[start : self.page.index("].join(':')", start)]
+        assert "shot.started_at" in sig
 
     def test_a_waiting_confirmation_keeps_its_shot(self):
         confirm = self._function("function openVisualizerConfirm(")

@@ -3044,8 +3044,10 @@ function renderRecent(block) {
     last_bean: block && typeof block.last_bean === 'string' ? block.last_bean : '',
   };
   const referencesMoved = applyReferences(block && block.references);
+  // started_at too: a clock step re-stamps an unsynced shot.
   const historySigNext = recent.map(shot => [
-    shot.id, shot.seconds, shot.ml, shot.dose, shot.bean, shot.grind, shot.note, shot.rating,
+    shot.id, shot.started_at, shot.seconds, shot.ml, shot.dose, shot.bean, shot.grind,
+    shot.note, shot.rating,
   ].join(':')).join(',');
   // The channeling flag is worked out when a shot is served, so a restart
   // with other thresholds can change it on a saved shot that is otherwise
@@ -3172,12 +3174,15 @@ let flagsSig = '';
 let historyShots = [];
 
 // A cached detail keeps the flag it was served with. Its curve is the
-// same, so drop only a detail whose flag the summary no longer matches.
+// same, so drop only a detail whose flag the summary no longer matches,
+// or whose start time moved: a clock step re-stamps an unsynced shot, and
+// Visualizer's upload and file link send the start time the page holds.
 function dropStaleFlags(recent) {
   for (const shot of recent) {
     const cached = shotCache.get(shot.id);
     if (cached && (cached.possible_channeling !== shot.possible_channeling ||
-        cached.channeling_at !== shot.channeling_at)) {
+        cached.channeling_at !== shot.channeling_at ||
+        cached.started_at !== shot.started_at)) {
       shotCache.delete(shot.id);
     }
   }

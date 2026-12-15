@@ -149,8 +149,9 @@ components:
       description: No saved shot has this id. Only the last 200 are kept.
     NotSaved:
       description: >-
-        The references could not be written. The previous references stay in
-        use, and are written back if the new file got as far as the disk.
+        The references could not be written, and the previous ones stay in
+        use. A change whose file reached the disk before a later step failed
+        is kept and answered with 200.
   schemas:
     ShotSample:
       type: object

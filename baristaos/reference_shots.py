@@ -22,7 +22,7 @@ import re
 import threading
 from typing import Callable, Dict, Iterable, Optional
 
-from baristaos.json_store import atomic_write_json, load_with_backup
+from baristaos.json_store import atomic_write_json, load_json, load_with_backup
 from baristaos.state_home import expand_state_path
 
 DEFAULT_STATE_PATH = "~/.baristaos/reference_shots.json"
@@ -43,12 +43,7 @@ _SPACES = re.compile(
 
 
 class ReferenceSaveError(RuntimeError):
-    """The references could not be written.
-
-    The previous references stay in use. The file may already hold the new
-    ones (the write can fail after the rename), so the next read writes the
-    previous references again.
-    """
+    """The references could not be written. The previous ones stay in use."""
 
 
 def bean_key(bean) -> Optional[str]:
@@ -201,16 +196,37 @@ class ReferenceShots:
     def _commit_locked(self, before: tuple) -> None:
         """Save, or put the previous references back and raise.
 
-        A write can fail after the new file has replaced the old one (the
-        directory sync), so the file may hold the change the caller is told
-        did not happen. The next read writes the previous references again.
+        A write can fail after the new file has replaced the old one: the
+        directory sync comes last. The file is read back to tell. Holding
+        the change, it stands (a restart would load it anyway) and only the
+        failed sync is logged. Holding the previous references, they are put
+        back and the error raised. Unreadable, the previous references are
+        put back and written again on the next read.
         """
         try:
             self._save_locked()
-        except ReferenceSaveError:
+        except ReferenceSaveError as error:
+            stored = self._file_holds_locked()
+            if stored:
+                print(f"{error}. The change was written; its sync is not certain.")
+                return
             self._beans, self._default, self._live_overlay = before
-            self._unsaved = True
+            if stored is None:
+                self._unsaved = True
             raise
+
+    def _file_holds_locked(self) -> Optional[bool]:
+        """Whether the file holds the references in memory. None: unreadable."""
+        if not self.state_path:
+            return True
+        payload = {"version": FILE_VERSION}
+        payload.update(self._payload_locked())
+        try:
+            return load_json(self.state_path) == payload
+        except FileNotFoundError:
+            return False
+        except (OSError, ValueError):
+            return None
 
     def _payload_locked(self) -> dict:
         return {

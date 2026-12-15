@@ -29,6 +29,15 @@
       "type": "boolean",
       "description": "Derived when the shot is served: the volume or a sustained high pour is not plausible for an espresso. Not stored on the record."
     },
+    "possible_channeling": {
+      "type": "boolean",
+      "description": "Derived when the shot is served: during extraction, head pressure fell suddenly, or flow rose suddenly while pressure held or fell. Only pressure is checked when volume_suspect is true. Not stored on the record."
+    },
+    "channeling_at": {
+      "type": "number",
+      "minimum": 0,
+      "description": "Derived when the shot is served, and present only when possible_channeling is true: seconds into the shot, on the samples' t clock, where it first showed. Not stored on the record."
+    },
     "dose": { "type": ["number", "null"] },
     "bean": { "type": ["string", "null"] },
     "grind": { "type": ["string", "null"] },

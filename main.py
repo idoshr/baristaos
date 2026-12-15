@@ -10,6 +10,7 @@ from baristaos.analog_sensor.pressure_analog_sensor import (
 )
 from baristaos.analog_sensor.water_flow_sensor import WaterFlowAnalogSensor
 from baristaos.app import BaristaOS
+from baristaos.channeling_guard import thresholds_from_env as channeling_from_env
 from baristaos.flow_calibration import load_pulses_per_liter
 from baristaos.machine_profile import DEFAULT_STATE_PATH as DEFAULT_MACHINE_PROFILE_PATH
 from baristaos.machine_profile import MachineProfileStore
@@ -153,6 +154,7 @@ def build_web_server(sim=False):
     host = os.environ.get("WEB_HOST", "0.0.0.0")
     port = int(os.environ.get("WEB_PORT", 8080))
     max_shots = _shot_history_max()
+    channeling = channeling_from_env()
     profile_path, tank_path, shot_path = _state_paths(sim)
     reference_path = _reference_path(sim)
     reference_file = _state_file(reference_path)
@@ -213,7 +215,12 @@ def build_web_server(sim=False):
     )
     # Stop the writers already started if a later step raises.
     with ExitStack() as cleanup:
-        history = ShotHistory(state_path=shot_path, max_shots=max_shots, simulated=sim)
+        history = ShotHistory(
+            state_path=shot_path,
+            max_shots=max_shots,
+            simulated=sim,
+            channeling=channeling,
+        )
         cleanup.callback(history.close)
         tank = WaterTank(
             capacity_ml=_profile_capacity(profiles),
@@ -519,6 +526,7 @@ def main(argv=None):
                 state_path=shot_path,
                 max_shots=_shot_history_max(),
                 simulated=sim,
+                channeling=channeling_from_env(),
             )
             classifier = MachineStateClassifier(shot_history=history)
             profiles.apply(tank)

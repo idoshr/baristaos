@@ -28,6 +28,11 @@ import time
 from datetime import datetime, timedelta, timezone
 from typing import Callable, Optional
 
+from baristaos.channeling_guard import (
+    DEFAULT_THRESHOLDS,
+    ChannelingThresholds,
+    channeling_fields,
+)
 from baristaos.json_store import atomic_write_text, dumps_compact, load_with_backup
 from baristaos.state_home import expand_state_path
 from baristaos.volume_guard import shot_volume_suspect
@@ -474,6 +479,7 @@ class ShotHistory:
         max_samples: int = MAX_SAMPLES,
         now: Optional[Callable[[], float]] = None,
         simulated: bool = False,
+        channeling: Optional[ChannelingThresholds] = None,
     ):
         """
         Initialize the log and restore whatever was saved last time.
@@ -486,6 +492,9 @@ class ShotHistory:
             max_samples: Upper bound on stored points in one curve.
             now: Clock returning a Unix timestamp for the shot's start.
                 Defaults to ``time.time``.
+            channeling: Thresholds for the served ``possible_channeling``
+                flag. Defaults to the built-in ones; ``main.py`` passes the
+                ones read from ``CHANNELING_*``.
         """
         if max_shots < 1:
             raise ValueError(f"max_shots must be at least 1 (got {max_shots})")
@@ -502,6 +511,7 @@ class ShotHistory:
         self.max_samples = max_samples
         self._now = now or _wall_time
         self.simulated = bool(simulated)
+        self.channeling = channeling if channeling is not None else DEFAULT_THRESHOLDS
         self._monotonic = time.monotonic
         wall = self._now()
         self._clock_wall = wall
@@ -517,6 +527,10 @@ class ShotHistory:
         # shot id -> that record as JSON text. A missing entry is re-encoded
         # on the next snapshot, so every change to a saved shot drops its key.
         self._encoded: dict[int, str] = {}
+        # shot id -> its served channeling keys. A saved shot's curve,
+        # duration and volume never change, so each is worked out once.
+        # Kept in memory only: the file never stores a derived flag.
+        self._channeling_by_id: dict[int, dict] = {}
         self._cv = threading.Condition()
         self._pending: Optional[str] = None
         self._generation = 0
@@ -637,7 +651,7 @@ class ShotHistory:
             self._shots.append(shot)
             if len(self._shots) > self.max_shots:
                 del self._shots[: len(self._shots) - self.max_shots]
-            stored = _public_shot(shot, with_samples=True)
+            stored = self._public(shot, with_samples=True)
             payload = self._snapshot_locked()
         if self.state_path:
             self._enqueue(payload)
@@ -676,7 +690,7 @@ class ShotHistory:
         with self._lock:
             for shot in self._shots:
                 if shot["id"] == shot_id:
-                    return _public_shot(shot, with_samples=True)
+                    return self._public(shot, with_samples=True)
         return None
 
     def beans_of(self, shot_ids) -> dict:
@@ -707,7 +721,7 @@ class ShotHistory:
                 {
                     "count": len(self._shots),
                     "shots": [
-                        _public_shot(shot, with_samples=False) for shot in chosen
+                        self._public(shot, with_samples=False) for shot in chosen
                     ],
                 }
             )
@@ -808,7 +822,7 @@ class ShotHistory:
                 {
                     "count": len(self._shots),
                     "recent": [
-                        _public_shot(shot, with_samples=False) for shot in chosen
+                        self._public(shot, with_samples=False) for shot in chosen
                     ],
                 }
             )
@@ -932,7 +946,7 @@ class ShotHistory:
                 self._last_dose = cleaned["dose"]
             if cleaned.get("bean"):
                 self._last_bean = cleaned["bean"]
-            stored = _public_shot(shot, with_samples=True)
+            stored = self._public(shot, with_samples=True)
             payload = self._snapshot_locked()
         if self.state_path:
             self._enqueue(payload)
@@ -958,6 +972,13 @@ class ShotHistory:
             self._encoded = {
                 key: text for key, text in self._encoded.items() if key in kept
             }
+        if len(self._channeling_by_id) > len(self._shots):
+            kept = {shot["id"] for shot in self._shots}
+            self._channeling_by_id = {
+                key: value
+                for key, value in self._channeling_by_id.items()
+                if key in kept
+            }
         header = dumps_compact({"version": FILE_VERSION, "next_id": self._next_id})
         body = header[:-1] + ',"shots":[' + ",".join(parts) + "]"
         memory: dict = {}
@@ -968,6 +989,14 @@ class ShotHistory:
         if memory:
             body += "," + dumps_compact(memory)[1:-1]
         return body + "}"
+
+    def _public(self, shot: dict, with_samples: bool) -> dict:
+        """``_public_shot`` with this log's channeling thresholds. Hold ``_lock``."""
+        derived = self._channeling_by_id.get(shot["id"])
+        if derived is None:
+            derived = _channeling(shot, self.channeling)
+            self._channeling_by_id[shot["id"]] = derived
+        return _public_shot(shot, with_samples, derived)
 
     def _with_memory(self, payload: dict) -> dict:
         if self._last_dose is not None:
@@ -1084,8 +1113,25 @@ def _peak(raw: dict, key: str, sample_key: str, samples: list[dict]) -> Optional
     return round(max(values), 2)
 
 
-def _public_shot(shot: dict, with_samples: bool) -> dict:
-    """A copy safe to hand to a request thread."""
+def _channeling(shot: dict, thresholds: ChannelingThresholds) -> dict:
+    """The served channeling keys for one saved shot."""
+    samples = shot.get("samples")
+    return channeling_fields(
+        samples,
+        shot.get("seconds"),
+        volume_suspect=shot_volume_suspect(shot.get("ml"), samples),
+        thresholds=thresholds,
+    )
+
+
+def _public_shot(
+    shot: dict, with_samples: bool, channeling: Optional[dict] = None
+) -> dict:
+    """A copy safe to hand to a request thread.
+
+    ``channeling`` is the shot's derived channeling keys, worked out with
+    the default thresholds when omitted.
+    """
     summary = {
         "id": shot["id"],
         "started_at": shot["started_at"],
@@ -1100,6 +1146,11 @@ def _public_shot(shot: dict, with_samples: bool) -> dict:
         # and saving a later one does not rewrite the older file entry.
         "volume_suspect": shot_volume_suspect(shot.get("ml"), shot.get("samples")),
     }
+    # Derived the same way, and not stored: a shot saved before this check
+    # existed is flagged when served, and its file entry is left as it was.
+    if channeling is None:
+        channeling = _channeling(shot, DEFAULT_THRESHOLDS)
+    summary.update(channeling)
     for key in _DETAIL_FIELDS:
         if key in shot:
             summary[key] = shot[key]

@@ -1774,6 +1774,53 @@
     color: var(--ink-soft);
   }
 
+  /* Possible channeling, issue 149. The notice tokens, as the calibration
+     hint uses them. A warning mark and the words carry it, so it reads
+     without colour, and ink on the notice fill clears AA in both schemes. */
+  .channeling-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 2px 9px 2px 7px;
+    border-radius: 999px;
+    border: 1px solid var(--notice);
+    background: var(--notice-bg);
+    color: var(--ink);
+    font-size: 12px;
+    font-weight: 700;
+    line-height: 1.4;
+    white-space: nowrap;
+  }
+  .channeling-icon {
+    flex: none;
+    width: 13px;
+    height: 13px;
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 1.6;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+  }
+  .shot-flags { flex: 1 0 100%; display: flex; padding-left: 26px; }
+  .channeling-note {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px 8px;
+    margin: 8px 2px 0;
+  }
+  .channeling-tip {
+    font-size: 13px;
+    font-weight: 600;
+    line-height: 1.35;
+    color: var(--ink);
+  }
+  .curve .channeling-mark {
+    stroke: var(--notice);
+    stroke-width: 1.5;
+    stroke-dasharray: 2 3;
+  }
+
   .shot-details {
     display: grid;
     gap: 8px;
@@ -2999,6 +3046,13 @@ function paintHistoryList() {
       : `${Number(shot.seconds).toFixed(0)} s · ${volumeText} · ${verdict.label}`;
 
     button.append(mark, when, stats);
+    const channeling = DashboardLogic.channelingNote(shot);
+    if (channeling) {
+      const flags = document.createElement('span');
+      flags.className = 'shot-flags';
+      flags.append(channelingChip(channeling, false));
+      button.append(flags);
+    }
     const lines = DashboardLogic.shotDetailLines(shot);
     if (lines.length) {
       const extra = document.createElement('span');
@@ -3113,8 +3167,15 @@ function chartBlock(title, figure, klass, unit, guide, refClass) {
   const refLine = figure.refLine
     ? `<path class="ref${refClass ? ` ${refClass}` : ''}" d="${figure.refLine}"/>`
     : '';
+  const mark = figure.mark
+    ? `<line class="channeling-mark" x1="${figure.mark.x}" y1="${pad}" ` +
+      `x2="${figure.mark.x}" y2="${figure.base}"/>`
+    : '';
   const note = guide != null ? '9 bar guide' : `0–${formatScale(yMax)} ${unit}`;
-  const spoken = refLine ? `${title}, ${note}, with the reference` : `${title}, ${note}`;
+  let spoken = refLine ? `${title}, ${note}, with the reference` : `${title}, ${note}`;
+  if (figure.mark) {
+    spoken += `, possible channeling marked at ${figure.mark.t.toFixed(1)} s`;
+  }
   return `
     <div class="curve-label"><span>${title}</span><span>${note}</span></div>
     <svg class="curve" viewBox="0 0 ${width} ${height}" role="img"
@@ -3123,9 +3184,24 @@ function chartBlock(title, figure, klass, unit, guide, refClass) {
       ${guideLine}${refLine}
       ${figure.fill ? `<path class="${klass} fill" d="${figure.fill}"/>` : ''}
       ${figure.line ? `<path class="${klass} line" d="${figure.line}"/>` : ''}
-      ${dot}
+      ${dot}${mark}
     </svg>
     <div class="axis"><span>0 s</span><span>${secondsLabel(figure.end)}</span></div>`;
+}
+
+// The warning mark and words of the Possible channeling chip. The tip
+// goes in the title, and in full beside the chip on the shot detail.
+function channelingChip(note, withTime) {
+  const chip = document.createElement('span');
+  chip.className = 'channeling-chip';
+  chip.title = `${note.label}. ${note.tip}`;
+  chip.innerHTML =
+    '<svg class="channeling-icon" viewBox="0 0 14 14" aria-hidden="true">' +
+    '<path d="M7 1.6 L13 12.2 H1 Z"/><path d="M7 5.6 V8.4"/>' +
+    '<path d="M7 10.3 V10.4"/></svg>';
+  const words = withTime && note.when ? `${note.label} · ${note.when}` : note.label;
+  chip.append(document.createTextNode(words));
+  return chip;
 }
 
 function plottedSamples(shot) {
@@ -3207,16 +3283,20 @@ function paintShot(detail, shot, reference) {
   const refSamples = ref ? plottedSamples(ref) : [];
   const overlay = samples.length > 0 && refSamples.length > 0;
   const tMax = overlay ? DashboardLogic.shotChartsTMax(samples, refSamples) : null;
-  const figure = (key, peak, refPeak) => DashboardLogic.shotChart(samples, key, {
+  const channeling = DashboardLogic.channelingNote(shot);
+  const figure = (key, peak, refPeak, markAt) => DashboardLogic.shotChart(samples, key, {
     peak: peak,
     tMax: tMax,
     refSamples: overlay && refPeak !== undefined ? refSamples : null,
     refPeak: refPeak,
+    markAt: markAt,
   });
   let charts = '';
   if (samples.length) {
     charts = chartBlock(
-      'Head pressure', figure('head_bar', shot.peak_head_bar, ref && ref.peak_head_bar),
+      'Head pressure',
+      figure('head_bar', shot.peak_head_bar, ref && ref.peak_head_bar,
+        channeling ? channeling.at : null),
       'head', 'bar', 9,
     );
     if (samples.some(sample => typeof sample.boiler_bar === 'number')) {
@@ -3238,6 +3318,15 @@ function paintShot(detail, shot, reference) {
   if (ref) charts = referenceBlock(shot, ref, overlay) + charts;
   detail.dataset.shotId = String(shot.id);
   detail.innerHTML = `<div class="history-meta">${bits.join(' · ')}</div><div class="shot-charts">${charts}</div>`;
+  if (channeling) {
+    const flagged = document.createElement('p');
+    flagged.className = 'channeling-note';
+    const tip = document.createElement('span');
+    tip.className = 'channeling-tip';
+    tip.textContent = channeling.tip;
+    flagged.append(channelingChip(channeling, true), tip);
+    detail.querySelector('.history-meta').insertAdjacentElement('afterend', flagged);
+  }
   const notice = DashboardLogic.shotCalibrationHint(shot);
   if (notice) {
     const hint = document.createElement('p');
@@ -3282,7 +3371,9 @@ function paintShot(detail, shot, reference) {
   actions.className = 'shot-actions';
   actions.append(edit, mark);
   details.append(actions);
-  detail.querySelector('.history-meta').insertAdjacentElement('afterend', details);
+  const above = detail.querySelector('.channeling-note') ||
+    detail.querySelector('.history-meta');
+  above.insertAdjacentElement('afterend', details);
   bindShotShare(shot);
 }
 

@@ -162,7 +162,7 @@ class TestDashboardContrast:
         assert "fonts.googleapis.com" not in self.worker
         assert "fonts.gstatic.com" not in self.worker
         assert "/fonts/manrope.woff2" in self.worker
-        assert "espresso-shell-v110" in self.worker
+        assert "espresso-shell-v111" in self.worker
         assert "const REQUIRED = ['/', '/dashboard_logic.js'];" in self.worker
         assert self.worker.index("REQUIRED.map") < self.worker.index("skipWaiting")
         font = PAGE.parent / "fonts" / "manrope.woff2"
@@ -175,3 +175,16 @@ class TestDashboardContrast:
         ]
         assert sizes
         assert min(sizes) >= 11
+
+    def test_the_channeling_chip_and_mark_clear_contrast_in_both_schemes(self):
+        # Chip text is ink on the notice fill. The chip's edge and the curve
+        # mark are the notice colour on the card, held to 3:1 as non-text.
+        for tokens in (LIGHT, DARK):
+            assert contrast(tokens["ink"], tokens["notice-bg"]) >= 4.5
+            assert contrast(tokens["notice"], tokens["card"]) >= 3.0
+            assert contrast(tokens["notice"], tokens["bg"]) >= 3.0
+        chip = _rule(self.css, ".channeling-chip")
+        assert "color: var(--ink)" in chip
+        assert "background: var(--notice-bg)" in chip
+        assert "border: 1px solid var(--notice)" in chip
+        assert "stroke: var(--notice)" in _rule(self.css, ".curve .channeling-mark")

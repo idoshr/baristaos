@@ -2231,3 +2231,92 @@ class TestReferenceShot:
         assert "X-Espresso-Dashboard': '1'" in self.page
         assert "/reference`" in self.page
         assert "method: isReference ? 'DELETE' : 'POST'" in self.page
+
+
+class TestChannelingChip:
+    """Possible channeling (#149): the chip, its tip and the curve mark."""
+
+    page = (
+        Path(__file__).resolve().parents[1] / "web" / "static" / "index.html"
+    ).read_text(encoding="utf-8")
+
+    def test_a_flagged_shot_gets_the_chip_and_the_tip(self):
+        note = call(
+            "logic.channelingNote(%s)"
+            % json.dumps({"possible_channeling": True, "channeling_at": 18.33})
+        )
+        assert note == {
+            "label": "Possible channeling",
+            "tip": "Check puck prep: distribution, tamp and dose.",
+            "at": 18.33,
+            "when": "at 18.3 s",
+        }
+
+    def test_an_unflagged_or_old_payload_has_no_chip(self):
+        for shot in (
+            None,
+            {},
+            {"possible_channeling": False},
+            {"possible_channeling": "true", "channeling_at": 4},
+        ):
+            assert call("logic.channelingNote(%s)" % json.dumps(shot)) is None
+
+    def test_a_missing_or_bad_time_keeps_the_chip_without_it(self):
+        for at in (None, -1, "18"):
+            body = {"possible_channeling": True, "channeling_at": at}
+            note = call("logic.channelingNote(%s)" % json.dumps(body))
+            assert note["label"] == "Possible channeling"
+            assert note["at"] is None
+            assert note["when"] == ""
+
+    def test_the_head_chart_marks_the_moment(self):
+        samples = [
+            {"t": 0, "head_bar": 9},
+            {"t": 15, "head_bar": 9},
+            {"t": 30, "head_bar": 9},
+        ]
+        figure = call(
+            "logic.shotChart(%s, 'head_bar', {markAt: 15})" % json.dumps(samples)
+        )
+        # Half way across a 320 wide chart with 6 px of padding each side.
+        assert figure["mark"] == {"x": "160.0", "t": 15}
+        for at in ("null", "undefined", "-1", "31", "NaN"):
+            plain = call(
+                "logic.shotChart(%s, 'head_bar', {markAt: %s})"
+                % (json.dumps(samples), at)
+            )
+            assert plain["mark"] is None
+
+    def test_the_detail_and_the_history_row_show_the_chip(self):
+        page = self.page
+        paint = page[page.index("function paintShot(") :]
+        paint = paint[: paint.index("\n}\n")]
+        assert "DashboardLogic.channelingNote(shot)" in paint
+        assert "channelingChip(channeling, true)" in paint
+        assert "tip.textContent = channeling.tip;" in paint
+        assert "channeling ? channeling.at : null" in paint
+        row = page[page.index("function paintHistoryList(") :]
+        row = row[: row.index("\n}\n")]
+        assert "DashboardLogic.channelingNote(shot)" in row
+        assert "channelingChip(channeling, false)" in row
+        chart = page[page.index("function chartBlock(") :]
+        chart = chart[: chart.index("\n}\n")]
+        assert 'class="channeling-mark"' in chart
+        assert "possible channeling marked at" in chart
+
+    def test_the_chip_is_not_colour_alone_and_uses_the_notice_tokens(self):
+        page = self.page
+        chip = page[page.index("function channelingChip(") :]
+        chip = chip[: chip.index("\n}\n")]
+        # A warning mark and words, and the tip in the title.
+        assert 'class="channeling-icon"' in chip
+        assert "note.label" in chip
+        assert "chip.title = `${note.label}. ${note.tip}`;" in chip
+        rule = page[page.index("  .channeling-chip {") :]
+        rule = rule[: rule.index("}")]
+        assert "background: var(--notice-bg);" in rule
+        assert "border: 1px solid var(--notice);" in rule
+        assert "color: var(--ink);" in rule
+        mark = page[page.index("  .curve .channeling-mark {") :]
+        mark = mark[: mark.index("}")]
+        assert "stroke-dasharray" in mark

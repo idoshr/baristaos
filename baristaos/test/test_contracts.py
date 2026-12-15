@@ -618,6 +618,18 @@ class TestVisualizerContracts(unittest.TestCase):
         refused = client.post("/api/visualizer", json={"token": ""}, headers=header)
         self.assertEqual(refused.status_code, 400)
         jsonschema.validate(refused.get_json(), declared("post", "400"))
+        for headers, where in (
+            (header, {"REMOTE_ADDR": "192.168.1.20"}),
+            (dict(header, **{"X-Forwarded-Proto": "http"}), {}),
+        ):
+            in_clear = client.post(
+                "/api/visualizer",
+                json={"token": "abc123"},
+                headers=headers,
+                environ_base=where,
+            )
+            self.assertEqual(in_clear.status_code, 403)
+            jsonschema.validate(in_clear.get_json(), declared("post", "403"))
 
     def test_the_file_matches_its_schema_and_never_has_samples(self):
         server = self._server()

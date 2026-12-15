@@ -1911,6 +1911,20 @@
   .visualizer-form .visualizer-note { margin: 0; font-size: 13px; font-weight: 600; line-height: 1.35; color: var(--mute); }
   .visualizer-form > * { grid-column: 1 / -1; }
   #visualizer-buttons .shot-edit { margin: 0 8px 0 0; min-height: 36px; }
+  /* Over plain HTTP from another device: how to add the account privately. */
+  .visualizer-private small { line-height: 1.35; }
+  .visualizer-command {
+    display: block;
+    margin-top: 8px;
+    padding: 8px 10px;
+    border-radius: 8px;
+    background: var(--bg);
+    color: var(--ink);
+    font: 600 12.5px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    overflow-wrap: anywhere;
+    user-select: all;
+    -webkit-user-select: all;
+  }
 
   .history-meta {
     font-size: 12px;
@@ -2640,6 +2654,7 @@
     <div class="settings-label" id="visualizer-label">Visualizer</div>
     <div class="settings-card" id="visualizer-card" role="group" aria-labelledby="visualizer-label">
       <div class="settings-row"><span class="grow"><b id="visualizer-title">Not set up</b><small id="visualizer-detail">Add your visualizer.coffee account to upload shots from the history.</small></span></div>
+      <div class="settings-row visualizer-private" id="visualizer-private" hidden><span class="grow"><small id="visualizer-private-detail"></small><code class="visualizer-command" id="visualizer-private-command"></code></span></div>
       <div class="settings-row bean-add-row" id="visualizer-buttons" hidden>
         <button type="button" class="shot-edit" id="visualizer-change">Change</button>
         <button type="button" class="shot-edit" id="visualizer-remove">Remove</button>
@@ -3796,7 +3811,8 @@ const visualizerConfirmQueue = [];
 // then stays out of sight until the next load, rather than throwing.
 function visualizerLogicReady() {
   return ['visualizerOutcome', 'visualizerSuspectConfirm', 'visualizerSettingsText',
-    'visualizerAccountBody', 'visualizerUploadBody', 'visualizerFileUrl']
+    'visualizerAccountBody', 'visualizerUploadBody', 'visualizerFileUrl',
+    'visualizerPrivateLinkText']
     .every(name => typeof DashboardLogic[name] === 'function');
 }
 
@@ -5340,10 +5356,22 @@ function paintVisualizerSettings() {
   const text = DashboardLogic.visualizerSettingsText(visualizerConfigured);
   document.getElementById('visualizer-title').textContent = text.title;
   document.getElementById('visualizer-detail').textContent = text.detail;
-  const showForm = !visualizerConfigured || visualizerFormOpen;
+  // Over plain HTTP from another device the password would cross the
+  // Wi-Fi in clear, and the Pi refuses it anyway, so the form isn't offered:
+  // the section says how to get a private link instead. HTTPS and the Pi's
+  // own address (an SSH tunnel's localhost) are secure contexts.
+  const privateLink = window.isSecureContext === true;
+  const showForm = privateLink && (!visualizerConfigured || visualizerFormOpen);
   document.getElementById('visualizer-form').hidden = !showForm;
-  document.getElementById('visualizer-buttons').hidden = showForm;
+  document.getElementById('visualizer-buttons').hidden = showForm || !visualizerConfigured;
+  document.getElementById('visualizer-change').hidden = !privateLink;
   document.getElementById('visualizer-cancel').hidden = !visualizerConfigured;
+  document.getElementById('visualizer-private').hidden = privateLink;
+  if (!privateLink) {
+    const link = DashboardLogic.visualizerPrivateLinkText(location.hostname, location.port);
+    document.getElementById('visualizer-private-detail').textContent = link.detail;
+    document.getElementById('visualizer-private-command').textContent = link.command;
+  }
 }
 
 function resetVisualizerForm(open) {
@@ -5400,6 +5428,14 @@ async function saveVisualizerAccount(event) {
     }
     if (res.status === 400 && answer && typeof answer.error === 'string') {
       showVisualizerError(answer.error, answer.field);
+      return;
+    }
+    if (res.status === 403 && answer && typeof answer.error === 'string') {
+      // Not a private link after all, such as HTTPS to a proxy that isn't
+      // on the Pi. Trying again from here won't help, so the secret goes.
+      form.elements.password.value = '';
+      form.elements.token.value = '';
+      showVisualizerError(answer.error);
       return;
     }
     showVisualizerError("Couldn't save the account. Try again.");

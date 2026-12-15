@@ -859,6 +859,23 @@ password, or paste a token instead (it needs the `upload` or `write`
 scope, and a Visualizer token lasts a week). **Remove** deletes the
 account from the Pi.
 
+The Pi takes the account only over a link nobody else on the Wi-Fi can
+read: HTTPS, or from the Pi itself. The dashboard is plain HTTP, so a
+phone or laptop that opens it at the Pi's address sees how to do that
+instead of the form. From a computer, open an SSH tunnel to the Pi:
+
+```bash
+ssh -L 8080:localhost:8080 <user>@raspberrypi.local
+```
+
+Then open <http://localhost:8080> on that computer and save the account
+there. A browser on the Pi itself works too. A reverse proxy on the Pi
+must serve HTTPS: a request whose `X-Forwarded-Proto` or `Forwarded`
+header says it came over plain HTTP is refused. Those headers can only
+refuse a request, so another device can't get in by sending one. Only
+saving sends a secret, so **Remove**, uploading and the file work from
+any device.
+
 The account lives in `VISUALIZER_STATE` (default
 `~/.baristaos/visualizer.json`, `~/.baristaos/sim_visualizer.json` for
 the simulator). It can't be a state file or a flow or pressure
@@ -924,7 +941,8 @@ refusal before the upload answers `409`, a failed upload `502` (or `504`
 for a timeout), each with `error` and `reason`. `POST /api/visualizer` with
 `{"email", "password"}` or `{"token"}` saves the account, and `DELETE` on
 the same path removes it. The writes need the `X-Espresso-Dashboard: 1`
-header.
+header, and a save that isn't over HTTPS or from the Pi itself answers
+`403`.
 
 ### Water Tank
 
@@ -985,6 +1003,9 @@ flow sensor itself stays a simple pulse counter.
 Disable it with `WEB_ENABLE=False`. The server binds to all interfaces by
 default and has no authentication — keep it on a trusted home network, or set
 `WEB_HOST=127.0.0.1` and reach it through a reverse proxy or SSH tunnel.
+Either way, a Visualizer account is saved only over HTTPS or from the Pi
+itself, so it never crosses the network in clear (see
+[Share to Visualizer](#share-to-visualizer)).
 
 ## Troubleshooting
 

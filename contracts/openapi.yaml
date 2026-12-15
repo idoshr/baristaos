@@ -390,7 +390,12 @@ paths:
       description: >-
         An email and password (HTTP Basic), or a token Visualizer issued with
         the upload or write scope. They are not checked with Visualizer
-        here; the first upload says whether they work.
+        here; the first upload says whether they work. Taken only over a
+        link nobody else on the network can read: HTTPS, or a client on the
+        Pi itself, which is where an SSH tunnel or a proxy on the Pi arrives
+        from. Plain HTTP from another device is refused, and so is a request
+        whose X-Forwarded-Proto or Forwarded header says a proxy took it over
+        plain HTTP. Those headers can only refuse a request, never let one in.
       parameters:
         - $ref: "#/components/parameters/DashboardHeader"
       requestBody:
@@ -413,11 +418,13 @@ paths:
               schema:
                 $ref: "#/components/schemas/BeanError"
         "403":
-          $ref: "#/components/responses/MissingHeader"
+          $ref: "#/components/responses/VisualizerNotPrivate"
         "503":
           $ref: "#/components/responses/VisualizerNotSaved"
     delete:
       summary: Forget the Visualizer account. Nothing saved is fine.
+      description: >-
+        Works from any device: removing the account sends no secret.
       parameters:
         - $ref: "#/components/parameters/DashboardHeader"
       responses:
@@ -483,6 +490,16 @@ components:
         application/json:
           schema:
             $ref: "#/components/schemas/VisualizerError"
+    VisualizerNotPrivate:
+      description: >-
+        The X-Espresso-Dashboard header is missing, or the account would have
+        crossed the network in clear: plain HTTP from another device, or a
+        proxy that says it took the request over plain HTTP. Nothing was
+        saved. error is a sentence the dashboard can show as it is.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/BeanError"
     VisualizerNotSaved:
       description: >-
         The account file could not be written or removed, and the previous

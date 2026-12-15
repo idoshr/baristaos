@@ -1794,6 +1794,29 @@
     };
   }
 
+  // The Pi takes an account only over HTTPS or from the Pi itself, so the
+  // password never crosses the Wi-Fi in clear. A page that came over plain
+  // HTTP from another device says how to get a private link instead: an SSH
+  // tunnel from a computer. hostname and port are the page's own. A port
+  // below 1024 needs root on the computer, so the tunnel uses 8080 there.
+  function visualizerPrivateLinkText(hostname, port) {
+    const given = /^[0-9]{1,5}$/.test(String(port || "")) ? Number(port) : 0;
+    const remote = given >= 1 && given <= 65535 ? given : 80;
+    const local = remote < 1024 ? 8080 : remote;
+    let host = typeof hostname === "string" ? hostname : "";
+    if (host.charAt(0) === "[" && host.charAt(host.length - 1) === "]") {
+      host = host.slice(1, -1);
+    }
+    if (!/^[A-Za-z0-9.:-]{1,253}$/.test(host)) host = "<pi>";
+    return {
+      detail:
+        "To keep your password off the Wi-Fi, add or change the account over " +
+        "HTTPS or from the Pi itself. From a computer, open a tunnel with the " +
+        "line below, then go to http://localhost:" + local + ".",
+      command: "ssh -L " + local + ":localhost:" + remote + " <user>@" + host,
+    };
+  }
+
   // The body of POST /api/visualizer, or the first field to fix.
   function visualizerAccountBody(method, values) {
     const raw = values || {};
@@ -1923,6 +1946,7 @@
     visualizerFileUrl: visualizerFileUrl,
     visualizerSettingsText: visualizerSettingsText,
     visualizerAccountBody: visualizerAccountBody,
+    visualizerPrivateLinkText: visualizerPrivateLinkText,
     bagFormBody: bagFormBody,
     shotCalibrationHint: shotCalibrationHint,
     nowCalibrationHint: nowCalibrationHint,

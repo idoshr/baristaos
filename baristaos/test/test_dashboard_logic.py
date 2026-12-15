@@ -2844,6 +2844,25 @@ class TestVisualizerOutcome:
         assert saved["title"] == "Account saved"
         assert "@" not in saved["detail"]
 
+    def test_over_plain_http_settings_says_how_to_get_a_private_link(self):
+        text = call("logic.visualizerPrivateLinkText('192.168.1.50', '8080')")
+        assert text["command"] == "ssh -L 8080:localhost:8080 <user>@192.168.1.50"
+        assert "http://localhost:8080." in text["detail"]
+        assert "off the Wi-Fi" in text["detail"]
+        assert "HTTPS" in text["detail"]
+        # Port 80 needs root on the computer, so the tunnel ends on 8080.
+        text = call("logic.visualizerPrivateLinkText('raspberrypi.local', '')")
+        assert text["command"] == "ssh -L 8080:localhost:80 <user>@raspberrypi.local"
+        assert "http://localhost:8080." in text["detail"]
+        text = call("logic.visualizerPrivateLinkText('[fd00::5]', '5000')")
+        assert text["command"] == "ssh -L 5000:localhost:5000 <user>@fd00::5"
+        # Anything odd in the address is left out rather than repeated.
+        for host in ("'a b'", "'x;rm -rf /'", "undefined", "''"):
+            command = call(f"logic.visualizerPrivateLinkText({host}, '70000')")[
+                "command"
+            ]
+            assert command == "ssh -L 8080:localhost:80 <user>@<pi>"
+
 
 class TestVisualizerPage:
     """The button, the Settings section and the panel, as shipped."""
@@ -2907,6 +2926,35 @@ class TestVisualizerPage:
         body = self.page[start:]
         return body[: body.index("\n}\n")]
 
+    def test_the_account_form_is_offered_only_over_a_private_link(self):
+        # Over plain HTTP from another device the password would cross the
+        # Wi-Fi in clear, so the form stays hidden and Settings says how to
+        # get a private link. Remove sends no secret and stays.
+        paint = self._function("function paintVisualizerSettings(")
+        assert "const privateLink = window.isSecureContext === true;" in paint
+        assert (
+            "const showForm = privateLink && (!visualizerConfigured || "
+            "visualizerFormOpen);" in paint
+        )
+        assert "getElementById('visualizer-change').hidden = !privateLink;" in paint
+        assert "getElementById('visualizer-private').hidden = privateLink;" in paint
+        assert (
+            "DashboardLogic.visualizerPrivateLinkText(location.hostname, "
+            "location.port)" in paint
+        )
+        assert "innerHTML" not in paint
+        card = self.page[self.page.index('id="visualizer-card"') :]
+        card = card[: card.index('id="visualizer-form"')]
+        assert 'id="visualizer-private" hidden' in card
+        assert 'id="visualizer-remove"' in card
+        # A refusal from the Pi is shown, and the typed secret is dropped.
+        save = self._function("async function saveVisualizerAccount(")
+        refused = save[save.index("if (res.status === 403") :]
+        refused = refused[: refused.index("return;")]
+        assert "form.elements.password.value = '';" in refused
+        assert "form.elements.token.value = '';" in refused
+        assert "showVisualizerError(answer.error);" in refused
+
     def test_a_stale_cached_logic_module_hides_visualizer(self):
         # Just after an update, the cached dashboard_logic.js can be the old
         # one. The button and the section stay hidden rather than throwing.
@@ -2918,6 +2966,7 @@ class TestVisualizerPage:
             "visualizerAccountBody",
             "visualizerUploadBody",
             "visualizerFileUrl",
+            "visualizerPrivateLinkText",
         ):
             assert f"'{name}'" in ready
         bind = self._function("function bindVisualizerShare(")

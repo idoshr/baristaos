@@ -884,6 +884,128 @@ class TestSettingsRoutes(ServerTestCase):
         )
         self.assertEqual(self.mock.requests, [])
 
+    def test_an_account_from_another_device_over_plain_http_is_refused(self):
+        lan = {"REMOTE_ADDR": "192.168.1.20"}
+        with captured() as output:
+            refused = [
+                self.http.post(
+                    "/api/visualizer", json=body, headers=HEADER, environ_base=where
+                )
+                for body in ({"email": EMAIL, "password": PASSWORD}, {"token": TOKEN})
+                for where in (
+                    lan,
+                    {"REMOTE_ADDR": "::ffff:192.168.1.20"},
+                    {"REMOTE_ADDR": "fe80::1%wlan0"},
+                    {"REMOTE_ADDR": "192.168.1.20:5000"},
+                    {"REMOTE_ADDR": ""},
+                )
+            ]
+        for response in refused:
+            self.assertEqual(response.status_code, 403)
+            self.assertIn("SSH tunnel", response.get_json()["error"])
+            self.assertIn("Nothing was saved", response.get_json()["error"])
+            self.assertAnswerHasNoSecret(response)
+        self.assertNoSecret(output["all"])
+        self.assertNotIn(EMAIL, output["all"])
+        self.assertFalse(self.settings_path.exists())
+        self.assertFalse(self.settings_path.parent.exists())
+        self.assertEqual(
+            self.http.get("/api/visualizer").get_json(), {"configured": False}
+        )
+
+    def test_an_account_saved_on_the_pi_or_over_https_is_taken(self):
+        for where in ("127.0.0.1", "127.0.1.1", "::1", "::ffff:127.0.0.1"):
+            with self.subTest(where=where):
+                self.save_account_from({"REMOTE_ADDR": where})
+        secure = self.server.app.test_client()
+        response = secure.post(
+            "/api/visualizer",
+            json={"token": TOKEN},
+            headers=HEADER,
+            base_url="https://raspberrypi.local",
+            environ_base={"REMOTE_ADDR": "192.168.1.20"},
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.get_json(), {"configured": True})
+        self.assertEqual(_mode(self.settings_path), 0o600)
+
+    def save_account_from(self, where):
+        self.http.delete("/api/visualizer", headers=HEADER)
+        response = self.http.post(
+            "/api/visualizer", json={"token": TOKEN}, headers=HEADER, environ_base=where
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(self.settings_path.exists())
+
+    def test_a_proxy_that_took_it_in_clear_is_refused(self):
+        for headers in (
+            {"X-Forwarded-Proto": "http"},
+            {"X-Forwarded-Proto": "http, https"},
+            {"X-Forwarded-Proto": "HTTP"},
+            {"X-Forwarded-Proto": ""},
+            {"Forwarded": "for=192.168.1.20;proto=http"},
+            {"Forwarded": 'for=10.0.0.2;proto="https", for=192.168.1.20;proto=http'},
+            {"X-Forwarded-Proto": "https", "Forwarded": "proto=http"},
+        ):
+            with self.subTest(headers=headers):
+                for client_kwargs in ({}, {"base_url": "https://raspberrypi.local"}):
+                    response = self.http.post(
+                        "/api/visualizer",
+                        json={"token": TOKEN},
+                        headers=dict(HEADER, **headers),
+                        **client_kwargs,
+                    )
+                    self.assertEqual(response.status_code, 403)
+                    self.assertIn("SSH tunnel", response.get_json()["error"])
+        self.assertFalse(self.settings_path.exists())
+        for headers in (
+            {"X-Forwarded-Proto": "https"},
+            {"X-Forwarded-Proto": "https, HTTPS"},
+            {"Forwarded": "for=192.168.1.20;proto=https;by=127.0.0.1"},
+            {"Forwarded": "for=192.168.1.20"},
+        ):
+            with self.subTest(headers=headers):
+                response = self.http.post(
+                    "/api/visualizer",
+                    json={"token": TOKEN},
+                    headers=dict(HEADER, **headers),
+                )
+                self.assertEqual(response.status_code, 200)
+
+    def test_a_header_never_opens_the_way_from_another_device(self):
+        for headers in (
+            {"X-Forwarded-Proto": "https"},
+            {"Forwarded": "for=127.0.0.1;proto=https"},
+            {"X-Forwarded-For": "127.0.0.1", "X-Real-IP": "127.0.0.1"},
+            {"Host": "localhost:8080"},
+        ):
+            with self.subTest(headers=headers):
+                response = self.http.post(
+                    "/api/visualizer",
+                    json={"token": TOKEN},
+                    headers=dict(HEADER, **headers),
+                    environ_base={"REMOTE_ADDR": "192.168.1.20"},
+                )
+                self.assertEqual(response.status_code, 403)
+        self.assertFalse(self.settings_path.exists())
+
+    def test_the_rest_still_works_from_another_device(self):
+        """Only saving sends a secret, so only saving needs a private link."""
+        self.save_account()
+        lan = self.server.app.test_client()
+        lan.environ_base["REMOTE_ADDR"] = "192.168.1.20"
+        self.assertEqual(lan.get("/api/visualizer").get_json(), {"configured": True})
+        self.assertEqual(lan.get("/api/shots/76/visualizer").status_code, 200)
+        missing = lan.post("/api/visualizer", json={"token": TOKEN})
+        self.assertEqual(missing.get_json(), {"error": "missing dashboard header"})
+        with captured():
+            uploaded = lan.post("/api/shots/76/visualizer", json={}, headers=HEADER)
+        self.assertEqual(uploaded.status_code, 200)
+        self.assertEqual(len(self.mock.requests), 1)
+        removed = lan.delete("/api/visualizer", headers=HEADER)
+        self.assertEqual(removed.get_json(), {"configured": False})
+        self.assertFalse(self.settings_path.exists())
+
     def test_a_bad_account_is_refused_without_echoing_it(self):
         for body in (
             {"email": "not-an-email", "password": PASSWORD},

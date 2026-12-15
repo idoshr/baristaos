@@ -1,7 +1,9 @@
 """Small Flask web dashboard exposing live machine status over the local network."""
+import ipaddress
 import math
 import mimetypes
 import os
+import re
 import threading
 from time import localtime, monotonic
 from typing import Optional
@@ -535,9 +537,17 @@ class StatusServer:
         return jsonify(self.visualizer.public())
 
     def _save_visualizer_settings(self):
-        """Save an email and password, or a token, replacing any saved one."""
+        """Save an email and password, or a token, replacing any saved one.
+
+        Only over a link nobody else on the network can read: HTTPS, or a
+        client on the Pi itself, which is where an SSH tunnel or a proxy
+        running on the Pi arrives from. Plain HTTP from another device is
+        refused, so the account is never set up in clear over the Wi-Fi.
+        """
         if request.headers.get("X-Espresso-Dashboard") != "1":
             return jsonify({"error": "missing dashboard header"}), 403
+        if not _private_connection():
+            return jsonify({"error": _PRIVATE_CONNECTION_NEEDED}), 403
         body = request.get_json(silent=True)
         try:
             credentials = credentials_from_body(body)
@@ -1176,6 +1186,44 @@ _VISUALIZER_REFUSALS = {
 def _visualizer_refusal(reason: str):
     status, message = _VISUALIZER_REFUSALS[reason]
     return jsonify({"error": message, "reason": reason}), status
+
+
+_PRIVATE_CONNECTION_NEEDED = (
+    "To keep your password off the Wi-Fi, the Pi takes a Visualizer account "
+    "only over HTTPS or from the Pi itself, such as through an SSH tunnel. "
+    "Nothing was saved."
+)
+
+_FORWARDED_PROTO = re.compile(r"proto\s*=\s*\"?([^;,\"\s]*)", re.IGNORECASE)
+
+
+def _private_connection() -> bool:
+    """Whether nobody on the network can read this request on its way here.
+
+    True over HTTPS, or for a client on the Pi itself: loopback never
+    leaves the Pi, and an SSH tunnel or a proxy on the Pi arrives from it.
+    A proxy can still have taken the request in clear, so a forwarding
+    header saying so refuses it. A header is trusted only to refuse: one a
+    client sets for itself can't open the way.
+    """
+    schemes = [
+        part.strip().lower()
+        for value in request.headers.getlist("X-Forwarded-Proto")
+        for part in value.split(",")
+    ]
+    for value in request.headers.getlist("Forwarded"):
+        schemes.extend(scheme.lower() for scheme in _FORWARDED_PROTO.findall(value))
+    if any(scheme != "https" for scheme in schemes):
+        return False
+    if request.is_secure:
+        return True
+    try:
+        address = ipaddress.ip_address(request.remote_addr or "")
+    except ValueError:
+        return False
+    if isinstance(address, ipaddress.IPv6Address) and address.ipv4_mapped:
+        return address.ipv4_mapped.is_loopback
+    return address.is_loopback
 
 
 def _parse_limit(raw: Optional[str]):

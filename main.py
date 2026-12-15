@@ -143,9 +143,10 @@ def build_web_server(sim=False):
     so two tank or shot-history writers never share a file. A second call
     with a different WEB_HOST, WEB_PORT, SHOT_HISTORY_MAX or
     REFERENCE_SHOTS_STATE raises ``ValueError`` rather than quietly returning
-    a server without them, and so does a call whose reference file another
-    open server already writes. Once that server's stores are closed (the
-    app shut down), a call builds a new one.
+    a server without them. So does a reference file that is one of the state
+    files, this server's or another open one's: a reference write would
+    replace it. Once that server's stores are closed (the app shut down), a
+    call builds a new one.
     """
     # Parse settings before anything opens a file or starts a writer.
     host = os.environ.get("WEB_HOST", "0.0.0.0")
@@ -153,7 +154,7 @@ def build_web_server(sim=False):
     max_shots = _shot_history_max()
     profile_path, tank_path, shot_path = _state_paths(sim)
     reference_path = _reference_path(sim)
-    reference_file = _reference_file(reference_path)
+    reference_file = _state_file(reference_path)
     key = tuple(
         os.path.abspath(os.path.expanduser(path))
         for path in (profile_path, tank_path, shot_path)
@@ -168,7 +169,7 @@ def build_web_server(sim=False):
             cached.host,
             cached.port,
             _server_max_shots(cached),
-            _reference_file(cached.references.state_path),
+            _state_file(cached.references.state_path),
         )
         if wanted != held:
             raise ValueError(
@@ -177,13 +178,30 @@ def build_web_server(sim=False):
                 f"{held}, not {wanted}"
             )
         return cached
-    # One writer per reference file, even for servers on other shot files.
+    # One writer per file: the reference file is no other store's file, and
+    # no other open dashboard's reference file is one of this one's files.
+    own = [_state_file(path) for path in (profile_path, tank_path, shot_path)]
+    if reference_file is not None and reference_file in own:
+        raise ValueError(
+            f"REFERENCE_SHOTS_STATE {reference_file} is also a state file "
+            "of this dashboard"
+        )
     for other in _web_servers.values():
-        held_file = _reference_file(other.references.state_path)
-        if reference_file is not None and held_file == reference_file:
+        other_reference = _state_file(other.references.state_path)
+        other_files = {
+            _state_file(store.state_path)
+            for store in (other.profiles, other.tank, other.shot_history)
+        }
+        if reference_file is not None and (
+            reference_file == other_reference or reference_file in other_files
+        ):
             raise ValueError(
                 f"REFERENCE_SHOTS_STATE {reference_file} is already open "
                 "by a dashboard on other state files"
+            )
+        if other_reference is not None and other_reference in own:
+            raise ValueError(
+                f"{other_reference} is the reference file of an open dashboard"
             )
     profiles = MachineProfileStore(
         state_path=profile_path,
@@ -213,9 +231,9 @@ def build_web_server(sim=False):
     return server
 
 
-def _reference_file(path: Optional[str]) -> Optional[str]:
-    """The reference file as one name, or None when it is kept in memory."""
-    return os.path.abspath(expand_state_path(path)) if path else None
+def _state_file(path: Optional[str]) -> Optional[str]:
+    """A state file as one name, links resolved. None when kept in memory."""
+    return os.path.realpath(expand_state_path(path)) if path else None
 
 
 def _web_server_is_closed(server: StatusServer) -> bool:

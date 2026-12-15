@@ -20,13 +20,22 @@ same as the shot log, and an unreadable file is kept aside, not overwritten.
 
 import re
 import threading
+import time
 from typing import Callable, Dict, Iterable, Optional
 
-from baristaos.json_store import atomic_write_json, load_json, load_with_backup
+from baristaos.json_store import (
+    atomic_write_json,
+    load_json,
+    load_with_backup,
+    quarantine,
+)
 from baristaos.state_home import expand_state_path
 
 DEFAULT_STATE_PATH = "~/.baristaos/reference_shots.json"
 FILE_VERSION = 1
+# A write that failed is tried again on a read this long after, not on every
+# read: /api/status reads the references, and a slow disk must not hold it.
+RETRY_SECONDS = 30.0
 
 # Shot id -> that shot's bean, or None when it has none. Ids the shot log
 # no longer keeps are left out of the result.
@@ -103,9 +112,10 @@ class ReferenceShots:
         self._beans: Dict[str, int] = {}
         self._default: Optional[int] = None
         self._live_overlay = True
-        # The file may not match memory: a write failed. The next read
-        # writes memory out again.
+        # The file may not match memory: a write failed. A read after
+        # _retry_at writes memory out again.
         self._unsaved = False
+        self._retry_at = 0.0
         if self.state_path:
             loaded = load_with_backup(self.state_path, _parse)
             if loaded is not None:
@@ -119,7 +129,7 @@ class ReferenceShots:
         ``kept`` gives the bean of each shot the log still has. A reference
         to a shot that fell off the log, or that now carries another bean,
         is dropped and the file is rewritten. A failed write is logged once
-        and tried again on each read until it succeeds.
+        and tried again every ``RETRY_SECONDS`` until it succeeds.
         """
         with self._lock:
             ids = set(self._beans.values())
@@ -137,12 +147,14 @@ class ReferenceShots:
             ):
                 self._default = None
                 changed = True
-            if changed or self._unsaved:
+            due = self._unsaved and time.monotonic() >= self._retry_at
+            if changed or due:
                 retrying = self._unsaved
                 try:
                     self._save_locked()
                 except ReferenceSaveError as error:
                     self._unsaved = True
+                    self._retry_at = time.monotonic() + RETRY_SECONDS
                     if not retrying:
                         print(error)
             return self._payload_locked()
@@ -201,7 +213,8 @@ class ReferenceShots:
         the change, it stands (a restart would load it anyway) and only the
         failed sync is logged. Holding the previous references, they are put
         back and the error raised. Unreadable, the previous references are
-        put back and written again on the next read.
+        put back and written again on the next read; a file that is not JSON
+        is kept aside first, so that write does not rotate it into ``.bak``.
         """
         try:
             self._save_locked()
@@ -213,6 +226,7 @@ class ReferenceShots:
             self._beans, self._default, self._live_overlay = before
             if stored is None:
                 self._unsaved = True
+                self._retry_at = 0.0
             raise
 
     def _file_holds_locked(self) -> Optional[bool]:
@@ -225,7 +239,14 @@ class ReferenceShots:
             return load_json(self.state_path) == payload
         except FileNotFoundError:
             return False
-        except (OSError, ValueError):
+        except ValueError as error:
+            print(f"Unreadable reference shots {self.state_path}: {error}")
+            try:
+                print(f"Preserved them as {quarantine(self.state_path)}")
+            except OSError as move_error:
+                print(f"Could not preserve {self.state_path}: {move_error}")
+            return None
+        except OSError:
             return None
 
     def _payload_locked(self) -> dict:

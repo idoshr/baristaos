@@ -2175,6 +2175,27 @@ class TestReferenceShot:
         assert "err.status === 404" in loader
         assert "entry.retryAt = Date.now() + Math.min(30000," in loader
         assert "error.status = res.status;" in page
+        # It never paints mid-refresh, when liveCurve may still be the last shot.
+        assert (
+            "if (liveRef === entry && entry.samples.length) repaintHeroCurve();"
+            in loader
+        )
+        assert (
+            "if (!heroRefreshing) paintHeroCurve(machineState, heroShotActive);" in page
+        )
+        assert hero.index("heroRefreshing = true;") < hero.index("syncLiveReference();")
+        assert "heroRefreshing = false;" in hero[hero.index("finally") :]
+
+    def test_the_shot_detail_waits_only_briefly_for_its_reference(self):
+        page = self.page
+        show = page[page.index("async function showShot") :]
+        show = show[: show.index("\n}\n")]
+        assert "const REFERENCE_WAIT_MS = 300;" in page
+        assert "await Promise.race([pending, waited])" in show
+        assert "paintShot(detail, shot, reference || null);" in show
+        # The late reference is drawn in, unless the shot is being edited.
+        late = show[show.index("const late = await pending;") :]
+        assert "!editing" in late and "paintShot(detail, shot, late);" in late
 
     def test_an_open_edit_is_not_repainted_for_a_reference(self):
         page = self.page

@@ -3025,6 +3025,10 @@ function toggleShot(id) {
   if (selectedShotId != null) showShot(selectedShotId, true);
 }
 
+// How long the shot detail waits for an unread reference before it paints
+// the shot without one.
+const REFERENCE_WAIT_MS = 300;
+
 async function showShot(id, scroll) {
   const detail = document.getElementById('shot-sheet');
   if (!detail) return;
@@ -3049,10 +3053,20 @@ async function showShot(id, scroll) {
   try {
     const shot = await loadShot(id);
     if (token !== shotLoadToken || selectedShotId !== id) return;
-    const reference = await referenceShotFor(shot);
+    // The reference is extra: a slow read must not hold up the shot. Paint
+    // without it after a short wait, and draw it in when it arrives.
+    const pending = referenceShotFor(shot);
+    const waited = new Promise(resolve => setTimeout(resolve, REFERENCE_WAIT_MS));
+    const reference = await Promise.race([pending, waited]);
     if (token !== shotLoadToken || selectedShotId !== id) return;
-    paintShot(detail, shot, reference);
+    paintShot(detail, shot, reference || null);
     if (scroll) revealShot(detail);
+    if (reference !== undefined) return;
+    const late = await pending;
+    const editing = detail.querySelector('.shot-form');
+    if (late && !editing && token === shotLoadToken && selectedShotId === id) {
+      paintShot(detail, shot, late);
+    }
   } catch (err) {
     if (token !== shotLoadToken || selectedShotId !== id) return;
     delete detail.dataset.shotId;
@@ -4294,6 +4308,13 @@ let lastCurve = { id: null, samples: [] };
 // longer has is not asked for again; a read that failed is, after a pause.
 let liveRef = { id: null, samples: [], done: true, loading: false, failures: 0, retryAt: 0 };
 let heroShotActive = false;
+// While a refresh runs, liveCurve can still hold the last shot's samples:
+// a paint then would show them as this shot. The refresh paints at its end.
+let heroRefreshing = false;
+
+function repaintHeroCurve() {
+  if (!heroRefreshing) paintHeroCurve(machineState, heroShotActive);
+}
 
 function syncLiveReference() {
   const wanted = DashboardLogic.liveReferenceId(references, shotMemory.last_bean);
@@ -4324,7 +4345,7 @@ async function loadLiveReference(entry) {
   } finally {
     entry.loading = false;
   }
-  if (liveRef === entry && entry.samples.length) paintHeroCurve(machineState, heroShotActive);
+  if (liveRef === entry && entry.samples.length) repaintHeroCurve();
 }
 
 function paintHeroCurve(machine, shotActive) {
@@ -4375,6 +4396,7 @@ async function refreshHeroCurve(data) {
     machine, headBar(data && data.pressure)
   ).showShot;
   heroShotActive = shotActive;
+  heroRefreshing = true;
   try {
     if (shotActive) {
       syncLiveReference();
@@ -4409,6 +4431,8 @@ async function refreshHeroCurve(data) {
     }
   } catch (err) {
     console.warn('hero curve:', err);
+  } finally {
+    heroRefreshing = false;
   }
   paintHeroCurve(machine, shotActive);
 }
@@ -4426,7 +4450,7 @@ document.getElementById('live-ref-switch').addEventListener('click', async () =>
     if (!res.ok) throw new Error(res.status);
     applyReferences(await res.json());
     if (heroShotActive) syncLiveReference();
-    paintHeroCurve(machineState, heroShotActive);
+    repaintHeroCurve();
   } catch (err) {
     showToast('Could not save this setting.');
   }

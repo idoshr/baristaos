@@ -3,12 +3,14 @@
 import json
 import os
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
 
 from baristaos.reference_shots import (
     DEFAULT_STATE_PATH,
+    RETRY_SECONDS,
     ReferenceSaveError,
     ReferenceShots,
     bean_key,
@@ -248,19 +250,53 @@ class TestReferenceStore(unittest.TestCase):
         self.assertEqual(public["beans"], {"kenya": 76})
         self.assertEqual(self._disk()["beans"], {"kenya": 76})
 
-    def test_a_failing_disk_is_logged_once_while_reads_retry(self):
+    def test_a_failing_disk_is_logged_once_and_retried_at_a_pace(self):
+        # /api/status reads the references: it must not wait on a slow disk
+        # every time, only every RETRY_SECONDS.
         store = ReferenceShots(state_path=self.path)
         store.set(76, "Kenya")
+        clock = [1000.0]
         with mock.patch(
             "baristaos.reference_shots.atomic_write_json",
             side_effect=OSError("read-only"),
-        ) as write, mock.patch("builtins.print") as printed:
+        ) as write, mock.patch("builtins.print") as printed, mock.patch(
+            "baristaos.reference_shots.time.monotonic", side_effect=lambda: clock[0]
+        ):
             for _ in range(3):
                 store.public(_kept({}))
-        self.assertEqual(write.call_count, 3)
+            self.assertEqual(write.call_count, 1)
+            clock[0] += RETRY_SECONDS
+            store.public(_kept({}))
+            self.assertEqual(write.call_count, 2)
         self.assertEqual(printed.call_count, 1)
-        store.public(_kept({}))
+        self.assertEqual(self._disk()["beans"], {"kenya": 76})
+        with mock.patch(
+            "baristaos.reference_shots.time.monotonic",
+            return_value=clock[0] + RETRY_SECONDS,
+        ):
+            store.public(_kept({}))
         self.assertEqual(self._disk()["beans"], {})
+
+    def test_a_file_that_is_not_json_after_a_failed_write_is_kept_aside(self):
+        # The rewrite must not rotate the broken file into .bak over a good one.
+        store = ReferenceShots(state_path=self.path)
+        store.set(76, "Kenya")
+        store.set(78, "Guji")
+        with open(self.path, "w", encoding="utf-8") as handle:
+            handle.write("{not json")
+        with mock.patch(
+            "baristaos.reference_shots.atomic_write_json",
+            side_effect=OSError("I/O error"),
+        ), mock.patch("builtins.print"):
+            with self.assertRaises(ReferenceSaveError):
+                store.set(79, "Peru")
+        kept = [name for name in os.listdir(self.directory) if ".corrupt-" in name]
+        self.assertEqual(len(kept), 1)
+        self.assertFalse(os.path.exists(self.path))
+        store.public(_kept({76: "Kenya", 78: "Guji", 79: "Peru"}))
+        self.assertEqual(self._disk()["beans"], {"guji": 78, "kenya": 76})
+        with open(self.path + ".bak", encoding="utf-8") as handle:
+            self.assertEqual(json.load(handle)["beans"], {"kenya": 76})
 
     def test_a_file_that_is_not_references_is_kept_aside(self):
         for payload in ([1, 2], {"version": 1, "beans": [76]}):
@@ -279,9 +315,11 @@ class TestReferenceStore(unittest.TestCase):
             side_effect=OSError("read-only"),
         ):
             self.assertEqual(store.public(_kept({}))["beans"], {})
-        # The file still names 76. The next read clears it again.
+        # The file still names 76. A later read clears it again.
         self.assertEqual(self._disk()["beans"], {"kenya": 76})
-        self.assertEqual(store.public(_kept({}))["beans"], {})
+        later = time.monotonic() + RETRY_SECONDS
+        with mock.patch("baristaos.reference_shots.time.monotonic", return_value=later):
+            self.assertEqual(store.public(_kept({}))["beans"], {})
         self.assertEqual(self._disk()["beans"], {})
 
     def test_the_same_setting_again_writes_nothing(self):

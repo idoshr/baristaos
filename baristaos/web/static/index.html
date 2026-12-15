@@ -2826,10 +2826,16 @@ function renderRecent(block) {
   const referencesMoved = applyReferences(block && block.references);
   const historySigNext = recent.map(shot => [
     shot.id, shot.seconds, shot.ml, shot.dose, shot.bean, shot.grind, shot.note, shot.rating,
-    shot.possible_channeling, shot.channeling_at,
+  ].join(':')).join(',');
+  // The channeling flag is worked out when a shot is served, so a restart
+  // with other thresholds can change it on a saved shot that is otherwise
+  // the same.
+  const flagsSigNext = recent.map(shot => [
+    shot.id, shot.possible_channeling, shot.channeling_at,
   ].join(':')).join(',');
   if (!recent.length) {
     historySig = '';
+    flagsSig = '';
     historyShots = [];
     selectedShotId = null;
     document.getElementById('shot-sheet').hidden = true;
@@ -2838,26 +2844,26 @@ function renderRecent(block) {
     return;
   }
   if (historySigNext === historySig) {
-    // Another phone set or cleared a reference: repaint the open shot. Not
-    // while its details are being edited: Save and Cancel repaint it with
-    // the references as they are then.
+    const flagsMoved = flagsSigNext !== flagsSig;
+    if (flagsMoved) {
+      flagsSig = flagsSigNext;
+      historyShots = recent;
+      dropStaleFlags(recent);
+      paintHistoryList();
+    }
+    // Another phone set or cleared a reference, or a flag changed: repaint
+    // the open shot. Not while its details are being edited: Save and
+    // Cancel repaint it with the references and flags as they are then.
     const editing = document.querySelector('#shot-sheet .shot-form');
-    if (referencesMoved && selectedShotId != null && !editing) {
+    if ((referencesMoved || flagsMoved) && selectedShotId != null && !editing) {
       showShot(selectedShotId, false, { keepEdits: true });
     }
     return;
   }
   historySig = historySigNext;
+  flagsSig = flagsSigNext;
   historyShots = recent;
-  // A restart with other channeling thresholds changes the flag on a
-  // saved shot. Its curve is the same, but a cached detail keeps the old one.
-  for (const shot of recent) {
-    const cached = shotCache.get(shot.id);
-    if (cached && (cached.possible_channeling !== shot.possible_channeling ||
-        cached.channeling_at !== shot.channeling_at)) {
-      shotCache.delete(shot.id);
-    }
-  }
+  dropStaleFlags(recent);
   if (!recent.some(shot => shot.id === selectedShotId)) {
     selectedShotId = null;
     document.getElementById('shot-sheet').hidden = true;
@@ -2942,7 +2948,20 @@ function paintRecentTiles(tiles) {
 // pull a curve for every pull the machine has ever saved.
 
 let historySig = '';
+let flagsSig = '';
 let historyShots = [];
+
+// A cached detail keeps the flag it was served with. Its curve is the
+// same, so drop only a detail whose flag the summary no longer matches.
+function dropStaleFlags(recent) {
+  for (const shot of recent) {
+    const cached = shotCache.get(shot.id);
+    if (cached && (cached.possible_channeling !== shot.possible_channeling ||
+        cached.channeling_at !== shot.channeling_at)) {
+      shotCache.delete(shot.id);
+    }
+  }
+}
 let shotMemory = {};
 let selectedShotId = null;
 const shotCache = new Map();

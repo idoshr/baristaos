@@ -2205,7 +2205,10 @@ class TestReferenceShot:
             "const editing = document.querySelector('#shot-sheet .shot-form');"
             in recent
         )
-        assert "if (referencesMoved && selectedShotId != null && !editing)" in recent
+        assert (
+            "if ((referencesMoved || flagsMoved) && selectedShotId != null && !editing)"
+            in recent
+        )
         assert "showShot(selectedShotId, false, { keepEdits: true });" in recent
         # Details opened while that repaint waits on the shot or its reference
         # are not replaced either. Cancel still repaints: it is not keepEdits.
@@ -2335,13 +2338,31 @@ class TestChannelingChip:
         page = self.page
         recent = page[page.index("function renderRecent(") :]
         recent = recent[: recent.index("\n}\n")]
-        sig = recent[recent.index("const historySigNext") :]
-        sig = sig[: sig.index(";")]
-        assert "shot.possible_channeling, shot.channeling_at" in sig
-        drop = recent[recent.index("historySig = historySigNext;") :]
+        meta = recent[recent.index("const historySigNext") :]
+        meta = meta[: meta.index(";")]
+        assert "possible_channeling" not in meta
+        flags = recent[recent.index("const flagsSigNext") :]
+        flags = flags[: flags.index(";")]
+        assert "shot.possible_channeling, shot.channeling_at" in flags
+        # Only the flag changed: the rows repaint, the stale detail goes,
+        # and the open shot repaints only as a background repaint, never
+        # over details being edited.
+        same = recent[recent.index("if (historySigNext === historySig) {") :]
+        same = same[: same.index("\n    return;\n  }")]
+        assert same.index("dropStaleFlags(recent);") < same.index("paintHistoryList();")
+        assert (
+            "(referencesMoved || flagsMoved) && selectedShotId != null && !editing"
+            in same
+        )
+        assert "showShot(selectedShotId, false, { keepEdits: true });" in same
+        # Other changes too: the cache is checked before the open shot repaints.
+        moved = recent[recent.index("historySig = historySigNext;") :]
+        assert moved.index("dropStaleFlags(recent);") < moved.index("showShot(")
+        drop = page[page.index("function dropStaleFlags(") :]
+        drop = drop[: drop.index("\n}\n")]
         assert "cached.possible_channeling !== shot.possible_channeling" in drop
         assert "cached.channeling_at !== shot.channeling_at" in drop
-        assert drop.index("shotCache.delete(shot.id)") < drop.index("showShot(")
+        assert "shotCache.delete(shot.id);" in drop
 
     def test_the_chip_is_not_colour_alone_and_uses_the_notice_tokens(self):
         page = self.page

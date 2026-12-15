@@ -14,6 +14,8 @@ from baristaos.flow_calibration import load_pulses_per_liter
 from baristaos.machine_profile import DEFAULT_STATE_PATH as DEFAULT_MACHINE_PROFILE_PATH
 from baristaos.machine_profile import MachineProfileStore
 from baristaos.machine_state import MachineStateClassifier
+from baristaos.reference_shots import DEFAULT_STATE_PATH as DEFAULT_REFERENCE_PATH
+from baristaos.reference_shots import ReferenceShots
 from baristaos.shot_history import DEFAULT_STATE_PATH as DEFAULT_SHOT_HISTORY_PATH
 from baristaos.shot_history import ShotHistory
 from baristaos.utils import strtobool
@@ -118,6 +120,12 @@ def _state_paths(sim):
     )
 
 
+def _reference_path(sim):
+    """The reference shots file. Only the dashboard reads it."""
+    default = "~/.baristaos/sim_reference_shots.json" if sim else DEFAULT_REFERENCE_PATH
+    return os.environ.get("REFERENCE_SHOTS_STATE", default)
+
+
 def _shot_history_max():
     return int(os.environ.get("SHOT_HISTORY_MAX", ShotHistory.MAX_SHOTS))
 
@@ -142,9 +150,10 @@ def build_web_server(sim=False):
     port = int(os.environ.get("WEB_PORT", 8080))
     max_shots = _shot_history_max()
     profile_path, tank_path, shot_path = _state_paths(sim)
+    reference_path = _reference_path(sim)
     key = tuple(
         os.path.abspath(os.path.expanduser(path))
-        for path in (profile_path, tank_path, shot_path)
+        for path in (profile_path, tank_path, shot_path, reference_path)
     )
     cached = _web_servers.get(key)
     if cached is not None and _web_server_is_closed(cached):
@@ -180,6 +189,7 @@ def build_web_server(sim=False):
             tank=tank,
             profiles=profiles,
             shot_history=history,
+            references=ReferenceShots(state_path=reference_path),
         )
         cleanup.pop_all()
     _web_servers[key] = server

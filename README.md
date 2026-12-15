@@ -327,6 +327,7 @@ export MACHINE_PROFILE_STATE="~/.baristaos/machine_profile.json"
 
 export SHOT_HISTORY_STATE="~/.baristaos/shot_history.json"
 export SHOT_HISTORY_MAX="200"      # Completed shots kept on disk
+export REFERENCE_SHOTS_STATE="~/.baristaos/reference_shots.json"
 
 export DHT_ENABLE="True"          # Ambient DHT22/AM2302 sensor (GPIO)
 export DHT_PIN="4"                # BCM pin number for the DHT22
@@ -463,7 +464,8 @@ python scripts/hil_checklist.py --sim
 `SIM_SEED` (default 59) only shifts the flow square wave. The demo cycle
 heats, runs a shot, flushes, steams, faults the head for two seconds,
 and repeats. Simulator shot history defaults to
-`~/.baristaos/sim_shot_history.json`.
+`~/.baristaos/sim_shot_history.json`, and its reference shots to
+`~/.baristaos/sim_reference_shots.json`.
 
 `--record` writes `t,ch,volts` (channel 0 head, 1 boiler, 2 flow).
 CI replays `baristaos/test/replay/session.csv`: three shots and one
@@ -685,6 +687,41 @@ An unknown id answers `404`.
 }
 ```
 
+### Reference shot
+
+Open a saved shot and press **Set as reference** to compare other shots
+with it. There is one reference per bean, matched on the shot's bean with
+case and surrounding spaces ignored, and one default for shots with no
+bean. A new reference for the same bean replaces the old one. **Clear
+reference** on that shot removes it.
+
+Another shot opens with the reference behind its head pressure and flow
+charts, as a dashed line on the same time axis and scale, with a legend.
+Above the charts are the differences in yield (ml), time (s) and peak head
+pressure (bar), this shot minus the reference. The yield difference is
+`?` when either volume is suspect. A shot with no reference for its bean
+is compared with the default reference.
+
+While a shot runs, the Now view shows the reference for the last bean
+saved, or the default, behind the live pressure curve. **Reference during
+a shot** in Settings turns that off.
+
+References live outside the shot records, in `REFERENCE_SHOTS_STATE`
+(default `~/.baristaos/reference_shots.json`), written the same way as the
+shot log, with a `.bak`. The shot records and their schema do not change.
+A reference whose shot has left the last 200, or now has another bean, is
+cleared quietly the next time the references are read.
+
+```json
+{"version": 1, "beans": {"ethiopia guji": 76}, "default": 80, "live_overlay": true}
+```
+
+`GET /api/status` carries the same object as `shots.references`. The
+writes need the `X-Espresso-Dashboard: 1` header:
+`POST /api/shots/<id>/reference` sets it, `DELETE` on the same path clears
+it, and `POST /api/reference-shots` with `{"live_overlay": false}` turns the
+live overlay off. `GET /api/reference-shots` reads them.
+
 ### Water Tank
 
 [`water_tank.py`](baristaos/water_tank.py) subtracts the flow sensor's
@@ -778,6 +815,7 @@ baristaos/
 │   └── dht22_sensor.py            # DHT22 temp/humidity sensor
 ├── machine_state.py               # Machine state classifier + shot timer
 ├── shot_history.py                # Persisted shot log and curves
+├── reference_shots.py             # Reference shot per bean, outside the log
 ├── water_tank.py                  # Tank counter (persisted across reboots)
 ├── web/
 │   ├── status_server.py           # Flask status API + dashboard server

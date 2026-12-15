@@ -14,7 +14,12 @@ from pathlib import Path
 from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[2]
-REAL_FILES = ("shot_history.json", "water_tank.json", "machine_profile.json")
+REAL_FILES = (
+    "shot_history.json",
+    "water_tank.json",
+    "machine_profile.json",
+    "reference_shots.json",
+)
 # Cleared so settings in the caller's shell cannot steer the run.
 CLEARED = (
     "ADC_TYPE",
@@ -25,6 +30,7 @@ CLEARED = (
     "MACHINE_PROFILE",
     "MACHINE_PROFILE_STATE",
     "PRESSURE_OFFSET_DIR",
+    "REFERENCE_SHOTS_STATE",
     "SHOT_HISTORY_MAX",
     "SHOT_HISTORY_STATE",
     "WATER_TANK_ML",
@@ -136,6 +142,8 @@ assert main.main(["--sim"]) == 0
 assert main.client_ha is not None
 assert main.web_server is not None
 assert main.web_server.shot_history.simulated
+references = main.web_server.references.state_path
+assert references.endswith("/.baristaos/sim_reference_shots.json"), references
 print("sim-ok")
 """
         )
@@ -154,7 +162,7 @@ _, _, _, serve, _ = main.build_from_env(sim=False)
 _, _, _, again, _ = main.build_from_env(sim=False)
 assert again is serve, "a second build opened the state files again"
 assert not serve.shot_history.simulated
-for part in (serve.shot_history, serve.tank, serve.profiles):
+for part in (serve.shot_history, serve.tank, serve.profiles, serve.references):
     print("PATH", part.state_path)
 print("hw-ok")
 """
@@ -238,6 +246,23 @@ print("sim-max-ok")
         result = self._run(script, SHOT_HISTORY_MAX="5")
         self.assertIn("sim-max-ok", result.stdout)
         self.assertEqual(self._real_files(), [])
+
+
+class TestReferencePath(unittest.TestCase):
+    def test_sim_has_its_own_file_and_the_variable_overrides_both(self):
+        import main
+
+        env = {k: v for k, v in os.environ.items() if k != "REFERENCE_SHOTS_STATE"}
+        with mock.patch.dict(os.environ, env, clear=True):
+            self.assertEqual(
+                main._reference_path(False), "~/.baristaos/reference_shots.json"
+            )
+            self.assertEqual(
+                main._reference_path(True), "~/.baristaos/sim_reference_shots.json"
+            )
+        with mock.patch.dict(os.environ, {"REFERENCE_SHOTS_STATE": "/srv/refs.json"}):
+            self.assertEqual(main._reference_path(True), "/srv/refs.json")
+            self.assertEqual(main._reference_path(False), "/srv/refs.json")
 
 
 class TestWebEnabled(unittest.TestCase):

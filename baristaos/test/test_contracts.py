@@ -12,6 +12,7 @@ import yaml
 from jsonschema import Draft202012Validator
 
 from baristaos.machine_state import MachineStateClassifier
+from baristaos.reference_shots import ReferenceShots
 from baristaos.shot_history import ShotHistory
 from baristaos.test.test_status_server import FakeADC, FakeClock
 from baristaos.water_tank import WaterTank
@@ -202,6 +203,84 @@ class TestContracts(unittest.TestCase):
         jsonschema.validate({"count": 1, "shots": [summary]}, schema)
         with self.assertRaises(jsonschema.ValidationError):
             jsonschema.validate({"count": 1, "shots": [{}]}, schema)
+
+    def _reference_server(self):
+        history = ShotHistory(state_path=None, now=lambda: 1_700_000_000.0)
+        for bean in ("Ethiopia Guji", None):
+            history.open()
+            history.sample(0.0, 9.1, 1.2, 1.4)
+            shot = history.commit(27.0, 36.0)
+            if bean:
+                history.update(shot["id"], {"bean": bean})
+        return StatusServer(
+            port=0,
+            tank=WaterTank(state_path=None),
+            shot_history=history,
+            references=ReferenceShots(state_path=None),
+        )
+
+    def test_reference_routes_match_the_openapi_spec(self):
+        server = self._reference_server()
+        client = server.app.test_client()
+        header = {"X-Espresso-Dashboard": "1"}
+        schema = _openapi_to_json_schema(
+            {"$ref": "#/components/schemas/ReferenceShots"}
+        )
+        schema["$defs"] = _openapi_to_json_schema(OPENAPI["components"]["schemas"])
+        empty = client.get("/api/reference-shots").get_json()
+        jsonschema.validate(empty, _response_schema("/api/reference-shots"))
+        self.assertIsNone(empty["default"])
+        for method, path, body in (
+            ("post", "/api/shots/1/reference", None),
+            ("post", "/api/shots/2/reference", None),
+            ("post", "/api/reference-shots", {"live_overlay": False}),
+            ("delete", "/api/shots/1/reference", None),
+        ):
+            response = getattr(client, method)(path, json=body, headers=header)
+            self.assertEqual(response.status_code, 200, path)
+            jsonschema.validate(response.get_json(), schema)
+            spec_path = path.replace("/1/", "/{id}/").replace("/2/", "/{id}/")
+            self.assertIn(method, OPENAPI["paths"][spec_path])
+        client.post("/api/shots/1/reference", headers=header)
+        status = server.status_payload()
+        jsonschema.validate(status, _response_schema("/api/status"))
+        self.assertEqual(status["shots"]["references"]["beans"], {"ethiopia guji": 1})
+        with self.assertRaises(jsonschema.ValidationError):
+            jsonschema.validate({"beans": {"x": 0}, "default": None}, schema)
+
+    def test_every_reference_write_declares_the_dashboard_header(self):
+        header = OPENAPI["components"]["parameters"]["DashboardHeader"]
+        self.assertEqual(header["name"], "X-Espresso-Dashboard")
+        self.assertEqual(header["in"], "header")
+        self.assertTrue(header["required"])
+        self.assertEqual(header["schema"]["enum"], ["1"])
+        ref = {"$ref": "#/components/parameters/DashboardHeader"}
+        for path in ("/api/shots/{id}/reference", "/api/reference-shots"):
+            item = OPENAPI["paths"][path]
+            for method in ("post", "delete"):
+                if method not in item:
+                    continue
+                params = item.get("parameters", []) + item[method].get("parameters", [])
+                self.assertIn(ref, params, f"{method} {path}")
+                self.assertIn("403", item[method]["responses"], f"{method} {path}")
+
+    def test_the_reference_routes_in_the_spec_are_the_served_ones(self):
+        server = self._reference_server()
+        served = set()
+        for rule in server.app.url_map.iter_rules():
+            if "reference" not in rule.rule:
+                continue
+            path = rule.rule.replace("<int:shot_id>", "{id}")
+            for method in rule.methods - {"HEAD", "OPTIONS"}:
+                served.add((path, method.lower()))
+        declared = {
+            (path, method)
+            for path, item in OPENAPI["paths"].items()
+            if "reference" in path
+            for method in item
+            if method in ("get", "post", "delete")
+        }
+        self.assertEqual(served, declared)
 
     def test_replay_json_matches_the_python_fixture(self):
         fixture = _fixture()

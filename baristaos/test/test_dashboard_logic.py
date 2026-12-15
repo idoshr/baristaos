@@ -5,6 +5,8 @@ import re
 import subprocess
 from pathlib import Path
 
+import pytest
+
 LOGIC = Path(__file__).resolve().parents[1] / "web" / "static" / "dashboard_logic.js"
 
 
@@ -1842,3 +1844,272 @@ class TestCalibrationHint:
             )
             == "2 shots · 18 ml today"
         )
+
+
+FIXTURES = Path(__file__).resolve().parents[2] / "tests" / "fixtures"
+REFERENCES = {
+    "beans": {"ethiopia guji": 76},
+    "default": 79,
+    "live_overlay": True,
+}
+
+
+def _fixture_shot(number, **extra):
+    shot = json.loads((FIXTURES / ("shot-%d.json" % number)).read_text())
+    shot.update(extra)
+    return shot
+
+
+def _path_points(path):
+    pairs = re.findall(r"[ML](-?[0-9.]+) (-?[0-9.]+)", path)
+    return [(float(x), float(y)) for x, y in pairs]
+
+
+class TestReferenceShot:
+    """Reference per bean (#146). Replays the fixture shots 76, 78 and 80."""
+
+    def setup_method(self):
+        self.page = (
+            Path(__file__).resolve().parents[1] / "web" / "static" / "index.html"
+        ).read_text(encoding="utf-8")
+
+    def test_the_bean_key_matches_the_server(self):
+        from baristaos.reference_shots import bean_key
+
+        for bean in (
+            "Ethiopia Guji",
+            "  ethiopia   GUJI ",
+            "Kenya\tAA",
+            "",
+            "   ",
+            None,
+            "Café Ñandú",
+        ):
+            assert call("logic.referenceKey(%s)" % json.dumps(bean)) == bean_key(bean)
+
+    def test_a_shot_uses_its_bean_reference_then_the_default(self):
+        refs = json.dumps(REFERENCES)
+        assert call("logic.referenceFor(' Ethiopia  GUJI ', %s)" % refs) == {
+            "id": 76,
+            "kind": "bean",
+        }
+        assert call("logic.referenceFor('Kenya', %s)" % refs) == {
+            "id": 79,
+            "kind": "default",
+        }
+        assert call("logic.referenceFor(null, %s)" % refs) == {
+            "id": 79,
+            "kind": "default",
+        }
+        empty = json.dumps({"beans": {}, "default": None, "live_overlay": True})
+        assert call("logic.referenceFor('Kenya', %s)" % empty) is None
+        assert call("logic.referenceFor('constructor', %s)" % empty) is None
+        assert call("logic.referenceFor('Kenya', null)") is None
+
+    def test_the_detail_overlays_the_reference_for_the_same_bean(self):
+        refs = json.dumps(REFERENCES)
+        same_bean = call(
+            "logic.shotReference({id: 80, bean: 'ethiopia guji '}, %s)" % refs
+        )
+        assert same_bean == {
+            "isReference": False,
+            "compareId": 76,
+            "action": "Set as reference",
+        }
+        itself = call("logic.shotReference({id: 76, bean: 'Ethiopia Guji'}, %s)" % refs)
+        assert itself == {
+            "isReference": True,
+            "compareId": None,
+            "action": "Clear reference",
+        }
+        default = call("logic.shotReference({id: 79}, %s)" % refs)
+        assert default["isReference"] is True
+        assert default["compareId"] is None
+        no_bean = call("logic.shotReference({id: 78, bean: '  '}, %s)" % refs)
+        assert no_bean["compareId"] == 79
+        assert no_bean["action"] == "Set as reference"
+        nothing = call(
+            "logic.shotReference({id: 80, bean: 'Kenya'},"
+            " {beans: {}, default: null, live_overlay: true})"
+        )
+        assert nothing["compareId"] is None
+        assert nothing["isReference"] is False
+
+    def test_the_live_curve_uses_the_last_bean_unless_turned_off(self):
+        refs = dict(REFERENCES)
+        assert (
+            call("logic.liveReferenceId(%s, 'ETHIOPIA GUJI')" % json.dumps(refs)) == 76
+        )
+        assert call("logic.liveReferenceId(%s, '')" % json.dumps(refs)) == 79
+        assert call("logic.liveReferenceId(%s, 'Kenya')" % json.dumps(refs)) == 79
+        refs["live_overlay"] = False
+        assert (
+            call("logic.liveReferenceId(%s, 'ethiopia guji')" % json.dumps(refs))
+            is None
+        )
+        assert call("logic.liveOverlaySetting(%s)" % json.dumps(refs)) == {
+            "on": False,
+            "text": "Off",
+        }
+        assert call("logic.liveOverlaySetting(null)") == {"on": True, "text": "On"}
+        assert call("logic.liveReferenceId(null, 'ethiopia guji')") is None
+
+    def test_differences_have_a_sign_and_a_unit(self):
+        # 76 and 78 are both reliable volumes.
+        diffs = call(
+            "logic.referenceDifferences(%s, %s)"
+            % (json.dumps(_fixture_shot(76)), json.dumps(_fixture_shot(78)))
+        )
+        assert [(item["label"], item["text"]) for item in diffs] == [
+            ("Yield", "−4.1 ml"),
+            ("Time", "+32.9 s"),
+            ("Peak", "+9.7 bar"),
+        ]
+        assert not any(item["unreliable"] for item in diffs)
+        same = {"ml": 36, "seconds": 28, "peak_head_bar": 9.0}
+        flat = call(
+            "logic.referenceDifferences(%s, %s)" % (json.dumps(same), json.dumps(same))
+        )
+        assert [item["text"] for item in flat] == ["±0 ml", "±0 s", "±0 bar"]
+        whole = call(
+            "logic.referenceDifferences({ml: 38, seconds: 30, peak_head_bar: null},"
+            " {ml: 36, seconds: 28, peak_head_bar: 9})"
+        )
+        assert [item["text"] for item in whole] == ["+2 ml", "+2 s", "—"]
+
+    def test_yield_is_unknown_when_either_shot_is_suspect(self):
+        shot = _fixture_shot(80, volume_suspect=True)
+        reference = _fixture_shot(76, volume_suspect=False)
+        diffs = call(
+            "logic.referenceDifferences(%s, %s)"
+            % (json.dumps(shot), json.dumps(reference))
+        )
+        assert diffs[0] == {
+            "key": "yield",
+            "label": "Yield",
+            "text": "?",
+            "unreliable": True,
+        }
+        assert diffs[1]["text"] == "−7.3 s"
+        assert diffs[2]["text"] == "−0.3 bar"
+        flipped = call(
+            "logic.referenceDifferences(%s, %s)"
+            % (json.dumps(reference), json.dumps(shot))
+        )
+        assert flipped[0]["text"] == "?"
+        assert flipped[1]["text"] == "+7.3 s"
+        assert "pull" not in json.dumps(diffs).lower()
+
+    def _charts(self, number, ref_number):
+        return call(
+            """(() => {
+              const shot = %s, ref = %s;
+              const s = logic.clipShotSamples(shot.samples, shot.seconds);
+              const r = logic.clipShotSamples(ref.samples, ref.seconds);
+              const tMax = logic.shotChartsTMax(s, r);
+              const opts = (key, a, b) => ({peak: a, refPeak: b, refSamples: r, tMax: tMax});
+              return {
+                tMax: tMax,
+                lastShot: s[s.length - 1].t,
+                lastRef: r[r.length - 1].t,
+                head: logic.shotChart(s, 'head_bar', opts('head_bar', shot.peak_head_bar, ref.peak_head_bar)),
+                flow: logic.shotChart(s, 'flow_mls', opts('flow_mls', shot.peak_flow_mls, ref.peak_flow_mls)),
+                alone: logic.shotChart(s, 'head_bar', {peak: shot.peak_head_bar}),
+                self: logic.shotChart(s, 'head_bar', {peak: shot.peak_head_bar, refPeak: shot.peak_head_bar, refSamples: s}),
+              };
+            })()"""
+            % (json.dumps(_fixture_shot(number)), json.dumps(_fixture_shot(ref_number)))
+        )
+
+    def test_overlay_paths_share_the_time_axis_and_the_y_scale(self):
+        charts = self._charts(80, 76)
+        # The reference runs longer, so the shared axis ends where it does.
+        assert charts["tMax"] == max(charts["lastShot"], charts["lastRef"])
+        assert charts["tMax"] == charts["lastRef"]
+        head = charts["head"]
+        assert head["tMax"] == charts["tMax"]
+        assert head["end"] == charts["tMax"]
+        # 12.45 bar on the reference lifts both lines to a 13 bar scale.
+        assert head["yMax"] == 13
+        # Flow: 13.25 ml/s on the shot sets the scale for the reference too.
+        assert charts["flow"]["yMax"] == 14
+        line = _path_points(head["line"])
+        ref = _path_points(head["refLine"])
+        assert line and ref
+        inner_right = head["width"] - head["pad"]
+        for x, y in line + ref:
+            assert head["pad"] - 0.05 <= x <= inner_right + 0.05
+            assert head["pad"] - 0.05 <= y <= head["height"] - head["pad"] + 0.05
+        assert max(x for x, _ in ref) == inner_right
+        assert max(x for x, _ in line) < inner_right - 20
+        # The same samples as the reference land on exactly the same path.
+        assert charts["self"]["refLine"] == charts["self"]["line"]
+
+    def test_without_a_reference_the_chart_is_the_one_shown_today(self):
+        charts = self._charts(80, 76)
+        alone = charts["alone"]
+        assert alone["refLine"] == ""
+        assert alone["tMax"] == charts["lastShot"]
+        assert alone["end"] == charts["lastShot"]
+        assert alone["yMax"] == 13
+        assert max(x for x, _ in _path_points(alone["line"])) == pytest.approx(
+            314.0, abs=0.05
+        )
+        assert alone["fill"].startswith(alone["line"] + " L")
+        assert alone["fill"].endswith(" Z")
+        floor = call("logic.shotChart([{t: 0, head_bar: 9}], 'head_bar', {peak: 9})")
+        assert floor["yMax"] == 12
+        assert floor["dot"] == {"x": "6.0", "y": "27.0"}
+
+    def test_the_live_reference_uses_the_hero_scale(self):
+        samples = json.dumps(_fixture_shot(76)["samples"][:120])
+        same = call(
+            "[logic.heroReferenceLine(%s), logic.heroCurveFigure(%s).line]"
+            % (samples, samples)
+        )
+        assert same[0] == same[1]
+        assert call("logic.heroReferenceLine([])") == ""
+
+    def test_the_legend_is_not_colour_alone(self):
+        legend = call("logic.referenceLegend()")
+        assert [(item["text"], item["stroke"]) for item in legend] == [
+            ("This shot", "solid"),
+            ("Reference", "dashed"),
+        ]
+        dashed = _css_rule(self.page, ".curve .ref,\n  .ref-swatch .ref")
+        assert "stroke-dasharray: 6 4" in dashed
+        hero = _css_rule(self.page, "#hero-curve .ref-line")
+        assert "stroke-dasharray: 6 4" in hero
+        assert "vector-effect: non-scaling-stroke" in hero
+        assert 'id="hero-legend" hidden' in self.page
+        assert ">This shot</span>" in self.page
+        assert ">Reference</span>" in self.page
+
+    def test_the_reference_sits_behind_the_shot(self):
+        assert self.page.find('id="hero-ref"') < self.page.find('id="hero-area"')
+        assert self.page.find('id="hero-area"') < self.page.find('id="hero-line"')
+        block = self.page[self.page.find("function chartBlock(") :]
+        block = block[: block.find("\nfunction ")]
+        assert block.find("${guideLine}${refLine}") < block.find("fill")
+        paint = self.page[self.page.find("function paintHeroCurve(") :]
+        paint = paint[: paint.find("\nfunction ")]
+        assert "slot.source === 'live'" in paint
+        assert "DashboardLogic.liveReferenceId(" in paint
+
+    def test_actions_toast_and_setting_copy(self):
+        assert (
+            call("logic.referenceToast({bean: ' Ethiopia  Guji '}, true)")
+            == "Reference for Ethiopia Guji."
+        )
+        assert (
+            call("logic.referenceToast({}, true)")
+            == "Reference for shots with no bean."
+        )
+        assert (
+            call("logic.referenceToast({bean: 'Kenya'}, false)") == "Reference cleared."
+        )
+        assert 'id="live-ref-switch" role="switch"' in self.page
+        assert ">Reference during a shot<" in self.page
+        assert "X-Espresso-Dashboard': '1'" in self.page
+        assert "/reference`" in self.page
+        assert "method: isReference ? 'DELETE' : 'POST'" in self.page

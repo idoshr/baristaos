@@ -679,6 +679,20 @@ class ShotHistory:
                     return _public_shot(shot, with_samples=True)
         return None
 
+    def beans_of(self, shot_ids) -> dict:
+        """The bean of each shot still kept, or None for a shot without one.
+
+        An id the log no longer keeps is left out. The reference shots use
+        this to clear a reference whose shot has fallen off the log.
+        """
+        wanted = set(shot_ids)
+        with self._lock:
+            return {
+                shot["id"]: shot.get("bean")
+                for shot in self._shots
+                if shot["id"] in wanted
+            }
+
     def list_payload(self, limit: Optional[int] = None) -> dict:
         """
         Summary list for ``GET /api/shots``.

@@ -2639,9 +2639,12 @@ class TestBeanBags:
         assert defaults({"bean_bag_id": 2})["bean"] == "Gicha"
         # Linked to the active bag, before the list has been read.
         assert defaults({"bean_bag_id": 1})["bean"] == "Active bag"
-        # Linked to another bag whose name is not known yet: never the
-        # active bag's name, which saving would file the shot under.
-        assert defaults({"bean_bag_id": 9})["bean"] == "Last bean"
+        # Linked to another bag whose name is not known yet: neither the
+        # active bag's name nor the last bean, which may be a third bag's.
+        # Saving a dose would store either on the shot, so it stays blank.
+        assert defaults({"bean_bag_id": 9})["bean"] == ""
+        assert defaults({"bean_bag_id": 9}, with_bags=False)["bean"] == ""
+        assert defaults({"bean_bag_id": 9, "bean": "Own"})["bean"] == "Own"
         assert defaults({})["bean"] == "Active bag"
         assert defaults({}, with_bags=False)["bean"] == "Last bean"
         nobody = call(

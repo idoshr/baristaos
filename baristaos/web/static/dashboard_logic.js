@@ -1137,7 +1137,11 @@
     if (typeof body.bean === "string" && body.bean.trim()) bean = body.bean;
     else if (typeof linked === "string" && linked) bean = linked;
     else if (active) bean = active;
-    else if (typeof remembered.last_bean === "string") bean = remembered.last_bean;
+    // A shot linked to a bag whose name is not known yet gets no guess:
+    // last_bean may be another bag's, and saving a dose would store it.
+    else if (linkedId == null && typeof remembered.last_bean === "string") {
+      bean = remembered.last_bean;
+    }
     return {
       dose: dose,
       bean: bean,

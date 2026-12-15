@@ -554,6 +554,10 @@ class TestVisualizerContracts(unittest.TestCase):
             upload_schema["requestBody"]["content"]["application/json"]["schema"]
         )
         jsonschema.validate({"confirm_suspect": True}, body_schema)
+        jsonschema.validate(
+            {"confirm_suspect": True, "started_at": "2026-12-15T08:00:00+00:00"},
+            body_schema,
+        )
         uploaded = client.post("/api/shots/76/visualizer", json={}, headers=header)
         self.assertEqual(uploaded.status_code, 200)
         jsonschema.validate(uploaded.get_json(), _component("VisualizerUpload"))

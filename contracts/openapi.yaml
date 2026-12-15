@@ -319,7 +319,9 @@ paths:
         https://visualizer.coffee/api/shots/upload, so the account never
         reaches the browser. Uploading a shot again updates the same
         Visualizer shot. Simulated shots are refused. A shot whose volume is
-        suspect needs confirm_suspect.
+        suspect needs confirm_suspect. The dashboard sends the started_at it
+        showed, so a newer shot that took the id after a restart is never
+        sent in its place.
       parameters:
         - $ref: "#/components/parameters/DashboardHeader"
       requestBody:
@@ -333,6 +335,12 @@ paths:
                 confirm_suspect:
                   type: boolean
                   description: Upload a shot whose volume_suspect is true anyway.
+                started_at:
+                  type: string
+                  description: >-
+                    The shot's started_at as the dashboard showed it. When
+                    sent, a shot with another started_at is refused
+                    (shot_changed) and nothing is uploaded.
       responses:
         "200":
           description: Uploaded.
@@ -444,7 +452,8 @@ components:
       description: >-
         Nothing was sent to Visualizer. reason says why: no account is saved
         (not_configured), the shot is simulated, its volume is suspect and
-        confirm_suspect was not sent, or it has no curve (no_curve).
+        confirm_suspect was not sent, it has no curve (no_curve), or its
+        started_at is not the one sent (shot_changed).
       content:
         application/json:
           schema:
@@ -818,6 +827,7 @@ components:
             - simulated
             - volume_suspect
             - no_curve
+            - shot_changed
             - auth
             - forbidden
             - daily_limit

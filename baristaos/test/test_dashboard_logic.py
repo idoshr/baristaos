@@ -2770,6 +2770,7 @@ class TestVisualizerOutcome:
             "upstream": (502, True, False, True),
             "simulated": (409, True, False, False),
             "no_curve": (409, False, False, False),
+            "shot_changed": (409, False, False, False),
         }
         for reason, (status, file, settings, retry) in cases.items():
             outcome = self.outcome(
@@ -2791,6 +2792,20 @@ class TestVisualizerOutcome:
             == "Couldn't upload this shot. Try again, or download the file."
         )
         assert odd["offerFile"] is True
+
+    def test_an_upload_names_the_shot_it_showed(self):
+        shot = json.dumps({"id": 7, "started_at": "2026-12-15T08:00:00+00:00"})
+        assert call("logic.visualizerUploadBody(%s, false)" % shot) == {
+            "started_at": "2026-12-15T08:00:00+00:00"
+        }
+        assert call("logic.visualizerUploadBody(%s, true)" % shot) == {
+            "started_at": "2026-12-15T08:00:00+00:00",
+            "confirm_suspect": True,
+        }
+        assert call("logic.visualizerUploadBody({id: 7}, false)") == {}
+        assert call("logic.visualizerUploadBody(null, true)") == {
+            "confirm_suspect": True
+        }
 
     def test_account_form_body(self):
         assert call(
@@ -2866,7 +2881,6 @@ class TestVisualizerPage:
         share = self.page[self.page.index("async function shareToVisualizer(") :]
         share = share[: share.index("\n}\n")]
         assert "'X-Espresso-Dashboard': '1'" in share
-        assert "confirm_suspect: true" in share
 
     def test_typed_secrets_do_not_stay_in_the_page(self):
         close = self.page[self.page.index("function closeSettings(") :]
@@ -2892,6 +2906,7 @@ class TestVisualizerPage:
             "visualizerSuspectConfirm",
             "visualizerSettingsText",
             "visualizerAccountBody",
+            "visualizerUploadBody",
         ):
             assert f"'{name}'" in ready
         bind = self._function("function bindVisualizerShare(")
@@ -2904,6 +2919,18 @@ class TestVisualizerPage:
         # Closing Settings gives the page back even if the reset throws.
         close = self._function("function closeSettings(")
         assert "} finally {\n    releaseSettingsBackground();" in close
+
+    def test_the_upload_names_the_shot_on_screen(self):
+        # The confirmation sends the shot it was opened for, with the start
+        # time the page showed, so the Pi never sends a newer shot instead.
+        share = self._function("async function shareToVisualizer(")
+        assert "DashboardLogic.visualizerUploadBody(shot, confirmed)" in share
+        assert "confirm_suspect" not in share
+        start = self.page.index(
+            "getElementById('visualizer-dialog-go').addEventListener('click'"
+        )
+        go = self.page[start : self.page.index("\n});\n", start)]
+        assert "shareToVisualizer(pending.shot, true);" in go
 
     def test_a_waiting_confirmation_keeps_its_shot(self):
         confirm = self._function("function openVisualizerConfirm(")

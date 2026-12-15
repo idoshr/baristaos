@@ -3789,7 +3789,8 @@ const visualizerConfirmQueue = [];
 // then stays out of sight until the next load, rather than throwing.
 function visualizerLogicReady() {
   return ['visualizerOutcome', 'visualizerSuspectConfirm', 'visualizerSettingsText',
-    'visualizerAccountBody'].every(name => typeof DashboardLogic[name] === 'function');
+    'visualizerAccountBody', 'visualizerUploadBody']
+    .every(name => typeof DashboardLogic[name] === 'function');
 }
 
 function bindVisualizerShare(shot) {
@@ -3881,7 +3882,7 @@ async function shareToVisualizer(shot, confirmed) {
     const res = await fetch(`/api/shots/${encodeURIComponent(shot.id)}/visualizer`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'X-Espresso-Dashboard': '1' },
-      body: JSON.stringify(confirmed ? { confirm_suspect: true } : {}),
+      body: JSON.stringify(DashboardLogic.visualizerUploadBody(shot, confirmed)),
     });
     status = res.status;
     try { body = await res.json(); } catch (err) { body = null; }

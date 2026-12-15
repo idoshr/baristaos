@@ -861,7 +861,9 @@ account from the Pi.
 
 The account lives in `VISUALIZER_STATE` (default
 `~/.baristaos/visualizer.json`, `~/.baristaos/sim_visualizer.json` for
-the simulator). The file is written with mode 0600, and a file that
+the simulator). It can't be a state file or a flow or pressure
+calibration file, since **Remove** deletes it. The file is written with
+mode 0600, and a file that
 other users can read is set back to 0600 when it is read. No API returns
 the account: `GET /api/visualizer` answers only `{"configured": true}` or
 `false`. The email, password and token are never logged, and text that
@@ -910,9 +912,12 @@ Boiler pressure, the volume in ml and the rating stay on BaristaOS.
 
 `GET /api/shots/<id>/visualizer` downloads the file.
 `POST /api/shots/<id>/visualizer` uploads it and answers `{"id", "url"}`;
-send `{"confirm_suspect": true}` for a suspect shot. A refusal before the
-upload answers `409`, a failed upload `502` (or `504` for a timeout),
-each with `error` and `reason`. `POST /api/visualizer` with
+send `{"confirm_suspect": true}` for a suspect shot. The dashboard also
+sends the shot's `started_at`: a shot can be lost in a restart before it
+reaches the disk, and its id then goes to the next shot, so a different
+`started_at` is refused (`shot_changed`) instead of sending that one. A
+refusal before the upload answers `409`, a failed upload `502` (or `504`
+for a timeout), each with `error` and `reason`. `POST /api/visualizer` with
 `{"email", "password"}` or `{"token"}` saves the account, and `DELETE` on
 the same path removes it. The writes need the `X-Espresso-Dashboard: 1`
 header.

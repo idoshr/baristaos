@@ -598,16 +598,24 @@ class StatusServer:
         body = request.get_json(silent=True) if request.get_data() else {}
         if not isinstance(body, dict):
             return jsonify({"error": "expected an object"}), 400
-        extra = set(body) - {"confirm_suspect"}
+        extra = set(body) - {"confirm_suspect", "started_at"}
         if extra:
             names = ", ".join(sorted(str(name) for name in extra))
             return jsonify({"error": f"unknown fields: {names}"}), 400
         confirmed = body.get("confirm_suspect", False)
         if not isinstance(confirmed, bool):
             return jsonify({"error": "confirm_suspect must be true or false"}), 400
+        seen = body.get("started_at")
+        if seen is not None and not isinstance(seen, str):
+            return jsonify({"error": "started_at must be a string"}), 400
         shot = self.shot_history.get(shot_id)
         if shot is None:
             return jsonify({"error": "shot not found"}), 404
+        # A shot the page showed may never have reached the disk before a
+        # restart, and then a newer shot takes its id. The page sends the
+        # start time it showed, so that newer shot is never sent instead.
+        if seen is not None and seen != shot.get("started_at"):
+            return _visualizer_refusal("shot_changed")
         if shot.get("simulated") is True:
             return _visualizer_refusal("simulated")
         credentials = self.visualizer.credentials()
@@ -1151,6 +1159,11 @@ _VISUALIZER_REFUSALS = {
     "no_curve": (
         409,
         "This shot was saved without a curve, so Visualizer has nothing to show.",
+    ),
+    "shot_changed": (
+        409,
+        "This shot changed on the machine since the page showed it. Open it "
+        "again from the list, then share it.",
     ),
 }
 

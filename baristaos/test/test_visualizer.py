@@ -1018,6 +1018,25 @@ class TestUploadRoute(ServerTestCase):
             "flow line may be wrong", sent["app"]["data"]["settings"]["espresso_notes"]
         )
 
+    def test_only_the_shot_the_page_showed_is_sent(self):
+        # After a restart a newer shot can take the id of one the page still
+        # shows. The page sends the start time it showed; another is refused.
+        self.save_account()
+        shown = self.history.get(79)["started_at"]
+        response = self.post(76, {"started_at": shown, "confirm_suspect": True})
+        self.assertEqual(response.status_code, 409)
+        self.assertEqual(response.get_json()["reason"], "shot_changed")
+        self.assertIn("Open it again", response.get_json()["error"])
+        # Refused before anything about the other shot is said or sent.
+        response = self.post(81, {"started_at": shown})
+        self.assertEqual(response.get_json()["reason"], "shot_changed")
+        self.assertEqual(self.mock.requests, [])
+        self.assertEqual(self.post(76, {"started_at": 5}).status_code, 400)
+        self.assertEqual(self.mock.requests, [])
+        same = self.history.get(76)["started_at"]
+        self.assertEqual(self.post(76, {"started_at": same}).status_code, 200)
+        self.assertEqual(len(self.mock.requests), 1)
+
     def test_no_curve_unknown_shot_and_bad_bodies(self):
         self.save_account()
         self.assertEqual(self.post(82).get_json()["reason"], "no_curve")

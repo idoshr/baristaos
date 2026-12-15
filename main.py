@@ -1,7 +1,7 @@
 import argparse
 import os
 from contextlib import ExitStack, contextmanager
-from typing import TYPE_CHECKING, Dict, FrozenSet, Optional, Tuple
+from typing import TYPE_CHECKING, Dict, FrozenSet, Optional, Set, Tuple
 
 from baristaos.analog_sensor.analog_sensor import MedianFilterADC
 from baristaos.analog_sensor.pressure_analog_sensor import (
@@ -189,8 +189,9 @@ def build_web_server(sim=False):
     without them. So does a reference, bean bags or Visualizer file that
     shares a name with a state file, this server's or another open one's,
     counting the ``.bak`` each store keeps beside its file: a write to one
-    would replace the other. Two dashboards may share a Visualizer file:
-    it is read on each use, never cached.
+    would replace the other. A Visualizer file is not a calibration file of
+    this build or an earlier one either. Two dashboards may share a
+    Visualizer file: it is read on each use, never cached.
     Once that server's stores are closed (the app shut down), a call builds a
     new one.
     """
@@ -261,9 +262,7 @@ def build_web_server(sim=False):
             shot_path,
             reference_path,
             beans_path,
-            calibration_path(),
-            _pressure_offset_path("Head"),
-            _pressure_offset_path("Boiler"),
+            *(path for _, path in _calibration_files()),
         ),
         visualizer_path,
     )
@@ -356,8 +355,9 @@ def _check_visualizer_file(own: FrozenSet[str], path: str) -> None:
 
     Clearing the account deletes the file, so it must never be the shot log
     or another store's file, a calibration file, or a ``.bak`` of one.
-    ``own`` is every name this dashboard's other stores and the sensors'
-    calibration write. A Visualizer file that another
+    ``own`` is every name this dashboard's other stores and this build's
+    sensor calibration write; ``_calibration_names`` adds the calibration
+    of every earlier build in this process. A Visualizer file that another
     open dashboard also uses is fine: it is read on each use.
     """
     names = _state_names(path)
@@ -365,6 +365,11 @@ def _check_visualizer_file(own: FrozenSet[str], path: str) -> None:
         raise ValueError(
             f"VISUALIZER_STATE {_state_file(path)} is also a state file "
             "of this dashboard, counting each file's .bak"
+        )
+    if names & _calibration_names:
+        raise ValueError(
+            f"VISUALIZER_STATE {_state_file(path)} is a calibration file of "
+            "sensors built in this process, counting each file's .bak"
         )
     for other in _web_servers.values():
         taken = _state_names(
@@ -387,6 +392,46 @@ def _check_visualizer_file(own: FrozenSet[str], path: str) -> None:
                 f"{_state_file(other.visualizer.state_path)} is the Visualizer "
                 "file of an open dashboard, counting each file's .bak"
             )
+
+
+# Every name the calibrated sensors of a real-machine build in this process
+# write: the flow and pressure files and their .bak. Remove deletes the
+# Visualizer file and a learned offset replaces its file, so no file is
+# both, whichever build came first. Kept for the life of the process: a
+# sensor has no close this could follow.
+_calibration_names: Set[str] = set()
+
+
+def _calibration_files() -> Tuple[Tuple[str, str], ...]:
+    """The calibration files the sensors would use now, each with its setting."""
+    return (
+        ("FLOW_CALIBRATION_PATH", calibration_path()),
+        ("PRESSURE_OFFSET_DIR", _pressure_offset_path("Head")),
+        ("PRESSURE_OFFSET_DIR", _pressure_offset_path("Boiler")),
+    )
+
+
+def _claim_calibration_files() -> None:
+    """Refuse calibration files an open dashboard keeps its account in.
+
+    Called before the sensors open their files, on every real-machine
+    build: with or without a dashboard, and when the dashboard is one
+    already open. The files are then remembered, so a later dashboard
+    cannot take one as its Visualizer file either.
+    """
+    files = _calibration_files()
+    for other in _web_servers.values():
+        if _web_server_is_closed(other):
+            continue
+        theirs = _state_names(other.visualizer.state_path)
+        for variable, path in files:
+            if _state_names(path) & theirs:
+                raise ValueError(
+                    f"{variable} puts a calibration file at {_state_file(path)}, "
+                    "the Visualizer file of an open dashboard, counting each "
+                    "file's .bak"
+                )
+    _calibration_names.update(_state_names(*(path for _, path in files)))
 
 
 def _state_file(path: Optional[str]) -> Optional[str]:
@@ -499,6 +544,7 @@ def build_analog_devices(adc_type=None, flow_sample_interval=_UNSET, adc_builder
             SimulatedMachine(seed=seed, loop=True),
             sample_interval=interval,
         )
+    _claim_calibration_files()
     if adc_builder is None:
 
         def adc_builder(pin, gain):
@@ -576,6 +622,10 @@ def build_from_env(environ=None, sim=None, recorder=None):
         if sim:
             os.environ["ADC_TYPE"] = "SIM"
         ha = build_home_assistant_client()
+        # Before the dashboard, so a calibration file that is an open
+        # dashboard's Visualizer file fails before anything new is opened.
+        if not sim:
+            _claim_calibration_files()
         # The dashboard comes before the sensors, so a bad WEB_PORT,
         # SHOT_HISTORY_MAX or machine profile fails before any driver is
         # opened or sampler thread started.

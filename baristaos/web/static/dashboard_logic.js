@@ -1733,14 +1733,26 @@
       };
     }
     const again = ["timeout", "network", "rate_limited", "upstream"].indexOf(reason) >= 0;
+    // shot_changed: the id is another shot's now, so its file is too.
     return {
       kind: "error",
       message: said || VISUALIZER_FALLBACK,
       url: null,
-      offerFile: reason !== "no_curve",
+      offerFile: reason !== "no_curve" && reason !== "shot_changed",
       offerSettings: reason === "auth" || reason === "forbidden",
       retry: again,
     };
+  }
+
+  // The body of POST /api/shots/{id}/visualizer for the shot on screen. Its
+  // started_at lets the Pi refuse a newer shot that took the same id.
+  function visualizerUploadBody(shot, confirmed) {
+    const body = {};
+    if (shot && typeof shot.started_at === "string" && shot.started_at) {
+      body.started_at = shot.started_at;
+    }
+    if (confirmed) body.confirm_suspect = true;
+    return body;
   }
 
   function visualizerSuspectConfirm() {
@@ -1893,6 +1905,7 @@
     visualizerShotUrl: visualizerShotUrl,
     visualizerOutcome: visualizerOutcome,
     visualizerSuspectConfirm: visualizerSuspectConfirm,
+    visualizerUploadBody: visualizerUploadBody,
     visualizerSettingsText: visualizerSettingsText,
     visualizerAccountBody: visualizerAccountBody,
     bagFormBody: bagFormBody,

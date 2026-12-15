@@ -5,6 +5,8 @@ The HA client and the dashboard used to be built at import. A missing
 and shot history, and the HA client was built twice.
 """
 
+import contextlib
+import io
 import json
 import os
 import subprocess
@@ -562,6 +564,77 @@ print("visualizer-clash-ok")
         result = self._run(script)
         self.assertIn("visualizer-clash-ok", result.stdout)
 
+    def test_a_calibration_file_and_an_account_file_never_meet(self):
+        # A build's environ steers its calibration paths, so they are checked
+        # across builds, whichever came first.
+        script = (
+            _NO_SENSORS
+            + """
+others = {
+    "MACHINE_PROFILE_STATE": "~/.baristaos/p2.json",
+    "WATER_TANK_STATE": "~/.baristaos/t2.json",
+    "SHOT_HISTORY_STATE": "~/.baristaos/s2.json",
+    "REFERENCE_SHOTS_STATE": "~/.baristaos/r2.json",
+    "BEAN_BAGS_STATE": "~/.baristaos/b2.json",
+}
+
+def refused(environ, words):
+    try:
+        main.build_from_env(sim=False, environ=environ)
+    except ValueError as error:
+        assert words in str(error), (environ, error)
+    else:
+        raise AssertionError(f"accepted: {environ}")
+
+# An earlier build's flow calibration is never a later dashboard's account.
+_, _, _, serve, _ = main.build_from_env(
+    sim=False,
+    environ={
+        "FLOW_CALIBRATION_PATH": "~/.baristaos/own_flow.json",
+        "VISUALIZER_STATE": "~/.baristaos/v1.json",
+    },
+)
+refused(
+    dict(others, VISUALIZER_STATE="~/.baristaos/own_flow.json"),
+    "calibration file of sensors built in this process",
+)
+refused(
+    dict(others, VISUALIZER_STATE="~/.baristaos/own_flow.json.bak"),
+    "calibration file of sensors built in this process",
+)
+# Nor is the open dashboard's account a later build's calibration: with
+# the same dashboard, already open...
+refused(
+    {
+        "FLOW_CALIBRATION_PATH": "~/.baristaos/v1.json",
+        "VISUALIZER_STATE": "~/.baristaos/v1.json",
+    },
+    "FLOW_CALIBRATION_PATH puts a calibration file at",
+)
+# ...or with no dashboard at all.
+refused(
+    {
+        "WEB_ENABLE": "false",
+        "PRESSURE_OFFSET_DIR": "~/.baristaos",
+        "FLOW_CALIBRATION_PATH": "~/.baristaos/v1.json.bak",
+    },
+    "Visualizer file of an open dashboard",
+)
+_, _, _, second, _ = main.build_from_env(
+    sim=False,
+    environ=dict(others, VISUALIZER_STATE="~/.baristaos/pz/pressure_head.json"),
+)
+refused(
+    {"WEB_ENABLE": "false", "PRESSURE_OFFSET_DIR": "~/.baristaos/pz"},
+    "PRESSURE_OFFSET_DIR puts a calibration file at",
+)
+assert sorted(main._web_servers.values(), key=id) == sorted([serve, second], key=id)
+print("calibration-claims-ok")
+"""
+        )
+        result = self._run(script)
+        self.assertIn("calibration-claims-ok", result.stdout)
+
     def test_sim_dashboard_honours_shot_history_max(self):
         script = """
 import main
@@ -625,6 +698,72 @@ class TestVisualizerPath(unittest.TestCase):
         with mock.patch.dict(os.environ, {"VISUALIZER_STATE": "/srv/v.json"}):
             self.assertEqual(main._visualizer_path(True), "/srv/v.json")
             self.assertEqual(main._visualizer_path(False), "/srv/v.json")
+
+
+class TestCalibrationClaims(unittest.TestCase):
+    """Sensors built on their own check the open accounts too."""
+
+    def setUp(self):
+        import main
+
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        self.dir = Path(scratch.name)
+        for name, value in (("_web_servers", {}), ("_calibration_names", set())):
+            patcher = mock.patch.object(main, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        environ = mock.patch.dict(
+            os.environ,
+            {
+                "FLOW_CALIBRATION_PATH": str(self.dir / "flow.json"),
+                "PRESSURE_OFFSET_DIR": str(self.dir),
+            },
+        )
+        environ.start()
+        self.addCleanup(environ.stop)
+
+    @staticmethod
+    def _no_adc(pin, gain):
+        raise OSError("no ADC here")
+
+    def _open_dashboard(self, account):
+        from types import SimpleNamespace
+
+        import main
+
+        server = SimpleNamespace(
+            visualizer=SimpleNamespace(state_path=str(account)),
+            tank=SimpleNamespace(closed=False),
+            shot_history=SimpleNamespace(closed=False),
+        )
+        main._web_servers[("p", "t", str(account))] = server
+        return server
+
+    def test_an_open_account_file_stops_the_sensors_first(self):
+        import main
+
+        self._open_dashboard(self.dir / "pressure_boiler.json")
+        with contextlib.redirect_stdout(io.StringIO()):
+            with self.assertRaisesRegex(ValueError, "PRESSURE_OFFSET_DIR"):
+                main.build_analog_devices(adc_type="ADS1115", adc_builder=self._no_adc)
+        self.assertFalse((self.dir / "flow.json").exists())
+        self.assertEqual(main._calibration_names, set())
+
+    def test_a_closed_dashboard_no_longer_holds_its_file(self):
+        import main
+
+        server = self._open_dashboard(self.dir / "flow.json")
+        server.tank.closed = True
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(
+                main.build_analog_devices(adc_type="ADS1115", adc_builder=self._no_adc),
+                [],
+            )
+        self.assertIn(os.path.realpath(self.dir / "flow.json"), main._calibration_names)
+        # And the next dashboard cannot take it as its account.
+        with self.assertRaisesRegex(ValueError, "calibration file"):
+            main._check_visualizer_file(frozenset(), str(self.dir / "flow.json.bak"))
 
 
 class TestWebEnabled(unittest.TestCase):

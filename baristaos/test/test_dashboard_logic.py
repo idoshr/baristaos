@@ -2877,3 +2877,54 @@ class TestVisualizerPage:
         assert save.index("if (res.ok)") < save.index("resetVisualizerForm(false);")
         # The account is sent once, in a POST body, never in a URL.
         assert "fetch('/api/visualizer', {\n      method: 'POST'" in save
+
+    def _function(self, name):
+        start = self.page.index(name)
+        body = self.page[start:]
+        return body[: body.index("\n}\n")]
+
+    def test_a_stale_cached_logic_module_hides_visualizer(self):
+        # Just after an update, the cached dashboard_logic.js can be the old
+        # one. The button and the section stay hidden rather than throwing.
+        ready = self._function("function visualizerLogicReady(")
+        for name in (
+            "visualizerOutcome",
+            "visualizerSuspectConfirm",
+            "visualizerSettingsText",
+            "visualizerAccountBody",
+        ):
+            assert f"'{name}'" in ready
+        bind = self._function("function bindVisualizerShare(")
+        assert "button.hidden = !shot || !visualizerLogicReady();" in bind
+        paint = self._function("function paintVisualizerSettings(")
+        assert paint.index("visualizerLogicReady()") < paint.index(
+            "DashboardLogic.visualizerSettingsText"
+        )
+        assert "getElementById('visualizer-card').hidden = !ready;" in paint
+        # Closing Settings gives the page back even if the reset throws.
+        close = self._function("function closeSettings(")
+        assert "} finally {\n    releaseSettingsBackground();" in close
+
+    def test_a_waiting_confirmation_keeps_its_shot(self):
+        confirm = self._function("function openVisualizerConfirm(")
+        assert confirm.index("if (visualizerPending)") < confirm.index(
+            "visualizerPending = {"
+        )
+        assert "visualizerConfirmQueue.push({ shot: shot });" in confirm
+        assert "visualizerShotLabel(shot)" in confirm
+        label = self._function("function visualizerShotLabel(")
+        assert "The shot from ${day} at ${parts.time}." in label
+        for handler in ("visualizer-dialog-cancel", "visualizer-dialog-go"):
+            wired = self.page[self.page.index(f"getElementById('{handler}')") :]
+            wired = wired[: wired.index("\n});\n")]
+            assert "nextVisualizerConfirm();" in wired
+
+    def test_an_old_account_read_never_undoes_a_save(self):
+        load = self._function("async function loadVisualizer(")
+        assert "const read = ++visualizerRead;" in load
+        assert load.count("read !== visualizerRead") == 2
+        for name in (
+            "async function saveVisualizerAccount(",
+            "async function removeVisualizerAccount(",
+        ):
+            assert "visualizerRead += 1;" in self._function(name)

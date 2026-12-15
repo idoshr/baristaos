@@ -60,9 +60,10 @@ import re
 import tempfile
 import threading
 from datetime import datetime
-from typing import Iterable, Optional
+from typing import Any, Iterable, Optional, Union
 
 import requests
+from requests.auth import AuthBase
 
 from baristaos.state_home import expand_state_path
 
@@ -85,6 +86,8 @@ _UUID = re.compile(
     r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
 )
 _CONTROL = re.compile(r"[\x00-\x1f\x7f]")
+# A lone UTF-16 half. JSON's "\\ud800" escape gives one, and UTF-8 can't hold it.
+_SURROGATE = re.compile("[\ud800-\udfff]")
 _TOKEN = re.compile(r"^[\x21-\x7e]+$")
 _SERVER_TEXT_LIMIT = 200
 
@@ -109,7 +112,7 @@ def _number(value) -> Optional[float]:
     return number if math.isfinite(number) else None
 
 
-def clip_samples(samples, seconds) -> list:
+def clip_samples(samples: Optional[Iterable[Any]], seconds: object) -> list[dict]:
     """The points the dashboard charts, as ``clipShotSamples`` picks them.
 
     With a duration, points after it are left off. Without one, only a
@@ -154,7 +157,9 @@ def _unix_seconds(started_at) -> Optional[int]:
 def _text(value) -> Optional[str]:
     if not isinstance(value, str):
         return None
-    text = value.strip()
+    # A saved note can hold a lone surrogate, which UTF-8 can't encode. It
+    # becomes U+FFFD, so the file is still written and the rest is kept.
+    text = _SURROGATE.sub("\ufffd", value).strip()
     return text or None
 
 
@@ -181,6 +186,9 @@ def shot_file(shot: dict) -> dict:
     if not points:
         raise NoCurve("This shot was saved without a curve.")
     elapsed = [round(float(point["t"]), 2) for point in points]
+    # Visualizer matches an upload to an earlier one by a hash of these
+    # curves, not by the start time, so sending a shot again updates the
+    # same shot there. Two shots with identical curves would be one shot.
     pressure = [_number(point.get("head_bar")) for point in points]
     flow = [_number(point.get("flow_mls")) for point in points]
 
@@ -316,6 +324,7 @@ def _clean_email(value) -> str:
         or ":" in email
         or re.search(r"\s", email)
         or _CONTROL.search(email)
+        or _SURROGATE.search(email)
     ):
         raise VisualizerInputError(
             "Enter the email you sign in to Visualizer with.", "email"
@@ -327,7 +336,11 @@ def _clean_password(value) -> str:
     # Not stripped: spaces at either end can be part of a password.
     if not isinstance(value, str) or not value:
         raise VisualizerInputError("Enter your Visualizer password.", "password")
-    if len(value) > PASSWORD_LIMIT or _CONTROL.search(value):
+    if (
+        len(value) > PASSWORD_LIMIT
+        or _CONTROL.search(value)
+        or _SURROGATE.search(value)
+    ):
         raise VisualizerInputError(
             "That password can't be sent to Visualizer.", "password"
         )
@@ -350,7 +363,7 @@ def _clean_token(value) -> str:
     return token
 
 
-def credentials_from_body(body) -> VisualizerCredentials:
+def credentials_from_body(body: object) -> VisualizerCredentials:
     """``{"email", "password"}`` or ``{"token"}``, checked. Raises on anything else."""
     if not isinstance(body, dict):
         raise VisualizerInputError("Send an email and password, or a token.")
@@ -386,13 +399,23 @@ def _from_file(payload) -> VisualizerCredentials:
         raise ValueError("unusable account") from error
 
 
-def _fsync_directory(directory: str) -> None:
+def _open_directory(directory: str) -> int:
     flags = os.O_RDONLY
     if hasattr(os, "O_DIRECTORY"):
         flags |= os.O_DIRECTORY
-    fd = os.open(directory, flags)
+    return os.open(directory, flags)
+
+
+def _sync_directory(fd: int, directory: str, done: str) -> None:
+    """fsync a directory after a change that has already taken effect.
+
+    The change stands whatever happens here, so a failure is printed, not
+    raised: the caller must not report the previous state as still in use.
+    """
     try:
         os.fsync(fd)
+    except OSError as error:
+        print(f"{done}, but could not sync {directory} ({type(error).__name__})")
     finally:
         os.close(fd)
 
@@ -404,29 +427,37 @@ def write_private(path: str, text: str) -> None:
     so the name never points at a file anyone else could read, even for a
     moment. No ``.bak`` is kept: a second copy of the secret is one more
     file to leak.
+
+    Raises only while the previous file is still the one in use. Once the
+    new file has replaced it, syncing the directory is best effort.
     """
     directory = os.path.dirname(path) or "."
     os.makedirs(directory, mode=0o700, exist_ok=True)
-    handle, temp_path = tempfile.mkstemp(dir=directory, prefix=".tmp-visualizer-")
-    temp: Optional[str] = temp_path
+    # Opened first, so a directory that can't be synced stops the save
+    # before anything changes.
+    directory_fd = _open_directory(directory)
+    replaced = False
     try:
-        os.fchmod(handle, 0o600)
-        with os.fdopen(handle, "w", encoding="utf-8") as file:
-            file.write(text)
-            file.write("\n")
-            file.flush()
-            os.fsync(file.fileno())
-        os.replace(temp_path, path)
-        temp = None
-        os.chmod(path, 0o600)
-        _fsync_directory(directory)
-    except BaseException:
-        if temp is not None:
-            try:
-                os.unlink(temp)
-            except OSError:
-                pass
-        raise
+        handle, temp_path = tempfile.mkstemp(dir=directory, prefix=".tmp-visualizer-")
+        try:
+            with os.fdopen(handle, "w", encoding="utf-8") as file:
+                os.fchmod(file.fileno(), 0o600)
+                file.write(text)
+                file.write("\n")
+                file.flush()
+                os.fsync(file.fileno())
+            os.replace(temp_path, path)
+            replaced = True
+        finally:
+            if not replaced:
+                try:
+                    os.unlink(temp_path)
+                except OSError:
+                    pass
+    finally:
+        if not replaced:
+            os.close(directory_fd)
+    _sync_directory(directory_fd, directory, f"Saved {path}")
 
 
 class VisualizerSettings:
@@ -478,14 +509,27 @@ class VisualizerSettings:
             self._memory = None
             if self.state_path is None:
                 return
+            directory = os.path.dirname(self.state_path) or "."
             try:
-                os.remove(self.state_path)
+                directory_fd = _open_directory(directory)
             except FileNotFoundError:
-                pass
+                return
             except OSError as error:
                 raise VisualizerSaveError(
                     f"Could not remove {self.state_path} ({type(error).__name__})"
                 ) from None
+            try:
+                os.remove(self.state_path)
+            except FileNotFoundError:
+                os.close(directory_fd)
+                return
+            except OSError as error:
+                os.close(directory_fd)
+                raise VisualizerSaveError(
+                    f"Could not remove {self.state_path} ({type(error).__name__})"
+                ) from None
+            # Synced, so a power cut can't bring a removed account back.
+            _sync_directory(directory_fd, directory, f"Removed {self.state_path}")
 
     def _load(self) -> Optional[VisualizerCredentials]:
         path = self.state_path
@@ -609,6 +653,24 @@ def upload_error(status: int, text: str) -> UploadError:
     )
 
 
+class _SavedAuthorization(AuthBase):
+    """Sets the saved account's Authorization header.
+
+    Passed as ``auth``, so Requests never swaps in a ``~/.netrc`` entry for
+    visualizer.coffee and uploads under another account.
+    """
+
+    def __init__(self, value: str):
+        self.value = value
+
+    def __call__(self, request):
+        request.headers["Authorization"] = self.value
+        return request
+
+    def __repr__(self) -> str:
+        return "_SavedAuthorization()"
+
+
 class VisualizerClient:
     """Sends one shot file to Visualizer.
 
@@ -620,8 +682,8 @@ class VisualizerClient:
         self,
         upload_url: str = UPLOAD_URL,
         shot_url: str = SHOT_URL,
-        timeout=TIMEOUT,
-        session=None,
+        timeout: Union[float, tuple[float, float]] = TIMEOUT,
+        session: Optional[requests.Session] = None,
     ):
         self.upload_url = upload_url
         self.shot_url = shot_url
@@ -635,7 +697,6 @@ class VisualizerClient:
             "Content-Type": "application/json",
             "Accept": "application/json",
             "User-Agent": "BaristaOS",
-            "Authorization": credentials.authorization(),
         }
         poster = self.session if self.session is not None else requests
         try:
@@ -644,13 +705,17 @@ class VisualizerClient:
                 self.upload_url,
                 data=body,
                 headers=headers,
+                auth=_SavedAuthorization(credentials.authorization()),
                 timeout=self.timeout,
                 allow_redirects=False,
             )
         except requests.Timeout:
+            # The shot may have landed. Visualizer matches a repeat upload to
+            # the same shot, so trying again can't add it twice.
             raise UploadError(
                 "timeout",
-                "Visualizer didn't answer in time. Try again, or download the file.",
+                "Visualizer didn't answer in time, so the shot may or may not be "
+                "there. Trying again won't add it twice.",
             ) from None
         except requests.RequestException:
             # ``from None``: the request's error text and its chain stay out
@@ -671,6 +736,9 @@ class VisualizerClient:
         shot_id = payload.get("id") if isinstance(payload, dict) else None
         if not isinstance(shot_id, str) or not _UUID.match(shot_id):
             raise UploadError(
-                "upstream", "Visualizer answered without a shot id. Try again later."
+                "upstream",
+                "Visualizer answered without a link to the shot. It may be there "
+                "anyway: check your shots on Visualizer. Trying again won't add it "
+                "twice.",
             )
         return UploadResult(shot_id, self.shot_url.format(id=shot_id))

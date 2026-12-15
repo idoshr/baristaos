@@ -1,7 +1,9 @@
 """The Pi's shot records and status payload match contracts/."""
 
+import contextlib
 import importlib.util
 import inspect
+import io
 import json
 import re
 import unittest
@@ -562,6 +564,44 @@ class TestVisualizerContracts(unittest.TestCase):
         cleared = client.delete("/api/visualizer", headers=header)
         jsonschema.validate(cleared.get_json(), status_schema)
         self.assertEqual(cleared.get_json(), {"configured": False})
+
+    def test_account_errors_match_their_documented_responses(self):
+        from baristaos.visualizer import VisualizerSaveError
+
+        def declared(method, status):
+            response = OPENAPI["paths"]["/api/visualizer"][method]["responses"][status]
+            ref = response.get("$ref")
+            if ref:
+                response = OPENAPI["components"]["responses"][ref.rsplit("/", 1)[1]]
+            schema = _openapi_to_json_schema(
+                response["content"]["application/json"]["schema"]
+            )
+            schema["$defs"] = _openapi_to_json_schema(OPENAPI["components"]["schemas"])
+            return schema
+
+        class Failing:
+            def save(self, credentials):
+                raise VisualizerSaveError("Could not save (PermissionError)")
+
+            def clear(self):
+                raise VisualizerSaveError("Could not remove (PermissionError)")
+
+        server = self._server()
+        server.visualizer = Failing()
+        client = server.app.test_client()
+        header = {"X-Espresso-Dashboard": "1"}
+        with contextlib.redirect_stdout(io.StringIO()):
+            saved = client.post(
+                "/api/visualizer", json={"token": "abc123"}, headers=header
+            )
+            removed = client.delete("/api/visualizer", headers=header)
+        self.assertEqual(saved.status_code, 503)
+        jsonschema.validate(saved.get_json(), declared("post", "503"))
+        self.assertEqual(removed.status_code, 503)
+        jsonschema.validate(removed.get_json(), declared("delete", "503"))
+        refused = client.post("/api/visualizer", json={"token": ""}, headers=header)
+        self.assertEqual(refused.status_code, 400)
+        jsonschema.validate(refused.get_json(), declared("post", "400"))
 
     def test_the_file_matches_its_schema_and_never_has_samples(self):
         server = self._server()

@@ -13,7 +13,7 @@ from baristaos.app import BaristaOS
 from baristaos.bean_bags import DEFAULT_STATE_PATH as DEFAULT_BEANS_PATH
 from baristaos.bean_bags import BeanBags
 from baristaos.channeling_guard import thresholds_from_env as channeling_from_env
-from baristaos.flow_calibration import load_pulses_per_liter
+from baristaos.flow_calibration import calibration_path, load_pulses_per_liter
 from baristaos.machine_profile import DEFAULT_STATE_PATH as DEFAULT_MACHINE_PROFILE_PATH
 from baristaos.machine_profile import MachineProfileStore
 from baristaos.machine_state import MachineStateClassifier
@@ -252,8 +252,19 @@ def build_web_server(sim=False):
             ("BEAN_BAGS_STATE", beans_path),
         ),
     )
+    # Remove deletes the Visualizer file, so it is never a store's file or
+    # a calibration file either.
     _check_visualizer_file(
-        _state_names(profile_path, tank_path, shot_path, reference_path, beans_path),
+        _state_names(
+            profile_path,
+            tank_path,
+            shot_path,
+            reference_path,
+            beans_path,
+            calibration_path(),
+            _pressure_offset_path("Head"),
+            _pressure_offset_path("Boiler"),
+        ),
         visualizer_path,
     )
     profiles = MachineProfileStore(
@@ -344,8 +355,9 @@ def _check_visualizer_file(own: FrozenSet[str], path: str) -> None:
     """Refuse a Visualizer file that is a state file, here or in an open dashboard.
 
     Clearing the account deletes the file, so it must never be the shot log
-    or another store's file, or a ``.bak`` of one. ``own`` is every name
-    this dashboard's other stores write. A Visualizer file that another
+    or another store's file, a calibration file, or a ``.bak`` of one.
+    ``own`` is every name this dashboard's other stores and the sensors'
+    calibration write. A Visualizer file that another
     open dashboard also uses is fine: it is read on each use.
     """
     names = _state_names(path)

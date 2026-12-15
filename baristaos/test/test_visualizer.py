@@ -18,6 +18,7 @@ import unittest
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from unittest import mock
 
 import requests
 
@@ -237,6 +238,16 @@ class TestShotFile(unittest.TestCase):
         self.assertIsNone(body["flow"]["flow"][3])
         self.assertIsNone(body["pressure"]["pressure"][4])
 
+    def test_a_lone_surrogate_in_saved_text_still_makes_a_file(self):
+        shot = served(76, note="Syrupy \ud83d end", bean="Kiambu\udc00", grind="2.5")
+        text = shot_file_bytes(shot).decode("utf-8")
+        settings = json.loads(text)["app"]["data"]["settings"]
+        self.assertEqual(settings["espresso_notes"], "Syrupy \ufffd end")
+        self.assertEqual(settings["bean_type"], "Kiambu\ufffd")
+        # A real character outside the BMP is kept as it is.
+        emoji = served(76, note="Syrupy \U0001f600")
+        self.assertIn("\U0001f600", shot_file_bytes(emoji).decode("utf-8"))
+
     def test_bean_dose_grind_note_and_start_time(self):
         shot = served(
             76, bean=" Kiambu ", dose=18.04, grind="2.5", note="Syrupy, red fruit"
@@ -352,6 +363,9 @@ class TestCredentials(unittest.TestCase):
             ({"email": "a:b@example.com", "password": PASSWORD}, "email"),
             ({"email": EMAIL, "password": ""}, "password"),
             ({"email": EMAIL, "password": "bad\nSECRETQQQ"}, "password"),
+            # A lone surrogate: JSON can carry one, UTF-8 can't encode it.
+            ({"email": EMAIL, "password": "SECRETQQQ\ud800"}, "password"),
+            ({"email": "bar\udfffQQQ@example.com", "password": PASSWORD}, "email"),
             ({"email": EMAIL}, "password"),
             ({"token": "two words SECRETQQQ"}, "token"),
             ({"token": "Bearer "}, "token"),
@@ -470,6 +484,50 @@ class TestSettingsFile(unittest.TestCase):
         self.assertEqual(os.listdir(self.dir), ["visualizer.json"])
         with self.assertRaises(VisualizerSaveError):
             self.settings.clear()
+
+    def test_a_directory_that_cannot_be_synced_stops_the_save_first(self):
+        self.settings.save(VisualizerCredentials(token=TOKEN))
+        with mock.patch.object(
+            visualizer, "_open_directory", side_effect=PermissionError("denied")
+        ):
+            with self.assertRaises(VisualizerSaveError):
+                self.settings.save(
+                    VisualizerCredentials(email=EMAIL, password=PASSWORD)
+                )
+        # Nothing changed: the previous account is the one in use.
+        self.assertEqual(self.settings.credentials().token, TOKEN)
+        self.assertEqual(os.listdir(self.dir), ["visualizer.json"])
+
+    def test_a_failed_sync_after_the_replace_keeps_the_new_account(self):
+        self.settings.save(VisualizerCredentials(token=TOKEN))
+        real_fsync = os.fsync
+
+        def fsync(fd):
+            if stat.S_ISDIR(os.fstat(fd).st_mode):
+                raise OSError("I/O error")
+            real_fsync(fd)
+
+        with mock.patch.object(visualizer.os, "fsync", side_effect=fsync):
+            with captured() as output:
+                self.settings.save(
+                    VisualizerCredentials(email=EMAIL, password=PASSWORD)
+                )
+        # The save is reported as done, because the new account is in use.
+        self.assertEqual(self.settings.credentials().password, PASSWORD)
+        self.assertEqual(_mode(self.path), 0o600)
+        self.assertIn("could not sync", output["all"])
+        for secret in SECRETS + (EMAIL,):
+            self.assertNotIn(secret, output["all"])
+
+    def test_clear_syncs_the_directory(self):
+        self.settings.save(VisualizerCredentials(token=TOKEN))
+        with mock.patch.object(
+            visualizer, "_sync_directory", wraps=visualizer._sync_directory
+        ) as synced:
+            self.settings.clear()
+        self.assertFalse(self.path.exists())
+        synced.assert_called_once()
+        self.assertEqual(synced.call_args.args[1], str(self.dir))
 
     def test_a_new_settings_object_creates_no_file(self):
         self.assertFalse(self.settings.configured())
@@ -691,6 +749,28 @@ class TestUploadClient(MockTestCase):
             self.upload(VisualizerCredentials(token=TOKEN)).reason, "upstream"
         )
 
+    def test_a_netrc_entry_never_replaces_the_saved_account(self):
+        # Requests reads ~/.netrc when no auth is given, and its entry would
+        # replace the Authorization header. The saved account always wins.
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        netrc = Path(scratch.name) / "netrc"
+        netrc.write_text("machine 127.0.0.1 login other@example.com password other\n")
+        os.chmod(netrc, 0o600)
+        session = requests.Session()  # trust_env on: netrc is read
+        self.addCleanup(session.close)
+        client = VisualizerClient(upload_url=self.mock.url, session=session)
+        local = "127.0.0.1,localhost"
+        environ = {"NETRC": str(netrc), "NO_PROXY": local, "no_proxy": local}
+        with mock.patch.dict(os.environ, environ):
+            client.upload(b'{"elapsed": [0.0]}', VisualizerCredentials(token=TOKEN))
+            client.upload(
+                b'{"elapsed": [0.0]}',
+                VisualizerCredentials(email=EMAIL, password=PASSWORD),
+            )
+        sent = [request["headers"]["Authorization"] for request in self.mock.requests]
+        self.assertEqual(sent, [f"Bearer {TOKEN}", f"Basic {BASIC}"])
+
     def test_server_text_that_echoes_the_secret_is_redacted(self):
         self.mock.answer(422, {"error": f"Bad file for {PASSWORD} and {BASIC}"})
         error = self.upload(VisualizerCredentials(email=EMAIL, password=PASSWORD))
@@ -838,6 +918,23 @@ class TestFileRoute(ServerTestCase):
         notes = response.get_json()["app"]["data"]["settings"]["espresso_notes"]
         self.assertIn("Simulated", notes)
 
+    def test_a_note_saved_with_a_lone_surrogate_downloads_and_uploads(self):
+        # The shot editor takes a JSON "\\ud800" escape, which UTF-8 can't hold.
+        saved = self.http.post(
+            "/api/shots/76",
+            data='{"note": "Syrupy \\ud800"}',
+            content_type="application/json",
+            headers=HEADER,
+        )
+        self.assertEqual(saved.status_code, 200)
+        response = self.http.get("/api/shots/76/visualizer")
+        self.assertEqual(response.status_code, 200)
+        notes = response.get_json()["app"]["data"]["settings"]["espresso_notes"]
+        self.assertEqual(notes, "Syrupy \ufffd")
+        self.save_account()
+        uploaded = self.http.post("/api/shots/76/visualizer", json={}, headers=HEADER)
+        self.assertEqual(uploaded.status_code, 200)
+
     def test_unknown_shot_and_no_curve(self):
         self.assertEqual(self.http.get("/api/shots/999/visualizer").status_code, 404)
         response = self.http.get("/api/shots/82/visualizer")
@@ -949,6 +1046,9 @@ class TestUploadRoute(ServerTestCase):
     def test_an_upload_never_holds_up_the_render_loop(self):
         """While Visualizer takes its time, ticks and status polls go on."""
         self.save_account()
+        # Long enough that the upload is still waiting when the checks end,
+        # however slow the runner is. The timeout tests keep the short one.
+        self.client.timeout = (2.0, 30.0)
         self.mock.hold = threading.Event()
         answers = []
         worker = threading.Thread(
@@ -957,22 +1057,30 @@ class TestUploadRoute(ServerTestCase):
             )
         )
         worker.start()
-        self.assertTrue(self.mock.held.wait(5), "the upload never reached the mock")
-        head = PressureAnalogSensor(adc=FakeADC(0.5), name="Head", max_pressure_mpa=2.0)
-        started = time.monotonic()
-        for _ in range(20):
-            head.read()
-            self.server.update([head])
-        status = self.server.status_payload()
-        self.assertLess(time.monotonic() - started, 1.0)
-        self.assertIn("machine", status)
-        # The shot log and the feed are free while the request waits.
-        self.assertTrue(self.history._lock.acquire(timeout=0.5))
-        self.history._lock.release()
-        self.assertTrue(self.server._feed_lock.acquire(timeout=0.5))
-        self.server._feed_lock.release()
-        self.mock.hold.set()
-        worker.join(5)
+        try:
+            self.assertTrue(self.mock.held.wait(5), "the upload never reached the mock")
+            head = PressureAnalogSensor(
+                adc=FakeADC(0.5), name="Head", max_pressure_mpa=2.0
+            )
+            started = time.monotonic()
+            for _ in range(20):
+                head.read()
+                self.server.update([head])
+            status = self.server.status_payload()
+            self.assertLess(time.monotonic() - started, 1.0)
+            self.assertIn("machine", status)
+            # The shot log and the feed are free while the request waits.
+            self.assertTrue(self.history._lock.acquire(timeout=0.5))
+            self.history._lock.release()
+            self.assertTrue(self.server._feed_lock.acquire(timeout=0.5))
+            self.server._feed_lock.release()
+            # All of that ran while the upload was still waiting.
+            self.assertTrue(worker.is_alive())
+            self.assertEqual(answers, [])
+        finally:
+            self.mock.hold.set()
+            worker.join(10)
+        self.assertFalse(worker.is_alive())
         self.assertEqual(answers[0].status_code, 200)
 
 

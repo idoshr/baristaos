@@ -871,8 +871,10 @@ A simulated shot is not uploaded. A shot whose volume is suspect asks
 first, and its notes say the flow line may be wrong. Visualizer's own
 limits come back as messages: a wrong password (401), an account that
 can't upload (403), a file it refused or the 30 shots a day limit (422),
-too many uploads (429), a timeout and no network. Uploading the same
-shot again updates it on Visualizer rather than adding a new one.
+too many uploads (429), a timeout and no network. Visualizer matches an
+upload to an earlier one from the same account by its curves, so uploading
+the same shot again, or trying again after a timeout, updates that shot
+rather than adding a new one.
 
 #### The file
 

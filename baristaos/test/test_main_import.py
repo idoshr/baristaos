@@ -28,6 +28,7 @@ REAL_FILES = (
 CLEARED = (
     "ADC_TYPE",
     "BEAN_BAGS_STATE",
+    "FLOW_CALIBRATION_PATH",
     "SIM_SEED",
     "HA_URL",
     "HA_TOKEN",
@@ -516,6 +517,16 @@ clashes = (
     (dict(others, VISUALIZER_STATE="~/.baristaos/s2.json"), "also a state file"),
     (dict(others, VISUALIZER_STATE="~/.baristaos/b2.json.bak"), "also a state file"),
     (dict(others, VISUALIZER_STATE="~/.baristaos/r2.json"), "also a state file"),
+    # The sensors' calibration files: Remove would delete them.
+    (dict(others, VISUALIZER_STATE="~/.baristaos/flow.json"), "also a state file"),
+    (
+        dict(others, VISUALIZER_STATE="~/.baristaos/pressure_head.json"),
+        "also a state file",
+    ),
+    (
+        dict(others, VISUALIZER_STATE="~/.baristaos/pressure_boiler.json"),
+        "also a state file",
+    ),
     # The open dashboard's files.
     (
         dict(others, VISUALIZER_STATE="~/.baristaos/shot_history.json"),

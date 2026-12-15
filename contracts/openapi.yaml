@@ -451,19 +451,26 @@ components:
             $ref: "#/components/schemas/VisualizerError"
     VisualizerFailed:
       description: >-
-        Visualizer did not take the shot: 504 when it did not answer in
-        time, 502 otherwise. error is a sentence the dashboard can show as
-        it is, and never holds the account.
+        Visualizer did not confirm the shot: 504 when it did not answer in
+        time, 502 otherwise. After a timeout, or an answer with no usable
+        shot id (upstream), the shot may still have arrived. Visualizer
+        matches a repeat upload from the same account to the shot it
+        already has, so sending it again does not add a second one. error is
+        a sentence the dashboard can show as it is, and never holds the
+        account.
       content:
         application/json:
           schema:
             $ref: "#/components/schemas/VisualizerError"
     VisualizerNotSaved:
-      description: The account file could not be written or removed. The previous state stays.
+      description: >-
+        The account file could not be written or removed, and the previous
+        account is still the one in use. Only error is sent: a sentence the
+        dashboard can show as it is.
       content:
         application/json:
           schema:
-            $ref: "#/components/schemas/VisualizerError"
+            $ref: "#/components/schemas/BeanError"
     BadBag:
       description: A field is missing or not valid. Nothing was changed.
       content:

@@ -3780,13 +3780,24 @@ const visualizerOutcomes = new Map();
 const visualizerBusy = new Set();
 let visualizerShot = null;
 let visualizerPending = null;
+// Confirmations waiting for the one on screen, so a second suspect shot
+// never takes over the dialog the first one opened.
+const visualizerConfirmQueue = [];
+
+// Just after an update the page can run with the previous
+// dashboard_logic.js from the cache, which has none of these. Visualizer
+// then stays out of sight until the next load, rather than throwing.
+function visualizerLogicReady() {
+  return ['visualizerOutcome', 'visualizerSuspectConfirm', 'visualizerSettingsText',
+    'visualizerAccountBody'].every(name => typeof DashboardLogic[name] === 'function');
+}
 
 function bindVisualizerShare(shot) {
   const button = document.getElementById('shot-visualizer');
   if (!button) return;
   visualizerShot = shot || null;
-  button.hidden = !shot;
-  if (!shot) return;
+  button.hidden = !shot || !visualizerLogicReady();
+  if (button.hidden) return;
   const busy = visualizerBusy.has(shot.id);
   button.disabled = busy;
   button.textContent = busy ? 'Uploading…' : 'Share to Visualizer';
@@ -3890,7 +3901,21 @@ async function shareToVisualizer(shot, confirmed) {
   else showToast(outcome.message);
 }
 
+// Which shot the dialog is about, as "The shot from yesterday at 2:41 PM."
+function visualizerShotLabel(shot) {
+  if (!shot || !shot.started_at || Number.isNaN(new Date(shot.started_at).getTime())) return '';
+  const parts = shotWhenParts(shot.started_at);
+  const day = parts.day === 'Yesterday' ? 'yesterday' : (parts.day || 'today');
+  return `The shot from ${day} at ${parts.time}.`;
+}
+
 function openVisualizerConfirm(shot) {
+  if (visualizerPending) {
+    const waiting = visualizerPending.shot.id === shot.id ||
+      visualizerConfirmQueue.some(item => item.shot.id === shot.id);
+    if (!waiting) visualizerConfirmQueue.push({ shot: shot });
+    return;
+  }
   const copy = DashboardLogic.visualizerSuspectConfirm();
   const current = document.activeElement;
   visualizerPending = {
@@ -3900,7 +3925,8 @@ function openVisualizerConfirm(shot) {
   document.getElementById('visualizer-dialog-title').textContent = copy.title;
   const body = document.getElementById('visualizer-dialog-body');
   body.replaceChildren();
-  copy.lines.forEach(text => {
+  const label = visualizerShotLabel(shot);
+  [label].concat(copy.lines).filter(Boolean).forEach(text => {
     const p = document.createElement('p');
     p.textContent = text;
     body.append(p);
@@ -3918,10 +3944,20 @@ function closeVisualizerConfirm() {
   return pending;
 }
 
-document.getElementById('visualizer-dialog-cancel').addEventListener('click', closeVisualizerConfirm);
+// The next waiting confirmation, if any, once the one on screen is answered.
+function nextVisualizerConfirm() {
+  const next = visualizerConfirmQueue.shift();
+  if (next) openVisualizerConfirm(next.shot);
+}
+
+document.getElementById('visualizer-dialog-cancel').addEventListener('click', () => {
+  closeVisualizerConfirm();
+  nextVisualizerConfirm();
+});
 document.getElementById('visualizer-dialog-go').addEventListener('click', () => {
   const pending = closeVisualizerConfirm();
   if (pending) shareToVisualizer(pending.shot, true);
+  nextVisualizerConfirm();
 });
 
 function canShareShotFile() {
@@ -4533,9 +4569,13 @@ function closeSettings() {
   switchOpener = null;
   sheet.hidden = true;
   document.querySelector('#settings-screen h2').textContent = 'Settings';
-  // What was typed for Visualizer does not stay in the page.
-  resetVisualizerForm(false);
-  releaseSettingsBackground();
+  // What was typed for Visualizer does not stay in the page. The rest of
+  // the page comes back even if that fails.
+  try {
+    resetVisualizerForm(false);
+  } finally {
+    releaseSettingsBackground();
+  }
   const opener = settingsOpener;
   settingsOpener = null;
   if (wasOpen && opener && typeof opener.focus === 'function') opener.focus();
@@ -5236,6 +5276,9 @@ function bagField(form, labelText, name, type, value, attrs) {
 let visualizerConfigured = false;
 let visualizerMethod = 'password';
 let visualizerFormOpen = false;
+// Each account read gets a number. A save or a removal moves it on, so a
+// read sent before them can't put back the state they replaced.
+let visualizerRead = 0;
 
 function setVisualizerMethod(method) {
   visualizerMethod = method === 'token' ? 'token' : 'password';
@@ -5273,6 +5316,10 @@ function showVisualizerError(message, field) {
 }
 
 function paintVisualizerSettings() {
+  const ready = visualizerLogicReady();
+  document.getElementById('visualizer-label').hidden = !ready;
+  document.getElementById('visualizer-card').hidden = !ready;
+  if (!ready) return;
   const text = DashboardLogic.visualizerSettingsText(visualizerConfigured);
   document.getElementById('visualizer-title').textContent = text.title;
   document.getElementById('visualizer-detail').textContent = text.detail;
@@ -5291,10 +5338,12 @@ function resetVisualizerForm(open) {
 }
 
 async function loadVisualizer() {
+  const read = ++visualizerRead;
   try {
     const res = await fetch('/api/visualizer', { cache: 'no-store' });
-    if (!res.ok) return;
+    if (!res.ok || read !== visualizerRead) return;
     const body = await res.json();
+    if (read !== visualizerRead) return;
     visualizerConfigured = body && body.configured === true;
     paintVisualizerSettings();
   } catch (err) {
@@ -5325,6 +5374,7 @@ async function saveVisualizerAccount(event) {
     let answer = null;
     try { answer = await res.json(); } catch (err) { answer = null; }
     if (res.ok) {
+      visualizerRead += 1;
       visualizerConfigured = Boolean(answer && answer.configured);
       resetVisualizerForm(false);
       showToast('Visualizer account saved.');
@@ -5356,6 +5406,7 @@ async function removeVisualizerAccount() {
       return;
     }
     const answer = await res.json();
+    visualizerRead += 1;
     visualizerConfigured = Boolean(answer && answer.configured);
     resetVisualizerForm(false);
     showToast('Visualizer account removed.');

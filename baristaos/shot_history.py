@@ -752,11 +752,12 @@ class ShotHistory:
                 self._retire_locked(self._shots[:excess])
                 del self._shots[:excess]
             stored = self._public(shot, with_samples=True)
+            # Built even with no file: it also drops caches of trimmed shots.
             payload = self._snapshot_locked()
-        if self.state_path:
-            self._enqueue(payload)
-            if wait:
-                self.flush()
+            if self.state_path:
+                self._enqueue(payload)
+        if self.state_path and wait:
+            self.flush()
         return stored
 
     def abandon(self) -> None:
@@ -956,11 +957,8 @@ class ShotHistory:
                 active.started_at = _shift_stamp(active.started_at, seconds)
                 active.clock_synced = True
                 changed = True
-            payload = None
             if changed and self.state_path:
-                payload = self._snapshot_locked()
-        if payload is not None:
-            self._enqueue(payload)
+                self._enqueue(self._snapshot_locked())
 
     def status_summary(self, limit: int = 12) -> dict:
         """Small newest-first summary embedded in ``GET /api/status``."""
@@ -1017,6 +1015,12 @@ class ShotHistory:
         self._writer = None
 
     def _enqueue(self, payload: str) -> None:
+        """Hand a snapshot to the writer. Call with ``_lock`` held.
+
+        Queued under the same lock that built it, so snapshots reach the
+        writer in the order they were taken: an older one can never replace
+        a newer one. The writer only ever takes ``_cv``, never ``_lock``.
+        """
         with self._cv:
             self._generation += 1
             self._pending = payload
@@ -1099,8 +1103,9 @@ class ShotHistory:
                 self._last_bean = cleaned["bean"]
             stored = self._public(shot, with_samples=True)
             payload = self._snapshot_locked()
+            if self.state_path:
+                self._enqueue(payload)
         if self.state_path:
-            self._enqueue(payload)
             self.flush()
         return stored
 

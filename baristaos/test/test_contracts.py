@@ -5,12 +5,15 @@ import inspect
 import json
 import re
 import unittest
+from datetime import date
 from pathlib import Path
 
 import jsonschema
 import yaml
 from jsonschema import Draft202012Validator
 
+from baristaos import bean_bags
+from baristaos.bean_bags import BeanBags
 from baristaos.machine_state import MachineStateClassifier
 from baristaos.reference_shots import ReferenceShots
 from baristaos.shot_history import ShotHistory
@@ -77,7 +80,7 @@ def _openapi_to_json_schema(node):
         if "type" in out:
             kinds = out["type"] if isinstance(out["type"], list) else [out["type"]]
             out["type"] = kinds + ["null"]
-        if "enum" in out:
+        if "enum" in out and None not in out["enum"]:
             out["enum"] = out["enum"] + [None]
     return out
 
@@ -90,6 +93,27 @@ def _response_schema(path):
     resolved = _openapi_to_json_schema(schema)
     resolved["$defs"] = _openapi_to_json_schema(OPENAPI["components"]["schemas"])
     return resolved
+
+
+def _component(name):
+    """A schema from components, ready for jsonschema."""
+    schema = _openapi_to_json_schema({"$ref": f"#/components/schemas/{name}"})
+    schema["$defs"] = _openapi_to_json_schema(OPENAPI["components"]["schemas"])
+    return schema
+
+
+def _request_schema(path):
+    """The JSON body schema of ``POST path``, ready for jsonschema."""
+    schema = OPENAPI["paths"][path]["post"]["requestBody"]["content"][
+        "application/json"
+    ]["schema"]
+    resolved = _openapi_to_json_schema(schema)
+    resolved["$defs"] = _openapi_to_json_schema(OPENAPI["components"]["schemas"])
+    return resolved
+
+
+def _bean_spec_path(path):
+    return re.sub(r"/\d+$", "/{id}", path)
 
 
 class TestContracts(unittest.TestCase):
@@ -281,6 +305,170 @@ class TestContracts(unittest.TestCase):
             (path, method)
             for path, item in OPENAPI["paths"].items()
             if "reference" in path
+            for method in item
+            if method in ("get", "post", "delete")
+        }
+        self.assertEqual(served, declared)
+
+    def _bean_server(self):
+        history = ShotHistory(state_path=None, now=lambda: 1_700_000_000.0)
+        beans = BeanBags(state_path=None, today=lambda: date(2026, 12, 15))
+        server = StatusServer(
+            port=0,
+            tank=WaterTank(state_path=None),
+            shot_history=history,
+            beans=beans,
+        )
+        return server, history
+
+    def test_bean_routes_match_the_openapi_spec(self):
+        server, history = self._bean_server()
+        client = server.app.test_client()
+        header = {"X-Espresso-Dashboard": "1"}
+        bags_schema = _component("BeanBags")
+        empty = client.get("/api/beans").get_json()
+        jsonschema.validate(empty, _response_schema("/api/beans"))
+        writes = (
+            ("/api/beans", {"name": "Kiambu", "weight_g": 60}, 201),
+            ("/api/beans", {"name": "Gicha", "weight_g": 200, "roaster": None}, 201),
+            ("/api/beans/1", {"roast_date": "2026-12-03", "roaster": "Kawa"}, 200),
+            ("/api/beans/2", {"open_date": "2026-12-10"}, 200),
+            ("/api/beans/active", {"id": 2}, 200),
+            ("/api/beans/active", {"id": None}, 200),
+            ("/api/beans/active", {"id": 1}, 200),
+            ("/api/beans/settings", {"low_shots": 0}, 200),
+            ("/api/beans/settings", {"low_shots": 3}, 200),
+            ("/api/beans/2", {"archived": True}, 200),
+        )
+        for path, body, status in writes:
+            spec_path = _bean_spec_path(path)
+            jsonschema.validate(body, _request_schema(spec_path))
+            response = client.post(path, json=body, headers=header)
+            self.assertEqual(response.status_code, status, path)
+            jsonschema.validate(response.get_json(), bags_schema)
+            responses = OPENAPI["paths"][spec_path]["post"]["responses"]
+            self.assertIn(str(status), responses, path)
+        # Linked shots, one without a dose, and a bag used past its weight.
+        for dose in (18.0, None, 30.0, 30.0):
+            history.open()
+            history.sample(0.0, 9.1, 1.2, 1.4)
+            shot = history.commit(27.0, 36.0)
+            if dose is not None:
+                history.update(shot["id"], {"dose": dose})
+        Draft202012Validator(SHOT_SCHEMA).validate(history.get(1))
+        self.assertEqual(history.get(1)["bean_bag_id"], 1)
+        jsonschema.validate(history.list_payload(), _response_schema("/api/shots"))
+        listing = client.get("/api/beans").get_json()
+        jsonschema.validate(listing, _response_schema("/api/beans"))
+        status = server.status_payload()
+        jsonschema.validate(status, _response_schema("/api/status"))
+        active = status["beans"]["active"]
+        self.assertEqual((active["remaining_g"], active["over_g"]), (0.0, 18.0))
+        self.assertEqual(active["undosed_shots"], 1)
+        client.post("/api/beans/active", json={"id": None}, headers=header)
+        status = server.status_payload()
+        jsonschema.validate(status, _response_schema("/api/status"))
+        self.assertIsNone(status["beans"]["active"])
+
+    def test_bean_errors_match_the_openapi_spec(self):
+        server, _ = self._bean_server()
+        client = server.app.test_client()
+        header = {"X-Espresso-Dashboard": "1"}
+        client.post(
+            "/api/beans", json={"name": "Kiambu", "weight_g": 250}, headers=header
+        )
+        error_schema = _component("BeanError")
+        refused = (
+            ("/api/beans", {"name": "Kiambu", "weight_g": 9000}, 400),
+            ("/api/beans", {"name": "Kiambu"}, 400),
+            ("/api/beans", {"name": "Kiambu", "weight_g": 250, "colour": "x"}, 400),
+            ("/api/beans/1", {"name": "x" * 41}, 400),
+            ("/api/beans/9", {"name": "Nope"}, 404),
+            ("/api/beans/active", {"id": 0}, 400),
+            ("/api/beans/active", {"id": 9}, 404),
+            ("/api/beans/settings", {"low_shots": 21}, 400),
+            ("/api/beans", {"name": "Kiambu", "weight_g": 250, "archived": True}, 400),
+        )
+        for path, body, status in refused:
+            spec_path = _bean_spec_path(path)
+            if status == 400:
+                # What the server refuses, the spec refuses too.
+                with self.assertRaises(jsonschema.ValidationError, msg=path):
+                    jsonschema.validate(body, _request_schema(spec_path))
+            response = client.post(path, json=body, headers=header)
+            self.assertEqual(response.status_code, status, path)
+            jsonschema.validate(response.get_json(), error_schema)
+            responses = OPENAPI["paths"][spec_path]["post"]["responses"]
+            self.assertIn(str(status), responses, path)
+
+    def test_the_active_bag_may_be_null_without_help_from_the_converter(self):
+        # OpenAPI 3.0 ignores nullable without a type beside it, so the null
+        # is its own anyOf branch, read here exactly as the spec writes it.
+        active = OPENAPI["components"]["schemas"]["StatusBeans"]["properties"]["active"]
+        self.assertNotIn("nullable", active)
+        null_branch = active["anyOf"][1]
+        self.assertEqual(null_branch["type"], "object")
+        self.assertEqual(null_branch["enum"], [None])
+        self.assertTrue(null_branch["nullable"])
+        schema = _component("StatusBeans")
+        jsonschema.validate({"active": None, "low_shots": 3}, schema)
+        with self.assertRaises(jsonschema.ValidationError):
+            jsonschema.validate({"active": {}, "low_shots": 3}, schema)
+        edit = _request_schema("/api/beans/{id}")
+        jsonschema.validate({"archived": True}, edit)
+
+    def test_the_bean_limits_in_the_spec_are_the_stores(self):
+        schemas = OPENAPI["components"]["schemas"]
+        inputs = schemas["BeanBagInput"]["properties"]
+        self.assertEqual(inputs["name"]["maxLength"], bean_bags.NAME_LIMIT)
+        self.assertEqual(inputs["roaster"]["maxLength"], bean_bags.ROASTER_LIMIT)
+        self.assertEqual(inputs["weight_g"]["minimum"], bean_bags.WEIGHT_MIN_G)
+        self.assertEqual(inputs["weight_g"]["maximum"], bean_bags.WEIGHT_MAX_G)
+        self.assertEqual(set(inputs), set(bean_bags.BAG_FIELDS))
+        settings = OPENAPI["paths"]["/api/beans/settings"]["post"]["requestBody"]
+        low = settings["content"]["application/json"]["schema"]["properties"]
+        self.assertEqual(low["low_shots"]["maximum"], bean_bags.LOW_SHOTS_MAX)
+        self.assertEqual(
+            schemas["BeanBags"]["properties"]["low_shots"]["maximum"],
+            bean_bags.LOW_SHOTS_MAX,
+        )
+        view = bean_bags.bag_view(
+            {"id": 1, "name": "x", "weight_g": 1.0}, {}, None, date(2026, 12, 15), 3
+        )
+        self.assertEqual(
+            set(schemas["BeanBag"]["required"]), set(view) | set(bean_bags.BAG_FIELDS)
+        )
+        self.assertEqual(
+            set(schemas["BeanBag"]["properties"]), set(schemas["BeanBag"]["required"])
+        )
+        shot = SHOT_SCHEMA["properties"]["bean_bag_id"]
+        self.assertEqual(shot["type"], ["integer", "null"])
+        self.assertNotIn("bean_bag_id", SHOT_SCHEMA.get("required", []))
+
+    def test_every_bean_write_declares_the_dashboard_header(self):
+        ref = {"$ref": "#/components/parameters/DashboardHeader"}
+        paths = [path for path in OPENAPI["paths"] if path.startswith("/api/beans")]
+        self.assertEqual(len(paths), 4)
+        for path in paths:
+            item = OPENAPI["paths"][path]
+            self.assertNotIn("parameters", item.get("get", {}))
+            params = item.get("parameters", []) + item["post"].get("parameters", [])
+            self.assertIn(ref, params, path)
+            self.assertIn("403", item["post"]["responses"], path)
+
+    def test_the_bean_routes_in_the_spec_are_the_served_ones(self):
+        server, _ = self._bean_server()
+        served = set()
+        for rule in server.app.url_map.iter_rules():
+            if not rule.rule.startswith("/api/beans"):
+                continue
+            path = rule.rule.replace("<int:bag_id>", "{id}")
+            for method in rule.methods - {"HEAD", "OPTIONS"}:
+                served.add((path, method.lower()))
+        declared = {
+            (path, method)
+            for path, item in OPENAPI["paths"].items()
+            if path.startswith("/api/beans")
             for method in item
             if method in ("get", "post", "delete")
         }

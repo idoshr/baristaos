@@ -78,17 +78,19 @@ def dumps_compact(payload) -> str:
     return json.dumps(payload, separators=(",", ":"))
 
 
-def atomic_write_json(path: str, payload) -> None:
+def atomic_write_json(path: str, payload, keep_backup: bool = True) -> None:
     """
     Replace ``path`` with ``payload``.
 
     The previous file, when there is one, is linked to ``path.bak`` first.
-    If the replace fails, ``path`` is left as it was.
+    ``keep_backup=False`` leaves the ``.bak`` as it is: for a caller that
+    knows ``path`` may hold a change it refused. If the replace fails,
+    ``path`` is left as it was.
     """
-    atomic_write_text(path, dumps_compact(payload))
+    atomic_write_text(path, dumps_compact(payload), keep_backup=keep_backup)
 
 
-def atomic_write_text(path: str, text: str) -> None:
+def atomic_write_text(path: str, text: str, keep_backup: bool = True) -> None:
     """
     Replace ``path`` with ``text`` (already-encoded JSON) and a newline.
 
@@ -105,7 +107,8 @@ def atomic_write_text(path: str, text: str) -> None:
             file.write("\n")
             file.flush()
             os.fsync(file.fileno())
-        _keep_backup(path)
+        if keep_backup:
+            _keep_backup(path)
         os.replace(temp_path, path)
         temp_path = None
         _fsync_directory(directory)

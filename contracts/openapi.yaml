@@ -3,8 +3,9 @@ info:
   title: BaristaOS
   version: "1"
   description: >
-    The status and shot endpoints the dashboard already polls, and the
-    reference shot routes. BaristaOS Lite will serve the same paths. This file is checked against the Pi server's
+    The status and shot endpoints the dashboard already polls, the
+    reference shot routes and the bean bag routes. BaristaOS Lite will
+    serve the same paths. This file is checked against the Pi server's
     responses in baristaos/test/test_contracts.py.
 paths:
   /api/status:
@@ -130,6 +131,152 @@ paths:
           $ref: "#/components/responses/MissingHeader"
         "503":
           $ref: "#/components/responses/NotSaved"
+  /api/beans:
+    get:
+      summary: Every bean bag, newest first, with the active bag and the low-bag threshold.
+      responses:
+        "200":
+          description: The bags, with what their shots say about each.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BeanBags"
+    post:
+      summary: Add a bean bag.
+      description: >-
+        Name and weight are required. When no bag is active, the new one
+        becomes the active bag. The new bag is first in the answer.
+      parameters:
+        - $ref: "#/components/parameters/DashboardHeader"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - $ref: "#/components/schemas/BeanBagInput"
+                - type: object
+                  required: [name, weight_g]
+                  properties:
+                    archived:
+                      type: boolean
+                      enum: [false]
+                      description: A new bag cannot start archived.
+      responses:
+        "201":
+          description: The bags after the change.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BeanBags"
+        "400":
+          $ref: "#/components/responses/BadBag"
+        "403":
+          $ref: "#/components/responses/MissingHeader"
+        "503":
+          $ref: "#/components/responses/BeansNotSaved"
+  /api/beans/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: integer
+          minimum: 1
+      - $ref: "#/components/parameters/DashboardHeader"
+    post:
+      summary: Change some of a bag's fields, or archive or restore it.
+      description: >-
+        A missing key is left as it is. Null or blank text clears roaster,
+        roast_date or open_date. Archiving the active bag leaves no bag
+        active. Past shots keep their link to an archived bag.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/BeanBagInput"
+      responses:
+        "200":
+          description: The bags after the change.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BeanBags"
+        "400":
+          $ref: "#/components/responses/BadBag"
+        "403":
+          $ref: "#/components/responses/MissingHeader"
+        "404":
+          $ref: "#/components/responses/BagNotFound"
+        "503":
+          $ref: "#/components/responses/BeansNotSaved"
+  /api/beans/active:
+    post:
+      summary: Choose the active bag. New shots are linked to it.
+      parameters:
+        - $ref: "#/components/parameters/DashboardHeader"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [id]
+              properties:
+                id:
+                  type: integer
+                  minimum: 1
+                  nullable: true
+                  description: A bag that is not archived, or null for no bag.
+      responses:
+        "200":
+          description: The bags after the change.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BeanBags"
+        "400":
+          $ref: "#/components/responses/BadBag"
+        "403":
+          $ref: "#/components/responses/MissingHeader"
+        "404":
+          $ref: "#/components/responses/BagNotFound"
+        "503":
+          $ref: "#/components/responses/BeansNotSaved"
+  /api/beans/settings:
+    post:
+      summary: Set the low-bag threshold.
+      parameters:
+        - $ref: "#/components/parameters/DashboardHeader"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [low_shots]
+              properties:
+                low_shots:
+                  type: integer
+                  minimum: 0
+                  maximum: 20
+                  description: Warn when fewer shots than this are left. 0 turns the notice off.
+      responses:
+        "200":
+          description: The bags after the change.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BeanBags"
+        "400":
+          $ref: "#/components/responses/BadBag"
+        "403":
+          $ref: "#/components/responses/MissingHeader"
+        "503":
+          $ref: "#/components/responses/BeansNotSaved"
 components:
   parameters:
     DashboardHeader:
@@ -152,6 +299,19 @@ components:
         The references could not be written, and the previous ones stay in
         use. A change whose file reached the disk before a later step failed
         is kept and answered with 200.
+    BagNotFound:
+      description: No bean bag has this id.
+    BeansNotSaved:
+      description: >-
+        The bean bags could not be written, and the previous ones stay in
+        use. A change whose file reached the disk before a later step failed
+        is kept and answered with 200.
+    BadBag:
+      description: A field is missing or not valid. Nothing was changed.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/BeanError"
   schemas:
     ShotSample:
       type: object
@@ -216,6 +376,14 @@ components:
             Derived when served, and present only when possible_channeling is
             true. Seconds into the shot, on the samples' t clock, where it
             first showed.
+        bean_bag_id:
+          type: integer
+          minimum: 1
+          nullable: true
+          description: >-
+            Optional. The bean bag that was active when the shot started. Its
+            dose counts against that bag. Shots saved before bags existed have
+            no such key.
     Shot:
       allOf:
         - $ref: "#/components/schemas/ShotSummary"
@@ -273,6 +441,162 @@ components:
         live_overlay:
           type: boolean
           description: Show the reference behind the live curve while a shot runs.
+    BeanBagInput:
+      type: object
+      additionalProperties: false
+      description: >-
+        Dates are local calendar days, YYYY-MM-DD. A roast or open date more
+        than a day after the Pi's date is refused, and so is an open date
+        before the roast date.
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 40
+          description: Prefills the bean of the bag's shots.
+        roaster:
+          type: string
+          maxLength: 40
+          nullable: true
+        roast_date:
+          type: string
+          format: date
+          nullable: true
+        weight_g:
+          type: number
+          minimum: 1
+          maximum: 5000
+        open_date:
+          type: string
+          format: date
+          nullable: true
+        archived:
+          type: boolean
+    BeanBag:
+      type: object
+      additionalProperties: false
+      description: >-
+        A stored bag, kept in ~/.baristaos/beans.json, and what its shots
+        say about it, worked out from the shots each time it is read.
+      required:
+        - id
+        - name
+        - roaster
+        - roast_date
+        - weight_g
+        - open_date
+        - archived
+        - used_g
+        - remaining_g
+        - over_g
+        - dosed_shots
+        - undosed_shots
+        - usual_dose_g
+        - shots_left
+        - days_since_roast
+        - low
+      properties:
+        id:
+          type: integer
+          minimum: 1
+        name:
+          type: string
+        roaster:
+          type: string
+          nullable: true
+        roast_date:
+          type: string
+          format: date
+          nullable: true
+        weight_g:
+          type: number
+        open_date:
+          type: string
+          format: date
+          nullable: true
+        archived:
+          type: boolean
+        used_g:
+          type: number
+          minimum: 0
+          description: The doses of the bag's shots, as they are now, added up.
+        remaining_g:
+          type: number
+          minimum: 0
+          description: weight_g minus used_g, never below 0.
+        over_g:
+          type: number
+          minimum: 0
+          description: How far used_g is past weight_g. 0 unless the doses add up to more than the bag.
+        dosed_shots:
+          type: integer
+          minimum: 0
+        undosed_shots:
+          type: integer
+          minimum: 0
+          description: Shots linked to the bag with no dose. They do not change remaining_g.
+        usual_dose_g:
+          type: number
+          nullable: true
+          description: The average of the bag's last 5 doses, else the last dose saved on any shot.
+        shots_left:
+          type: integer
+          minimum: 0
+          nullable: true
+          description: remaining_g divided by usual_dose_g, rounded down. Null without a usual dose.
+        days_since_roast:
+          type: integer
+          minimum: 0
+          nullable: true
+          description: Days from roast_date to the Pi's local date. Null without a roast date, or while the Pi's clock is not set.
+        low:
+          type: boolean
+          description: shots_left is below low_shots.
+    BeanBags:
+      type: object
+      additionalProperties: false
+      required: [bags, active_id, low_shots]
+      properties:
+        bags:
+          type: array
+          description: Newest first, archived bags included.
+          items:
+            $ref: "#/components/schemas/BeanBag"
+        active_id:
+          type: integer
+          minimum: 1
+          nullable: true
+        low_shots:
+          type: integer
+          minimum: 0
+          maximum: 20
+    StatusBeans:
+      type: object
+      additionalProperties: false
+      description: The active bag only. The full list stays on GET /api/beans.
+      required: [active, low_shots]
+      properties:
+        active:
+          description: The active bag, or null when no bag is active.
+          anyOf:
+            - $ref: "#/components/schemas/BeanBag"
+            - type: object
+              nullable: true
+              enum: [null]
+        low_shots:
+          type: integer
+          minimum: 0
+          maximum: 20
+    BeanError:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: string
+          description: A sentence the dashboard can show as it is.
+        field:
+          type: string
+          description: The field at fault, when there is one.
     Machine:
       type: object
       additionalProperties: false
@@ -338,3 +662,5 @@ components:
           type: object
         shots:
           $ref: "#/components/schemas/StatusShots"
+        beans:
+          $ref: "#/components/schemas/StatusBeans"

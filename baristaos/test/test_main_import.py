@@ -5,6 +5,7 @@ The HA client and the dashboard used to be built at import. A missing
 and shot history, and the HA client was built twice.
 """
 
+import json
 import os
 import subprocess
 import sys
@@ -21,10 +22,12 @@ REAL_FILES = (
     "water_tank.json",
     "machine_profile.json",
     "reference_shots.json",
+    "beans.json",
 )
 # Cleared so settings in the caller's shell cannot steer the run.
 CLEARED = (
     "ADC_TYPE",
+    "BEAN_BAGS_STATE",
     "SIM_SEED",
     "HA_URL",
     "HA_TOKEN",
@@ -146,6 +149,8 @@ assert main.web_server is not None
 assert main.web_server.shot_history.simulated
 references = main.web_server.references.state_path
 assert references.endswith("/.baristaos/sim_reference_shots.json"), references
+beans = main.web_server.beans.state_path
+assert beans.endswith("/.baristaos/sim_beans.json"), beans
 print("sim-ok")
 """
         )
@@ -164,8 +169,11 @@ _, _, _, serve, _ = main.build_from_env(sim=False)
 _, _, _, again, _ = main.build_from_env(sim=False)
 assert again is serve, "a second build opened the state files again"
 assert not serve.shot_history.simulated
-for part in (serve.shot_history, serve.tank, serve.profiles, serve.references):
+parts = (serve.shot_history, serve.tank, serve.profiles, serve.references)
+for part in parts + (serve.beans,):
     print("PATH", part.state_path)
+# Each new shot is linked to the active bag.
+assert serve.shot_history._bag_source == serve.beans.active_id
 print("hw-ok")
 """
         )
@@ -309,7 +317,60 @@ for environ, refused in clashes:
         assert refused in str(error), error
     else:
         raise AssertionError(f"a .bak clash got a server: {environ}")
-for name in ("p2.json", "t2.json", "s2.json", "r2.json"):
+
+# Another bean bags file on the same shot log: refused like references.
+try:
+    main.build_from_env(
+        sim=False, environ={"BEAN_BAGS_STATE": "~/.baristaos/other_beans.json"}
+    )
+except ValueError as error:
+    assert "BEAN_BAGS_STATE" in str(error), error
+else:
+    raise AssertionError("a second bean bags file got a server")
+# The bean bags file follows the same rules, after the reference file.
+fresh_refs = dict(others, REFERENCE_SHOTS_STATE="~/.baristaos/r2.json")
+bean_clashes = (
+    # This dashboard: its shot log, its reference file, and their .bak.
+    (dict(fresh_refs, BEAN_BAGS_STATE="~/.baristaos/s2.json"), "also a state file"),
+    (dict(fresh_refs, BEAN_BAGS_STATE="~/.baristaos/r2.json"), "also a state file"),
+    (
+        dict(fresh_refs, BEAN_BAGS_STATE="~/.baristaos/r2.json.bak"),
+        "also a state file",
+    ),
+    # The open dashboard: its bean bags file, its shot log.
+    (fresh_refs, "already open"),
+    (
+        dict(fresh_refs, BEAN_BAGS_STATE="~/.baristaos/shot_history.json"),
+        "already open",
+    ),
+    # A shot log that is the open dashboard's bean bags file, or its .bak.
+    (
+        dict(
+            fresh_refs,
+            SHOT_HISTORY_STATE="~/.baristaos/beans.json",
+            BEAN_BAGS_STATE="~/.baristaos/b2.json",
+        ),
+        "bean bags file of an open dashboard",
+    ),
+    (
+        dict(
+            fresh_refs,
+            SHOT_HISTORY_STATE="~/.baristaos/beans.json.bak",
+            BEAN_BAGS_STATE="~/.baristaos/b2.json",
+        ),
+        "bean bags file of an open dashboard",
+    ),
+)
+for environ, refused in bean_clashes:
+    try:
+        main.build_from_env(sim=False, environ=environ)
+    except ValueError as error:
+        assert refused in str(error), (environ, error)
+        if refused != "bean bags file of an open dashboard":
+            assert "BEAN_BAGS_STATE" in str(error), error
+    else:
+        raise AssertionError(f"a bean bags clash got a server: {environ}")
+for name in ("p2.json", "t2.json", "s2.json", "r2.json", "b2.json"):
     assert not os.path.exists(expand_state_path("~/.baristaos/" + name)), name
 
 # The app shut down: its writers are stopped, so a new build opens anew.
@@ -327,6 +388,78 @@ print("cache-ok")
         )
         result = self._run(script)
         self.assertIn("cache-ok", result.stdout)
+
+    def test_with_the_dashboard_off_shots_still_go_to_the_saved_bag(self):
+        self.state.mkdir(parents=True)
+        beans = self.state / "sim_beans.json"
+        beans.write_text(
+            json.dumps(
+                {
+                    "version": 1,
+                    "next_id": 3,
+                    "active_id": 2,
+                    "low_shots": 3,
+                    "bags": [
+                        {"id": 1, "name": "Old", "weight_g": 250},
+                        {"id": 2, "name": "Kiambu", "weight_g": 250},
+                    ],
+                }
+            )
+        )
+        before = beans.read_bytes()
+        script = """
+from baristaos.app import BaristaOS
+
+def _report(self, max_ticks=None, max_seconds=None):
+    print("BAG", self.shot_history._bag_source())
+    for sensor in self.all_sensors:
+        stop = getattr(sensor, "stop", None)
+        if stop is not None:
+            stop()
+    return 0
+
+BaristaOS.run = _report
+import main
+
+assert main.main(["--sim"]) == 0
+assert main.web_server is None
+print("headless-ok")
+"""
+        result = self._run(script, WEB_ENABLE="false")
+        self.assertIn("headless-ok", result.stdout)
+        self.assertIn("BAG 2", result.stdout)
+        # Read only: the bag file is not written.
+        self.assertEqual(beans.read_bytes(), before)
+        self.assertFalse((self.state / "sim_beans.json.bak").exists())
+
+    def test_with_the_dashboard_off_the_bag_file_is_no_other_stores(self):
+        # The bags file is still opened with the dashboard off, and a file
+        # it cannot read is moved aside: refused before anything is built.
+        script = """
+import os
+
+import main
+from baristaos.state_home import expand_state_path
+
+profile, tank, shots = main._state_paths(True)
+for path in (shots, shots + ".bak", profile, tank + ".bak"):
+    try:
+        main.build_from_env(
+            sim=True, environ={"WEB_ENABLE": "false", "BEAN_BAGS_STATE": path}
+        )
+    except ValueError as error:
+        assert "BEAN_BAGS_STATE" in str(error), error
+        assert "also a state file of this machine" in str(error), error
+    else:
+        raise AssertionError("a clashing bags file was opened: " + path)
+assert not os.path.exists(expand_state_path(shots)), "a store was opened"
+own = main.build_from_env(sim=True, environ={"WEB_ENABLE": "false"})
+assert own[3] is None
+print("refused-ok")
+"""
+        result = self._run(script)
+        self.assertIn("refused-ok", result.stdout)
+        self.assertEqual(self._real_files(), [])
 
     def test_bad_web_setting_fails_before_the_sensors_are_built(self):
         script = (
@@ -378,6 +511,19 @@ class TestReferencePath(unittest.TestCase):
         with mock.patch.dict(os.environ, {"REFERENCE_SHOTS_STATE": "/srv/refs.json"}):
             self.assertEqual(main._reference_path(True), "/srv/refs.json")
             self.assertEqual(main._reference_path(False), "/srv/refs.json")
+
+
+class TestBeansPath(unittest.TestCase):
+    def test_sim_has_its_own_file_and_the_variable_overrides_both(self):
+        import main
+
+        env = {k: v for k, v in os.environ.items() if k != "BEAN_BAGS_STATE"}
+        with mock.patch.dict(os.environ, env, clear=True):
+            self.assertEqual(main._beans_path(False), "~/.baristaos/beans.json")
+            self.assertEqual(main._beans_path(True), "~/.baristaos/sim_beans.json")
+        with mock.patch.dict(os.environ, {"BEAN_BAGS_STATE": "/srv/beans.json"}):
+            self.assertEqual(main._beans_path(True), "/srv/beans.json")
+            self.assertEqual(main._beans_path(False), "/srv/beans.json")
 
 
 class TestWebEnabled(unittest.TestCase):

@@ -1,6 +1,7 @@
 import json
 import os
 import tempfile
+import threading
 import unittest
 from datetime import datetime, timedelta
 from unittest import mock
@@ -261,6 +262,49 @@ class TestShotHistory(unittest.TestCase):
 
             self.assertEqual(os.stat(path).st_mtime_ns, 0)
             self.assertEqual(os.listdir(directory), ["shots.json"])
+
+    def test_an_older_snapshot_never_replaces_a_newer_one(self):
+        # A shot closes on the render loop while a dose is saved from the
+        # dashboard. Each builds a snapshot of the log; the shot's is older,
+        # so it must reach the writer first, or the file loses the dose.
+        with tempfile.TemporaryDirectory() as directory:
+            path = os.path.join(directory, "shots.json")
+            history = ShotHistory(state_path=path, now=lambda: 1_700_000_000.0)
+            try:
+                first = self.pull_into(history)
+                history.open()
+                history.sample(0.0, 9.0, 1.2, 1.4)
+                history.sample(2.0, 9.0, 1.2, 1.4)
+                queue = history._enqueue
+                saved_dose = threading.Event()
+
+                def save_dose():
+                    history.update(first["id"], {"dose": 18.0})
+                    saved_dose.set()
+
+                editor = threading.Thread(target=save_dose)
+
+                def enqueue(payload):
+                    # The shot's snapshot is built: let the dose save try to
+                    # run before it is queued.
+                    if not editor.is_alive() and not saved_dose.is_set():
+                        editor.start()
+                        saved_dose.wait(0.3)
+                    queue(payload)
+
+                history._enqueue = enqueue
+                second = history.commit(2.0, 15.0)
+                editor.join(5)
+                self.assertTrue(saved_dose.is_set())
+                history.flush()
+                with open(path, encoding="utf-8") as handle:
+                    shots = json.load(handle)["shots"]
+                self.assertEqual(
+                    [(shot["id"], shot.get("dose")) for shot in shots],
+                    [(first["id"], 18.0), (second["id"], None)],
+                )
+            finally:
+                history.close()
 
     def test_in_progress_pull_is_not_on_disk(self):
         with tempfile.TemporaryDirectory() as directory:

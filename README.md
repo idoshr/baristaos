@@ -328,6 +328,7 @@ export MACHINE_PROFILE_STATE="~/.baristaos/machine_profile.json"
 export SHOT_HISTORY_STATE="~/.baristaos/shot_history.json"
 export SHOT_HISTORY_MAX="200"      # Completed shots kept on disk
 export REFERENCE_SHOTS_STATE="~/.baristaos/reference_shots.json"
+export BEAN_BAGS_STATE="~/.baristaos/beans.json"
 
 export DHT_ENABLE="True"          # Ambient DHT22/AM2302 sensor (GPIO)
 export DHT_PIN="4"                # BCM pin number for the DHT22
@@ -472,8 +473,9 @@ python scripts/hil_checklist.py --sim
 `SIM_SEED` (default 59) only shifts the flow square wave. The demo cycle
 heats, runs a shot, flushes, steams, faults the head for two seconds,
 and repeats. Simulator shot history defaults to
-`~/.baristaos/sim_shot_history.json`, and its reference shots to
-`~/.baristaos/sim_reference_shots.json`.
+`~/.baristaos/sim_shot_history.json`, its reference shots to
+`~/.baristaos/sim_reference_shots.json`, and its bean bags to
+`~/.baristaos/sim_beans.json`.
 
 `--record` writes `t,ch,volts` (channel 0 head, 1 boiler, 2 flow).
 CI replays `baristaos/test/replay/session.csv`: three shots and one
@@ -561,6 +563,9 @@ It shows:
   chevron is short, and a filled right chevron is long — the legend under
   the strip uses the same shapes. A tap selects the nearest shot, even
   when the marks sit on top of each other
+- **The bean bag in use**, under the last shot: its name, days since
+  roasting, and about how many shots are left, with a notice when it runs
+  low (see Bean bags below)
 - **Shot history**: the shots saved on the Pi, each with the time of day,
   the duration, the volume, and the verdict in words (short, on target,
   long). Tap one to chart its head pressure and flow (and the boiler,
@@ -652,6 +657,8 @@ rinse, or backflush is left out. Each record stores:
   pressure when that sensor is fitted, and flow rate
 - `clock_synced`: false when the wall clock was still before 2020, which
   is what a Pi with no RTC reports until the clock is set
+- `bean_bag_id`: the bean bag that was in use when the shot started, when
+  there was one (see Bean bags)
 
 A shot marked that way is re-stamped if the clock then steps forward by
 30 seconds or more while this process is running.
@@ -771,6 +778,67 @@ writes need the `X-Espresso-Dashboard: 1` header:
 it, and `POST /api/reference-shots` with `{"live_overlay": false}` turns the
 live overlay off. `GET /api/reference-shots` reads them.
 
+### Bean bags
+
+Settings has a **Beans** section. Add a bag with its name and weight in
+grams, and optionally the roaster, the roast date and the date you opened
+it. One bag is in use at a time: the first bag you add is, and **Use this
+bag** switches to another. **Archive** puts a finished bag away (and
+**Restore** brings it back). Bags are never deleted, so past shots keep
+the bag they were made with.
+
+Each new shot is linked to the bag in use through `bean_bag_id` on the
+shot. When you edit that shot, its bean is filled in with the bag's name,
+and its dose with the last dose you saved.
+
+How much is left is worked out from the shots every time it is shown: the
+bag's weight minus the doses its shots carry now. Saving a dose later, or
+changing one, moves the figure straight away. A shot without a dose
+doesn't change it, and the dashboard says how many shots had no dose. If
+the doses add up to more than the bag's weight, the amount shows 0 g with
+a notice saying by how much, so a negative amount is never shown. The log
+keeps the last 200 shots. When an older shot falls off, its dose is kept
+in a small per-bag tally in the shot log, with the bag's last 5 doses, so
+neither the amount left nor the usual dose jumps.
+
+Shots left is the amount left divided by the usual dose, rounded down. The
+usual dose is the average of the bag's last 5 doses, or, before the bag
+has any, the last dose saved. Days since roasting count from the roast
+date to today, both as local dates on the Pi. Without a roast date, or
+while the Pi's clock isn't set, the age is left out.
+
+The Now view shows the bag in use under the last shot, for example
+`Kiambu · 12 days off roast · about 5 shots left`. When fewer shots than the
+**Low-bag notice** setting are left (3 by default; Off turns it off), a
+notice appears under it, separate from the tank's refill warning. Both are
+hidden while a shot runs and in glance mode.
+
+A bag needs a name (up to 40 characters) and a weight from 1 to 5000 g.
+Dates are `YYYY-MM-DD`. A date that doesn't exist, a date more than a day
+ahead of the Pi's date, and an open date before the roast date are refused
+with a message that names the field.
+
+Bags live in `BEAN_BAGS_STATE` (default `~/.baristaos/beans.json`),
+written the same way as the shot log, with a `.bak`. A reinstall keeps it,
+like everything else in `~/.baristaos`.
+
+```json
+{"version": 1, "next_id": 2, "active_id": 1, "low_shots": 3,
+ "bags": [{"id": 1, "name": "Kiambu", "roaster": "Square Mile",
+           "roast_date": "2026-12-03", "weight_g": 250.0,
+           "open_date": "2026-12-06", "archived": false}]}
+```
+
+`GET /api/beans` lists every bag, newest first, with `used_g`,
+`remaining_g`, `over_g`, `dosed_shots`, `undosed_shots`, `usual_dose_g`,
+`shots_left`, `days_since_roast` and `low`. `GET /api/status` carries the
+bag in use as `beans.active`, with `beans.low_shots`. The writes need the
+`X-Espresso-Dashboard: 1` header and answer with every bag:
+`POST /api/beans` adds one, `POST /api/beans/<id>` changes or archives one,
+`POST /api/beans/active` with `{"id": 3}` (or `null`) picks the bag in
+use, and `POST /api/beans/settings` with `{"low_shots": 3}` sets the
+notice. A refused field answers `400` with `error` and `field`.
+
 ### Water Tank
 
 [`water_tank.py`](baristaos/water_tank.py) subtracts the flow sensor's
@@ -866,6 +934,7 @@ baristaos/
 ├── shot_history.py                # Persisted shot log and curves
 ├── channeling_guard.py            # Possible channeling, derived when served
 ├── reference_shots.py             # Reference shot per bean, outside the log
+├── bean_bags.py                   # Bean bags: amount left, roast age
 ├── water_tank.py                  # Tank counter (persisted across reboots)
 ├── web/
 │   ├── status_server.py           # Flask status API + dashboard server

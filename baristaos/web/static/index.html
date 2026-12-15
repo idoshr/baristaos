@@ -515,6 +515,85 @@
     padding: 0 12px;
   }
   .size-field p { margin: 6px 0 0; font-size: 13px; color: var(--mute); }
+  .bean-row { padding: 14px 16px; }
+  .bean-row + .bean-row,
+  .bean-add-row { border-top: 1px solid var(--bg); }
+  .bean-head { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
+  .bean-head b { font-size: 16px; font-weight: 750; overflow-wrap: anywhere; }
+  .bean-chip {
+    padding: 1px 8px;
+    border-radius: 999px;
+    border: 1px solid var(--ink);
+    font-size: 12px;
+    font-weight: 700;
+    line-height: 1.4;
+    white-space: nowrap;
+  }
+  .bean-row small {
+    display: block;
+    margin-top: 3px;
+    font-size: 13px;
+    font-weight: 600;
+    line-height: 1.35;
+    color: var(--mute);
+  }
+  .bean-row .bean-amount { color: var(--ink); font-variant-numeric: tabular-nums; }
+  .bean-row .bean-notice { margin-top: 8px; }
+  .bean-actions { display: flex; flex-wrap: wrap; margin-top: 4px; }
+  .bean-actions .shot-edit { min-height: 36px; }
+  .shot-edit.bean-primary { background: var(--ink); color: var(--card); }
+  .bean-empty { margin: 0; padding: 14px 16px; font-size: 13px; font-weight: 600; color: var(--mute); line-height: 1.35; }
+  .bean-add-row { padding-top: 12px; padding-bottom: 12px; }
+  .bean-add-row .shot-edit { margin: 0; min-height: 36px; }
+  .bean-select {
+    flex: 0 0 auto;
+    min-height: 36px;
+    max-width: 50%;
+    padding: 0 10px;
+    border-radius: 999px;
+    border: 1.5px solid var(--ink);
+    background: var(--card);
+    color: var(--ink);
+    font: 700 13px var(--body);
+  }
+  .bean-form {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    gap: 10px 8px;
+    padding: 14px 16px;
+  }
+  .bean-form .bean-form-title,
+  .bean-form .shot-field.wide,
+  .bean-form .bean-error,
+  .bean-form .shot-form-actions { grid-column: 1 / -1; }
+  .bean-form-title { margin: 0; font-size: 16px; font-weight: 750; }
+  .bean-form .shot-field input { padding: 0 10px; }
+  .bean-form .shot-field input[aria-invalid="true"] { border-color: var(--alert); }
+  .bean-form .shot-form-actions .shot-edit { min-height: 36px; }
+  .bean-error {
+    margin: 0;
+    padding: 8px 10px;
+    border-radius: 10px;
+    background: var(--notice-bg);
+    color: var(--ink);
+    border: 1px solid var(--notice);
+    font-size: 13px;
+    font-weight: 600;
+    line-height: 1.35;
+  }
+  .bean-archived-toggle {
+    display: block;
+    margin: 10px 2px 0;
+    padding: 0;
+    min-height: 36px;
+    background: transparent;
+    border: none;
+    color: var(--ink);
+    font: 700 13px var(--body);
+    text-decoration: underline;
+    cursor: pointer;
+  }
+  .bean-archived-list { margin-top: 4px; }
   .dialog-back {
     position: fixed;
     inset: 0;
@@ -939,6 +1018,50 @@
     font-weight: 650;
     color: var(--ink);
     font-variant-numeric: tabular-nums;
+  }
+
+  /* Bean bags, issue 148. The active bag is one quiet line under the
+     last shot. The low-bag notice uses the notice tokens, like the
+     calibration hint, with a warning mark so it reads without colour.
+     The tank keeps its own warning in its own card. */
+  .bean-line {
+    margin: 8px 0 0;
+    font-size: 13.5px;
+    font-weight: 650;
+    line-height: 1.35;
+    color: var(--ink);
+  }
+  .bean-note {
+    margin: 2px 0 0;
+    font-size: 12.5px;
+    font-weight: 600;
+    line-height: 1.35;
+    color: var(--mute);
+  }
+  .bean-notice {
+    display: flex;
+    align-items: flex-start;
+    gap: 7px;
+    margin: 8px 0 0;
+    padding: 8px 10px;
+    border-radius: 10px;
+    background: var(--notice-bg);
+    color: var(--ink);
+    border: 1px solid var(--notice);
+    font-size: 13px;
+    font-weight: 600;
+    line-height: 1.35;
+  }
+  .bean-icon {
+    flex: none;
+    width: 14px;
+    height: 14px;
+    margin-top: 1px;
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 1.6;
+    stroke-linecap: round;
+    stroke-linejoin: round;
   }
 
   .warm {
@@ -2211,6 +2334,8 @@
   body.glance #skeletons,
   body.glance footer,
   body.glance .warm,
+  body.glance .bean-now,
+  body.glance .bean-status,
   body.glance #hero-curve {
     display: none !important;
   }
@@ -2301,6 +2426,13 @@
         <span class="warm-eta" id="warm-eta" hidden></span>
       </div>
       <p class="last-shot-line" id="last-shot-line" hidden></p>
+      <div class="bean-now" id="bean-now" hidden>
+        <p class="bean-line" id="bean-line"></p>
+        <p class="bean-note" id="bean-note" hidden></p>
+      </div>
+      <p class="bean-notice bean-status" id="bean-notice" role="status" hidden><svg class="bean-icon"
+          viewBox="0 0 14 14" aria-hidden="true"><path d="M7 1.6 L13 12.2 H1 Z"/><path
+          d="M7 5.6 V8.4"/><path d="M7 10.3 V10.4"/></svg><span id="bean-notice-text"></span></p>
       <div class="shot" id="shot" hidden>
         <div class="trow">
           <div class="timer"><b id="shot-seconds">0</b><small>s</small>
@@ -2451,6 +2583,15 @@
       <div class="settings-row"><span class="grow"><b>Cup size</b></span><span class="shot-value" id="cup-size-value">36 ml</span></div>
       <div class="settings-row"><span class="grow"><b id="live-ref-label">Reference during a shot</b><small>A dashed line behind the live curve</small></span><button type="button" class="switch" id="live-ref-switch" role="switch" aria-checked="true" aria-labelledby="live-ref-label">On</button></div>
     </div>
+    <div class="settings-label" id="beans-label">Beans</div>
+    <div class="settings-card" id="beans-card" role="group" aria-labelledby="beans-label">
+      <div id="bean-list"></div>
+      <div id="bean-form-slot"></div>
+      <div class="settings-row bean-add-row" id="bean-add-row"><button type="button" class="shot-edit" id="bean-add">Add a bag</button></div>
+      <div class="settings-row" id="low-shots-row"><span class="grow"><b id="low-shots-label">Low-bag notice</b><small>On the dashboard, for the bag in use</small></span><select class="bean-select" id="low-shots" aria-labelledby="low-shots-label"></select></div>
+    </div>
+    <button type="button" class="bean-archived-toggle" id="bean-archived-toggle" aria-expanded="false" aria-controls="bean-archived" hidden></button>
+    <div class="settings-card bean-archived-list" id="bean-archived" hidden></div>
   </div>
   <div id="settings-picker" hidden>
     <div class="settings-label">Machine model</div>
@@ -3435,7 +3576,9 @@ function shotField(labelText, name, type, value, attrs) {
 }
 
 function openShotForm(detail, shot) {
-  const defaults = DashboardLogic.shotFormDefaults(shot, shotMemory);
+  const defaults = DashboardLogic.shotFormDefaults(
+    shot, shotMemory, { active: activeBag, names: beanNames }
+  );
   const form = document.createElement('form');
   form.className = 'shot-form';
   form.addEventListener('submit', event => {
@@ -3860,6 +4003,7 @@ function render(data) {
   machineState = data.machine;
   applyMachineChrome(data.machine_profile, data.globals);
   renderState(data.machine, data.pressure, data.shots && data.shots.recent);
+  renderBeans(data.beans, !document.getElementById('shot').hidden);
   renderMeters(data.pressure);
   renderRecent(data.shots);
   renderToday(data.machine);
@@ -4138,6 +4282,8 @@ function openSettings() {
   document.querySelector('#settings-screen h2').textContent = 'Settings';
   if (!wasOpen) document.getElementById('settings-back').focus();
   loadCatalog();
+  if (!wasOpen) closeBagForm();
+  loadBeans();
 }
 
 function closeSettings() {
@@ -4592,6 +4738,375 @@ document.getElementById('live-ref-switch').addEventListener('click', async () =>
     showToast('Could not save this setting.');
   }
   toggle.disabled = false;
+});
+
+// ---- Bean bags (issue 148) -----------------------------------------------
+// The active bag rides on every status poll, already worked out from the
+// shots. The whole list is read when Settings opens, after each change,
+// and when the active bag changes, so a shot's bag name can prefill its
+// bean. Nothing here counts grams: the server does.
+
+let activeBag = null;
+let lowShots = 3;
+let beanState = null;
+let beanNames = {};
+// The list has been read once. Set only by an answer, so a failed first
+// read is tried again on a later poll, no more than every 10 s.
+let beansRead = false;
+let beanReads = 0;
+let beanReadFailedAt = 0;
+const BEAN_RETRY_MS = 10000;
+// Bumped as each write starts and ends. A list read that overlapped a
+// write is dropped: the write's own answer is newer.
+let beanWriteEpoch = 0;
+let beanWrites = 0;
+let beanFormOpen = false;
+let showArchivedBags = false;
+
+function renderBeans(block, shotRunning) {
+  const beans = block && typeof block === 'object' ? block : null;
+  const next = beans && beans.active && typeof beans.active === 'object' ? beans.active : null;
+  const changed = (next ? next.id : null) !== (activeBag ? activeBag.id : null);
+  activeBag = next;
+  if (beans && typeof beans.low_shots === 'number') lowShots = beans.low_shots;
+  const wrap = document.getElementById('bean-now');
+  const noticeEl = document.getElementById('bean-notice');
+  // An older cached script has no bean wording. Show nothing rather than
+  // aborting the rest of this status render.
+  if (typeof DashboardLogic.beanLine !== 'function') {
+    wrap.hidden = true;
+    noticeEl.hidden = true;
+    return;
+  }
+  const line = shotRunning ? '' : DashboardLogic.beanLine(activeBag);
+  wrap.hidden = !line;
+  document.getElementById('bean-line').textContent = line;
+  const note = line ? DashboardLogic.beanUndosedText(activeBag) : '';
+  const noteEl = document.getElementById('bean-note');
+  noteEl.hidden = !note;
+  noteEl.textContent = note;
+  const notice = shotRunning ? null : DashboardLogic.beanNotice(activeBag);
+  noticeEl.hidden = !notice;
+  noticeEl.dataset.kind = notice ? notice.kind : '';
+  // The notice is a status region. Rewrite it only when the words change,
+  // or a screen reader hears it again on every poll.
+  const textEl = document.getElementById('bean-notice-text');
+  const text = notice ? notice.text : '';
+  if (textEl.textContent !== text) textEl.textContent = text;
+  const retry = !beansRead && !beanReads && Date.now() - beanReadFailedAt >= BEAN_RETRY_MS;
+  if (beans && (changed || retry)) loadBeans();
+}
+
+async function loadBeans() {
+  const epoch = beanWriteEpoch;
+  beanReads += 1;
+  try {
+    const res = await fetch('/api/beans', { cache: 'no-store' });
+    if (!res.ok) throw new Error(`beans ${res.status}`);
+    const state = await res.json();
+    if (epoch === beanWriteEpoch && !beanWrites) applyBeanState(state);
+  } catch (err) {
+    beanReadFailedAt = Date.now();
+  } finally {
+    beanReads -= 1;
+  }
+}
+
+function applyBeanState(state) {
+  if (!state || !Array.isArray(state.bags)) return;
+  beansRead = true;
+  beanState = state;
+  if (typeof DashboardLogic.bagNames === 'function') {
+    beanNames = DashboardLogic.bagNames(state.bags);
+  }
+  if (typeof state.low_shots === 'number') lowShots = state.low_shots;
+  paintBeanSettings();
+}
+
+// One write to the bags. The answer is every bag, painted at once, and
+// the status is read again so the Now view agrees. A field the server
+// refuses comes back as { error, field } for the form to show.
+async function postBeans(path, body) {
+  let res;
+  beanWriteEpoch += 1;
+  beanWrites += 1;
+  try {
+    res = await fetch(path, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Espresso-Dashboard': '1' },
+      body: JSON.stringify(body),
+    });
+  } catch (err) {
+    showToast("Couldn't reach the machine. Try again.");
+    return { ok: false };
+  } finally {
+    beanWriteEpoch += 1;
+    beanWrites -= 1;
+  }
+  let payload = null;
+  try {
+    payload = await res.json();
+  } catch (err) {
+    payload = null;
+  }
+  if (res.ok && payload) {
+    applyBeanState(payload);
+    refreshStatus().catch(() => {});
+    return { ok: true };
+  }
+  if (res.status === 400 && payload && payload.error) {
+    return { ok: false, error: String(payload.error), field: payload.field };
+  }
+  showToast(res.status === 503 ? "Couldn't save the bag. Try again." : "Couldn't save the bag.");
+  return { ok: false };
+}
+
+async function beanAction(path, body) {
+  const result = await postBeans(path, body);
+  if (!result.ok && result.error) showToast(result.error);
+}
+
+function beanButton(label, ariaLabel, onClick, primary) {
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.className = primary ? 'shot-edit bean-primary' : 'shot-edit';
+  button.textContent = label;
+  button.setAttribute('aria-label', ariaLabel);
+  button.addEventListener('click', onClick);
+  return button;
+}
+
+function beanNoticeEl(text) {
+  const notice = document.createElement('p');
+  notice.className = 'bean-notice';
+  notice.innerHTML =
+    '<svg class="bean-icon" viewBox="0 0 14 14" aria-hidden="true">' +
+    '<path d="M7 1.6 L13 12.2 H1 Z"/><path d="M7 5.6 V8.4"/>' +
+    '<path d="M7 10.3 V10.4"/></svg>';
+  const words = document.createElement('span');
+  words.textContent = text;
+  notice.append(words);
+  return notice;
+}
+
+function bagRow(bag, isActive) {
+  const lines = DashboardLogic.bagRowLines(bag);
+  const row = document.createElement('div');
+  row.className = 'bean-row';
+  row.dataset.id = String(bag.id);
+  const head = document.createElement('div');
+  head.className = 'bean-head';
+  const title = document.createElement('b');
+  title.textContent = lines.title;
+  head.append(title);
+  if (isActive) {
+    const chip = document.createElement('span');
+    chip.className = 'bean-chip';
+    chip.textContent = 'In use';
+    head.append(chip);
+  }
+  row.append(head);
+  [['bean-meta', lines.meta], ['bean-amount', lines.amount], ['bean-undosed', lines.undosed]]
+    .forEach(([klass, text]) => {
+      if (!text) return;
+      const small = document.createElement('small');
+      small.className = klass;
+      small.textContent = text;
+      row.append(small);
+    });
+  if (lines.notice) row.append(beanNoticeEl(lines.notice));
+  const actions = document.createElement('div');
+  actions.className = 'bean-actions';
+  if (bag.archived) {
+    actions.append(beanButton('Restore', `Restore ${bag.name}`,
+      () => beanAction(`/api/beans/${bag.id}`, { archived: false })));
+  } else {
+    if (!isActive) {
+      actions.append(beanButton('Use this bag', `Use ${bag.name}`,
+        () => beanAction('/api/beans/active', { id: bag.id }), true));
+    }
+    actions.append(beanButton('Edit', `Edit ${bag.name}`, () => openBagForm(bag)));
+    actions.append(beanButton('Archive', `Archive ${bag.name}`,
+      () => beanAction(`/api/beans/${bag.id}`, { archived: true })));
+  }
+  row.append(actions);
+  return row;
+}
+
+function paintLowShots() {
+  const select = document.getElementById('low-shots');
+  const choices = DashboardLogic.lowShotsChoices(lowShots);
+  const sig = JSON.stringify(choices);
+  if (select.dataset.sig !== sig) {
+    select.innerHTML = '';
+    choices.forEach(choice => {
+      const option = document.createElement('option');
+      option.value = String(choice.value);
+      option.textContent = choice.label;
+      select.append(option);
+    });
+    select.dataset.sig = sig;
+  }
+  select.value = String(lowShots);
+}
+
+function paintBeanSettings() {
+  if (typeof DashboardLogic.bagGroups !== 'function') return;
+  paintLowShots();
+  const list = document.getElementById('bean-list');
+  const archivedList = document.getElementById('bean-archived');
+  const toggle = document.getElementById('bean-archived-toggle');
+  list.innerHTML = '';
+  archivedList.innerHTML = '';
+  if (!beanState) return;
+  const groups = DashboardLogic.bagGroups(beanState.bags, beanState.active_id);
+  if (groups.active) list.append(bagRow(groups.active, true));
+  groups.open.forEach(bag => list.append(bagRow(bag, false)));
+  if (!groups.active && !groups.open.length) {
+    const empty = document.createElement('p');
+    empty.className = 'bean-empty';
+    empty.textContent = "Add the bag you're using to see how much is left and how old the roast is.";
+    list.append(empty);
+  }
+  groups.archived.forEach(bag => archivedList.append(bagRow(bag, false)));
+  const count = groups.archived.length;
+  toggle.hidden = beanFormOpen || count === 0;
+  toggle.textContent = showArchivedBags
+    ? 'Hide archived bags'
+    : `Show ${count} archived ${count === 1 ? 'bag' : 'bags'}`;
+  toggle.setAttribute('aria-expanded', String(showArchivedBags));
+  archivedList.hidden = beanFormOpen || count === 0 || !showArchivedBags;
+}
+
+function bagField(form, labelText, name, type, value, attrs) {
+  const field = shotField(labelText, name, type, value == null ? '' : value, attrs);
+  form.append(field);
+  return field;
+}
+
+// The add and edit form takes the place of the list until it is saved or
+// cancelled, so a poll repainting the list cannot wipe what is typed.
+function openBagForm(bag) {
+  const slot = document.getElementById('bean-form-slot');
+  slot.innerHTML = '';
+  beanFormOpen = true;
+  const form = document.createElement('form');
+  form.className = 'bean-form';
+  form.noValidate = true;
+  const title = document.createElement('p');
+  title.className = 'bean-form-title';
+  title.textContent = bag ? `Edit ${bag.name}` : 'Add a bag';
+  form.append(title);
+  const values = bag || {};
+  bagField(form, 'Name', 'name', 'text', values.name, {
+    maxlength: '40', autocomplete: 'off', required: '', wide: true,
+  });
+  bagField(form, 'Roaster', 'roaster', 'text', values.roaster, {
+    maxlength: '40', autocomplete: 'off',
+  });
+  bagField(form, 'Weight (g)', 'weight_g', 'number', values.weight_g, {
+    inputmode: 'decimal', step: '0.1', min: '1', max: '5000', required: '',
+  });
+  bagField(form, 'Roast date', 'roast_date', 'date', values.roast_date, {});
+  bagField(form, 'Open date', 'open_date', 'date', values.open_date, {});
+  const error = document.createElement('p');
+  error.className = 'bean-error';
+  error.setAttribute('role', 'alert');
+  error.hidden = true;
+  form.append(error);
+  const actions = document.createElement('div');
+  actions.className = 'shot-form-actions';
+  const save = document.createElement('button');
+  save.type = 'submit';
+  save.className = 'shot-edit bean-primary';
+  save.textContent = bag ? 'Save' : 'Add bag';
+  const cancel = document.createElement('button');
+  cancel.type = 'button';
+  cancel.className = 'shot-edit';
+  cancel.textContent = 'Cancel';
+  cancel.addEventListener('click', () => closeBagForm(true));
+  actions.append(save, cancel);
+  form.append(actions);
+  form.addEventListener('submit', event => {
+    event.preventDefault();
+    submitBagForm(form, bag);
+  });
+  slot.append(form);
+  ['bean-list', 'bean-add-row', 'low-shots-row'].forEach(id => {
+    document.getElementById(id).hidden = true;
+  });
+  paintBeanSettings();
+  form.elements.name.focus();
+}
+
+function closeBagForm(refocus) {
+  const slot = document.getElementById('bean-form-slot');
+  const wasOpen = beanFormOpen;
+  slot.innerHTML = '';
+  beanFormOpen = false;
+  ['bean-list', 'bean-add-row', 'low-shots-row'].forEach(id => {
+    document.getElementById(id).hidden = false;
+  });
+  paintBeanSettings();
+  if (wasOpen && refocus) document.getElementById('bean-add').focus();
+}
+
+function showBagError(form, message, field) {
+  const error = form.querySelector('.bean-error');
+  error.textContent = message;
+  error.hidden = false;
+  Array.from(form.elements).forEach(input => input.removeAttribute('aria-invalid'));
+  const input = field && form.elements[field];
+  if (input && typeof input.focus === 'function') {
+    input.setAttribute('aria-invalid', 'true');
+    input.focus();
+  }
+}
+
+async function submitBagForm(form, bag) {
+  const body = DashboardLogic.bagFormBody({
+    name: form.elements.name.value,
+    roaster: form.elements.roaster.value,
+    weight_g: form.elements.weight_g.value,
+    roast_date: form.elements.roast_date.value,
+    open_date: form.elements.open_date.value,
+  });
+  // An edit sends only what changed: a date left alone is not judged again.
+  if (bag) {
+    Object.keys(body).forEach(key => {
+      const was = bag[key] == null ? null : bag[key];
+      if (body[key] === was) delete body[key];
+    });
+    if (!Object.keys(body).length) {
+      closeBagForm(true);
+      return;
+    }
+  }
+  const submit = form.querySelector('button[type="submit"]');
+  submit.disabled = true;
+  const result = await postBeans(bag ? `/api/beans/${bag.id}` : '/api/beans', body);
+  submit.disabled = false;
+  // Cancelled while saving, maybe with another form open now: the bags
+  // are already painted from the answer, and that form is left alone.
+  if (!form.isConnected) return;
+  if (result.ok) {
+    closeBagForm(true);
+    return;
+  }
+  if (result.error) showBagError(form, result.error, result.field);
+}
+
+document.getElementById('bean-add').addEventListener('click', () => openBagForm(null));
+document.getElementById('bean-archived-toggle').addEventListener('click', () => {
+  showArchivedBags = !showArchivedBags;
+  paintBeanSettings();
+});
+document.getElementById('low-shots').addEventListener('change', async event => {
+  const select = event.currentTarget;
+  select.disabled = true;
+  await beanAction('/api/beans/settings', { low_shots: Number(select.value) });
+  select.disabled = false;
+  paintLowShots();
 });
 
 async function poll() {

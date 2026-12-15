@@ -1108,7 +1108,13 @@
     return lines;
   }
 
-  function shotFormDefaults(shot, memory) {
+  // ``bags`` is optional: ``{active, names}``, the active bag from the status
+  // poll and the names of the bags GET /api/beans listed, by id. A shot with
+  // no bean of its own takes its bag's name, then the active bag's, then the
+  // last bean saved. A shot linked to another bag whose name is not known
+  // yet never takes the active bag's name: saving it would file the shot
+  // under the wrong bean. The dose prefill stays the last dose saved.
+  function shotFormDefaults(shot, memory, bags) {
     const body = shot || {};
     const remembered = memory || {};
     const hasDose = typeof body.dose === "number" && isFinite(body.dose);
@@ -1117,9 +1123,25 @@
     let dose = "";
     if (hasDose) dose = body.dose;
     else if (rememberedDose) dose = remembered.last_dose;
+    const beans = bags || {};
+    const names = beans.names || {};
+    const linkedId = body.bean_bag_id != null ? body.bean_bag_id : null;
+    const linked = linkedId != null ? names[linkedId] : null;
+    const activeBag = beans.active && typeof beans.active.name === "string"
+      ? beans.active
+      : null;
+    const active = activeBag && (linkedId == null || activeBag.id === linkedId)
+      ? activeBag.name
+      : "";
     let bean = "";
     if (typeof body.bean === "string" && body.bean.trim()) bean = body.bean;
-    else if (typeof remembered.last_bean === "string") bean = remembered.last_bean;
+    else if (typeof linked === "string" && linked) bean = linked;
+    else if (active) bean = active;
+    // A shot linked to a bag whose name is not known yet gets no guess:
+    // last_bean may be another bag's, and saving a dose would store it.
+    else if (linkedId == null && typeof remembered.last_bean === "string") {
+      bean = remembered.last_bean;
+    }
     return {
       dose: dose,
       bean: bean,
@@ -1483,6 +1505,177 @@
     return mapped.length ? heroPath(mapped) : "";
   }
 
+  // ---- Bean bags (issue 148) -------------------------------------------
+  // The server works out every figure from the shots: remaining_g never
+  // goes below 0, over_g says how far the doses went past the weight, and
+  // low is shots_left below the threshold. These only put them in words.
+
+  function plural(count, one, many) {
+    return count + " " + (count === 1 ? one : many);
+  }
+
+  function grams(value) {
+    const n = Math.round(Number(value) * 10) / 10;
+    if (!Number.isFinite(n)) return "0 g";
+    const whole = Math.abs(n - Math.round(n)) < 0.05;
+    return (whole ? String(Math.round(n)) : n.toFixed(1)) + " g";
+  }
+
+  function roastAgeText(days) {
+    if (typeof days !== "number" || !isFinite(days) || days < 0) return "";
+    if (days === 0) return "roasted today";
+    return plural(days, "day", "days") + " off roast";
+  }
+
+  // "about 5 shots left", or grams when there is no usual dose yet.
+  function bagAmountText(bag) {
+    if (!bag) return "";
+    const remaining = Number(bag.remaining_g) || 0;
+    if (remaining <= 0) return "0 g left";
+    const shots = bag.shots_left;
+    if (typeof shots !== "number" || !isFinite(shots)) return grams(remaining) + " left";
+    if (shots < 1) return "less than 1 shot left";
+    return "about " + plural(shots, "shot", "shots") + " left";
+  }
+
+  // The Now view's line: "Kiambu · 12 days off roast · about 5 shots left".
+  function beanLine(bag) {
+    if (!bag || typeof bag.name !== "string" || !bag.name) return "";
+    const parts = [bag.name];
+    const age = roastAgeText(bag.days_since_roast);
+    if (age) parts.push(age);
+    parts.push(bagAmountText(bag));
+    return parts.join(" · ");
+  }
+
+  // Shots with no dose do not move the amount left. Say so, once there are any.
+  function beanUndosedText(bag) {
+    const count = bag && Number(bag.undosed_shots);
+    if (!count || count < 1) return "";
+    return count === 1
+      ? "1 shot had no dose, so it isn't counted."
+      : count + " shots had no dose, so they aren't counted.";
+  }
+
+  // The dashboard notice, separate from the tank's. Doses past the bag's
+  // weight come first: that is why the amount shows 0 rather than less.
+  function beanNotice(bag) {
+    if (!bag || typeof bag.name !== "string") return null;
+    const over = Number(bag.over_g) || 0;
+    if (over > 0) {
+      return {
+        kind: "over",
+        text: "Shots from " + bag.name + " add up to " + grams(over) +
+          " more than the bag's " + grams(bag.weight_g) +
+          ". Check its weight or the doses.",
+      };
+    }
+    if (bag.low !== true) return null;
+    if (!(Number(bag.shots_left) >= 1)) {
+      return { kind: "low", text: bag.name + " is almost out: less than 1 shot left." };
+    }
+    return {
+      kind: "low",
+      text: bag.name + " is running low: about " +
+        plural(bag.shots_left, "shot", "shots") + " left.",
+    };
+  }
+
+  // A calendar day (YYYY-MM-DD) as the short local date. Built as a local
+  // date: new Date("2026-12-03") would be midnight UTC, the day before
+  // west of Greenwich. The year shows when it is not this year.
+  function bagDateText(day, now) {
+    const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(day || "");
+    if (!match) return "";
+    const date = new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3]));
+    const today = now ? new Date(now) : new Date();
+    const options = { month: "short", day: "numeric" };
+    if (date.getFullYear() !== today.getFullYear()) options.year = "numeric";
+    return date.toLocaleDateString([], options);
+  }
+
+  // The Beans section row: name, then who roasted it and when, then grams.
+  // An archived bag is done with: its roast date, not its age, and no
+  // estimate of shots left.
+  function bagRowLines(bag, now) {
+    if (!bag) return null;
+    const meta = [];
+    if (bag.roaster) meta.push(bag.roaster);
+    const age = bag.archived ? "" : roastAgeText(bag.days_since_roast);
+    if (age) meta.push(age);
+    else if (bag.roast_date) meta.push("roasted " + bagDateText(bag.roast_date, now));
+    if (bag.open_date) meta.push("opened " + bagDateText(bag.open_date, now));
+    let amount = grams(bag.remaining_g) + " of " + grams(bag.weight_g) + " left";
+    const estimate = !bag.archived && typeof bag.shots_left === "number";
+    if (estimate && Number(bag.remaining_g) > 0) {
+      amount += bag.shots_left < 1
+        ? " · less than 1 shot"
+        : " · about " + plural(bag.shots_left, "shot", "shots");
+    }
+    const notice = beanNotice(bag);
+    return {
+      title: bag.name,
+      meta: meta.join(" · "),
+      amount: amount,
+      undosed: beanUndosedText(bag),
+      notice: notice && notice.kind === "over" ? notice.text : "",
+    };
+  }
+
+  // The active bag first, then the other open bags and the archived ones,
+  // each newest first (the API's order).
+  function bagGroups(bags, activeId) {
+    const list = Array.isArray(bags) ? bags : [];
+    const active = list.find(function (bag) { return bag.id === activeId && !bag.archived; });
+    return {
+      active: active || null,
+      open: list.filter(function (bag) { return !bag.archived && bag !== active; }),
+      archived: list.filter(function (bag) { return bag.archived; }),
+    };
+  }
+
+  // Bag names by id, for the shot form's bean prefill.
+  function bagNames(bags) {
+    const names = {};
+    (Array.isArray(bags) ? bags : []).forEach(function (bag) {
+      if (bag && typeof bag.id === "number" && typeof bag.name === "string") {
+        names[bag.id] = bag.name;
+      }
+    });
+    return names;
+  }
+
+  // The low-bag notice choices: off, or 1 to 10 shots, plus a value set
+  // another way (the API takes up to 20) so the select can show it.
+  function lowShotsChoices(current) {
+    const values = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
+    if (typeof current === "number" && values.indexOf(current) < 0) values.push(current);
+    values.sort(function (a, b) { return a - b; });
+    return values.map(function (value) {
+      return { value: value, label: value === 0 ? "Off" : "Below " + plural(value, "shot", "shots") };
+    });
+  }
+
+  // The bag form's fields as the API wants them. Blank optional text is
+  // null, which clears it. A weight that is not a number is sent as null,
+  // so the server answers "Weight is required." against that field.
+  function bagFormBody(values) {
+    const raw = values || {};
+    const text = function (value) {
+      const trimmed = typeof value === "string" ? value.trim() : "";
+      return trimmed ? trimmed : null;
+    };
+    const weightText = typeof raw.weight_g === "string" ? raw.weight_g.trim() : "";
+    const weight = weightText === "" ? null : Number(weightText);
+    return {
+      name: typeof raw.name === "string" ? raw.name : "",
+      roaster: text(raw.roaster),
+      roast_date: text(raw.roast_date),
+      weight_g: Number.isFinite(weight) ? weight : null,
+      open_date: text(raw.open_date),
+    };
+  }
+
   return {
     referenceKey: referenceKey,
     referenceFor: referenceFor,
@@ -1578,6 +1771,17 @@
     shotRatio: shotRatio,
     shotDetailLines: shotDetailLines,
     shotFormDefaults: shotFormDefaults,
+    roastAgeText: roastAgeText,
+    bagAmountText: bagAmountText,
+    beanLine: beanLine,
+    beanUndosedText: beanUndosedText,
+    beanNotice: beanNotice,
+    bagDateText: bagDateText,
+    bagRowLines: bagRowLines,
+    bagGroups: bagGroups,
+    bagNames: bagNames,
+    lowShotsChoices: lowShotsChoices,
+    bagFormBody: bagFormBody,
     shotCalibrationHint: shotCalibrationHint,
     nowCalibrationHint: nowCalibrationHint,
   };

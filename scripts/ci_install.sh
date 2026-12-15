@@ -122,13 +122,17 @@ printf 'keep-flow-\x00\xff\n' | sudo -u keily tee /home/keily/.baristaos/flow.js
 printf 'keep-shots-\x01\n' | sudo -u keily tee /home/keily/.baristaos/shot_history.json >/dev/null
 printf 'keep-note-\x02\n' | sudo -u keily tee /home/keily/.baristaos/shots/note.json >/dev/null
 printf 'keep-refs-\x03\n' | sudo -u keily tee /home/keily/.baristaos/reference_shots.json >/dev/null
+printf 'keep-beans-\x04\n' | sudo -u keily tee /home/keily/.baristaos/beans.json >/dev/null
+printf 'keep-beans-bak-\x05\n' | sudo -u keily tee /home/keily/.baristaos/beans.json.bak >/dev/null
 
 hash_files() {
   sha256sum \
     /home/keily/.baristaos/flow.json \
     /home/keily/.baristaos/shot_history.json \
     /home/keily/.baristaos/shots/note.json \
-    /home/keily/.baristaos/reference_shots.json
+    /home/keily/.baristaos/reference_shots.json \
+    /home/keily/.baristaos/beans.json \
+    /home/keily/.baristaos/beans.json.bak
 }
 
 mkdir -p /root/.smart_espresso
@@ -147,6 +151,8 @@ cmp -s <(printf 'keep-flow-\x00\xff\n') /home/keily/.baristaos/flow.json
 cmp -s <(printf 'keep-shots-\x01\n') /home/keily/.baristaos/shot_history.json
 cmp -s <(printf 'keep-note-\x02\n') /home/keily/.baristaos/shots/note.json
 cmp -s <(printf 'keep-refs-\x03\n') /home/keily/.baristaos/reference_shots.json
+cmp -s <(printf 'keep-beans-\x04\n') /home/keily/.baristaos/beans.json
+cmp -s <(printf 'keep-beans-bak-\x05\n') /home/keily/.baristaos/beans.json.bak
 
 grep -q 'User=keily' /etc/systemd/system/baristaos.service
 systemd-analyze verify /etc/systemd/system/baristaos.service
@@ -159,12 +165,14 @@ rm -rf /home/keily/.baristaos
 rm -f /root/.smart_espresso/marker
 printf 'legacy-flow-\x00\n' >/root/.smart_espresso/flow.json
 printf 'legacy-shot-\x01\n' >/root/.smart_espresso/shot_history.json
+printf 'legacy-beans-\x02\n' >/root/.smart_espresso/beans.json
 rm -f /etc/baristaos.env
 printf 'HA_ENABLE=True\nHA_TOKEN=keep-me\n' >/etc/smart-espresso.env
 chmod 0600 /etc/smart-espresso.env
 bash "${install_sh}" 2>&1 | tee /logs/migrate-root.log
 cmp -s <(printf 'legacy-flow-\x00\n') /home/keily/.baristaos/flow.json
 cmp -s <(printf 'legacy-shot-\x01\n') /home/keily/.baristaos/shot_history.json
+cmp -s <(printf 'legacy-beans-\x02\n') /home/keily/.baristaos/beans.json
 test ! -e /root/.smart_espresso
 test "$(stat -c %U /home/keily/.baristaos/flow.json)" = keily
 cmp -s /etc/smart-espresso.env /etc/baristaos.env

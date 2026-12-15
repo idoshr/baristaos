@@ -18,6 +18,12 @@ JSON-encoded beside its record and re-encoded only when that shot changes,
 so a commit encodes one shot rather than the whole log. The disk writer is
 handed the finished text: nothing it touches can change while it writes,
 and it does not hold the lock across the card.
+
+A shot may carry ``bean_bag_id``: the bean bag that was active when it
+opened (see ``bean_bags.py``). A bag's remaining amount is worked out from
+the doses its shots carry now. Shots that fall off the capped log can no
+longer be edited, so their doses are folded into a small per-bag tally
+kept in the same file, and the bag's figure does not jump back up.
 """
 
 import atexit
@@ -28,6 +34,7 @@ import time
 from datetime import datetime, timedelta, timezone
 from typing import Callable, Optional
 
+from baristaos.bean_bags import RECENT_DOSES
 from baristaos.channeling_guard import (
     DEFAULT_THRESHOLDS,
     ChannelingThresholds,
@@ -40,8 +47,8 @@ from baristaos.volume_guard import shot_volume_suspect
 DEFAULT_STATE_PATH = "~/.baristaos/shot_history.json"
 
 # One file shape. Bump only when a reader would misread an older file.
-# Dose, bean, grind, note and rating are optional keys. An older file
-# has none of them, and a file that adds them still loads here.
+# Dose, bean, grind, note, rating and bean_bag_id are optional keys. An
+# older file has none of them, and a file that adds them still loads here.
 FILE_VERSION = 1
 BEAN_LIMIT = 40
 GRIND_LIMIT = 40
@@ -95,7 +102,8 @@ def _finite_float(value) -> Optional[float]:
         return None
     try:
         number = float(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
+        # OverflowError: a JSON integer too long for a float.
         return None
     if not math.isfinite(number):
         return None
@@ -122,8 +130,10 @@ def _clean_dose(value) -> Optional[float]:
         return None
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         raise ValueError("dose must be a number")
-    number = float(value)
-    if not math.isfinite(number) or number <= 0 or number > DOSE_MAX_G:
+    number = _finite_float(value)
+    # The top is checked before rounding, so 100.04 g is still too much. The
+    # bottom is checked after it: 0.04 g would otherwise be saved as 0.0 g.
+    if number is None or number > DOSE_MAX_G or round(number, 1) <= 0:
         raise ValueError("dose must be greater than 0 and at most 100 g")
     return round(number, 1)
 
@@ -184,6 +194,60 @@ def _details_from_disk(raw: dict) -> dict:
     return details
 
 
+def _bag_id(value) -> Optional[int]:
+    """A bean bag id: a whole number from 1. Anything else is no bag."""
+    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+        return None
+    return value
+
+
+def _empty_usage() -> dict:
+    return {"dosed_g": 0.0, "dosed_shots": 0, "undosed_shots": 0, "recent_doses": []}
+
+
+def _retired_from_disk(raw) -> dict:
+    """The per-bag tally of shots that left the log. Bad entries are skipped."""
+    retired: dict = {}
+    if not isinstance(raw, dict):
+        return retired
+    for key, entry in raw.items():
+        try:
+            bag_id = _bag_id(int(key))
+        except (TypeError, ValueError):
+            continue
+        if bag_id is None or not isinstance(entry, dict):
+            continue
+        grams = _finite_float(entry.get("dosed_g"))
+        dosed = entry.get("dosed_shots")
+        undosed = entry.get("undosed_shots")
+        counts_ok = all(
+            isinstance(count, int) and not isinstance(count, bool) and count >= 0
+            for count in (dosed, undosed)
+        )
+        if grams is None or grams < 0 or not counts_ok:
+            continue
+        # The bag's last doses, for its usual dose once its shots are gone.
+        # Older files have none; a bad list is left empty, not fatal.
+        raw_recent = entry.get("recent_doses")
+        recent = []
+        if isinstance(raw_recent, list):
+            for dose in raw_recent:
+                # The same limits as a shot's dose, so the average stays finite.
+                try:
+                    cleaned = _clean_dose(dose)
+                except ValueError:
+                    continue
+                if cleaned is not None:
+                    recent.append(cleaned)
+        retired[bag_id] = {
+            "dosed_g": round(grams, 1),
+            "dosed_shots": dosed,
+            "undosed_shots": undosed,
+            "recent_doses": recent[-RECENT_DOSES:],
+        }
+    return retired
+
+
 def _memory_from_disk(payload: dict) -> tuple:
     """Last dose and bean, when the file actually stored them."""
     dose = None
@@ -223,9 +287,15 @@ def _parse_sample(raw) -> Optional[dict]:
 class _OpenShot:
     """Curve buffer for the pull currently in progress. Not persisted."""
 
-    def __init__(self, started_at: str, clock_synced: bool = True):
+    def __init__(
+        self,
+        started_at: str,
+        clock_synced: bool = True,
+        bean_bag_id: Optional[int] = None,
+    ):
         self.started_at = started_at
         self.clock_synced = clock_synced
+        self.bean_bag_id = bean_bag_id
         self.samples: list[dict] = []
         self.latest: Optional[dict] = None
         self.peak_head: Optional[float] = None
@@ -388,7 +458,7 @@ class _OpenShot:
                 else:
                     self.samples.pop()
             self.samples.append(self.latest)
-        return {
+        record = {
             "id": shot_id,
             "started_at": self.started_at,
             "seconds": round(seconds, 1),
@@ -399,6 +469,9 @@ class _OpenShot:
             "samples": self.samples,
             "clock_synced": bool(self.clock_synced),
         }
+        if self.bean_bag_id is not None:
+            record["bean_bag_id"] = self.bean_bag_id
+        return record
 
     def extend_to(self, elapsed: float, max_samples: int) -> None:
         """Repeat the last reading at ``elapsed`` when the curve ends early.
@@ -523,6 +596,11 @@ class ShotHistory:
         self._next_id = 1
         self._last_dose: Optional[float] = None
         self._last_bean: Optional[str] = None
+        # Bag id -> doses of its shots that fell off the log. Those shots can
+        # no longer be edited, so the tally is final. Saved with the log.
+        self._retired: dict[int, dict] = {}
+        # Returns the active bean bag's id when a shot opens. See link_bags.
+        self._bag_source: Optional[Callable[[], Optional[int]]] = None
         self._active: Optional[_OpenShot] = None
         # shot id -> that record as JSON text. A missing entry is re-encoded
         # on the next snapshot, so every change to a saved shot drops its key.
@@ -549,10 +627,30 @@ class ShotHistory:
             self._writer.start()
             atexit.register(self._flush_on_exit)
 
+    def link_bags(self, source: Optional[Callable[[], Optional[int]]]) -> None:
+        """Link each new shot to the bean bag ``source()`` names as it opens.
+
+        ``source`` runs on the render loop, outside this log's lock, so it
+        must not block. None, or a source that returns None, links nothing.
+        """
+        self._bag_source = source
+
+    def _bag_for_new_shot(self) -> Optional[int]:
+        source = self._bag_source
+        if source is None:
+            return None
+        try:
+            return _bag_id(source())
+        except Exception as error:
+            # Never lose a shot over its bag.
+            print(f"Could not read the active bean bag: {error}")
+            return None
+
     def open(self) -> None:
         """Start a new pull. Replaces any pull that was left open."""
+        bag_id = self._bag_for_new_shot()
         with self._lock:
-            self._active = _OpenShot(self._stamp(), self._clock_synced)
+            self._active = _OpenShot(self._stamp(), self._clock_synced, bag_id)
 
     def sample(
         self,
@@ -650,13 +748,16 @@ class ShotHistory:
             self._next_id += 1
             self._shots.append(shot)
             if len(self._shots) > self.max_shots:
-                del self._shots[: len(self._shots) - self.max_shots]
+                excess = len(self._shots) - self.max_shots
+                self._retire_locked(self._shots[:excess])
+                del self._shots[:excess]
             stored = self._public(shot, with_samples=True)
+            # Built even with no file: it also drops caches of trimmed shots.
             payload = self._snapshot_locked()
-        if self.state_path:
-            self._enqueue(payload)
-            if wait:
-                self.flush()
+            if self.state_path:
+                self._enqueue(payload)
+        if self.state_path and wait:
+            self.flush()
         return stored
 
     def abandon(self) -> None:
@@ -706,6 +807,54 @@ class ShotHistory:
                 for shot in self._shots
                 if shot["id"] in wanted
             }
+
+    def bag_usage(self) -> tuple:
+        """Doses by bean bag, worked out from the shots as they are now.
+
+        Returns ``(usage, last_dose)``. ``usage`` maps a bag id to the grams
+        its shots' doses add up to, how many shots had a dose and how many
+        did not, and ``recent_doses``: its last doses, oldest first. Shots
+        that left the log count through the tally, which also keeps their
+        last few doses, ahead of the ones still in the log.
+        """
+        with self._lock:
+            usage: dict = {}
+            for retired_id, tally in self._retired.items():
+                usage[retired_id] = dict(
+                    tally, recent_doses=list(tally["recent_doses"])
+                )
+            for shot in self._shots:
+                bag_id = shot.get("bean_bag_id")
+                if bag_id is None:
+                    continue
+                entry = usage.get(bag_id)
+                if entry is None:
+                    entry = usage[bag_id] = _empty_usage()
+                dose = shot.get("dose")
+                if not dose:
+                    entry["undosed_shots"] += 1
+                else:
+                    entry["dosed_g"] += dose
+                    entry["dosed_shots"] += 1
+                    entry["recent_doses"].append(dose)
+            for entry in usage.values():
+                entry["dosed_g"] = round(entry["dosed_g"], 1)
+            return usage, self._last_dose
+
+    def _retire_locked(self, dropped: list) -> None:
+        """Fold the doses of shots leaving the log into their bags' tally."""
+        for shot in dropped:
+            bag_id = shot.get("bean_bag_id")
+            if bag_id is None:
+                continue
+            tally = self._retired.setdefault(bag_id, _empty_usage())
+            dose = shot.get("dose")
+            if not dose:
+                tally["undosed_shots"] += 1
+            else:
+                tally["dosed_g"] = round(tally["dosed_g"] + dose, 1)
+                tally["dosed_shots"] += 1
+                tally["recent_doses"] = (tally["recent_doses"] + [dose])[-RECENT_DOSES:]
 
     def list_payload(self, limit: Optional[int] = None) -> dict:
         """
@@ -808,11 +957,8 @@ class ShotHistory:
                 active.started_at = _shift_stamp(active.started_at, seconds)
                 active.clock_synced = True
                 changed = True
-            payload = None
             if changed and self.state_path:
-                payload = self._snapshot_locked()
-        if payload is not None:
-            self._enqueue(payload)
+                self._enqueue(self._snapshot_locked())
 
     def status_summary(self, limit: int = 12) -> dict:
         """Small newest-first summary embedded in ``GET /api/status``."""
@@ -869,6 +1015,12 @@ class ShotHistory:
         self._writer = None
 
     def _enqueue(self, payload: str) -> None:
+        """Hand a snapshot to the writer. Call with ``_lock`` held.
+
+        Queued under the same lock that built it, so snapshots reach the
+        writer in the order they were taken: an older one can never replace
+        a newer one. The writer only ever takes ``_cv``, never ``_lock``.
+        """
         with self._cv:
             self._generation += 1
             self._pending = payload
@@ -911,8 +1063,11 @@ class ShotHistory:
         loaded = load_with_backup(self.state_path, parse)
         if loaded is None:
             return
-        shots, next_id, last_dose, last_bean = loaded
-        self._shots = shots[-self.max_shots :]
+        shots, next_id, last_dose, last_bean, retired = loaded
+        self._retired = retired
+        excess = max(0, len(shots) - self.max_shots)
+        self._retire_locked(shots[:excess])
+        self._shots = shots[excess:]
         highest = max((shot["id"] for shot in self._shots), default=0)
         self._next_id = max(next_id, highest + 1)
         self._last_dose = last_dose
@@ -948,8 +1103,9 @@ class ShotHistory:
                 self._last_bean = cleaned["bean"]
             stored = self._public(shot, with_samples=True)
             payload = self._snapshot_locked()
+            if self.state_path:
+                self._enqueue(payload)
         if self.state_path:
-            self._enqueue(payload)
             self.flush()
         return stored
 
@@ -957,8 +1113,8 @@ class ShotHistory:
         """The file body as JSON text. Call with ``_lock`` held.
 
         Same bytes as encoding ``{"version", "next_id", "shots", "last_dose",
-        "last_bean"}`` in one go, with empty memory omitted. Only shots
-        without a cached encoding (new or changed) are encoded here.
+        "last_bean", "retired_bags"}`` in one go, with empty memory omitted.
+        Only shots without a cached encoding (new or changed) are encoded.
         """
         parts = []
         for shot in self._shots:
@@ -986,6 +1142,10 @@ class ShotHistory:
             memory["last_dose"] = self._last_dose
         if self._last_bean:
             memory["last_bean"] = self._last_bean
+        if self._retired:
+            memory["retired_bags"] = {
+                str(bag_id): self._retired[bag_id] for bag_id in sorted(self._retired)
+            }
         if memory:
             body += "," + dumps_compact(memory)[1:-1]
         return body + "}"
@@ -1025,7 +1185,8 @@ class ShotHistory:
         if isinstance(next_id, bool) or not isinstance(next_id, int) or next_id < 1:
             next_id = 1
         last_dose, last_bean = _memory_from_disk(payload)
-        return shots, next_id, last_dose, last_bean
+        retired = _retired_from_disk(payload.get("retired_bags"))
+        return shots, next_id, last_dose, last_bean, retired
 
     def _parse_shot(self, raw) -> Optional[dict]:
         try:
@@ -1098,6 +1259,10 @@ def _shot_from_disk(raw) -> dict:
         "simulated": raw.get("simulated") is True,
     }
     shot.update(_details_from_disk(raw))
+    # Optional link to a bean bag. A bad value is left off; the shot loads.
+    bag_id = _bag_id(raw.get("bean_bag_id"))
+    if bag_id is not None:
+        shot["bean_bag_id"] = bag_id
     return shot
 
 
@@ -1154,6 +1319,8 @@ def _public_shot(
     for key in _DETAIL_FIELDS:
         if key in shot:
             summary[key] = shot[key]
+    if "bean_bag_id" in shot:
+        summary["bean_bag_id"] = shot["bean_bag_id"]
     if with_samples:
         summary["samples"] = [dict(point) for point in shot["samples"]]
     return summary

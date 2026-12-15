@@ -13,6 +13,8 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from baristaos.channeling_guard import ENV_NAMES as CHANNELING_NAMES
+
 ROOT = Path(__file__).resolve().parents[2]
 REAL_FILES = (
     "shot_history.json",
@@ -36,7 +38,7 @@ CLEARED = (
     "WATER_TANK_ML",
     "WATER_TANK_STATE",
     "WEB_HOST",
-)
+) + CHANNELING_NAMES
 
 # Hardware sensor builders that record the call instead of opening drivers.
 _NO_SENSORS = """
@@ -196,6 +198,18 @@ except ValueError:
     pass
 else:
     raise AssertionError("a second SHOT_HISTORY_MAX got the first server back")
+# The log caches each shot's channeling flag: other thresholds, other log.
+try:
+    main.build_from_env(sim=False, environ={"CHANNELING_DROP_BAR": "2.5"})
+except ValueError as error:
+    assert "CHANNELING_*" in str(error), error
+else:
+    raise AssertionError("other channeling thresholds got the first server back")
+# The same thresholds written another way are the same thresholds.
+_, _, _, same, _ = main.build_from_env(
+    sim=False, environ={"CHANNELING_DROP_BAR": "1.50", "CHANNELING_TAIL_SECONDS": ""}
+)
+assert same is serve, "the default thresholds did not get the open server"
 import os
 
 # Another reference file on the same shot log: refused, not a second

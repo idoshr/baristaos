@@ -2205,7 +2205,10 @@ class TestReferenceShot:
             "const editing = document.querySelector('#shot-sheet .shot-form');"
             in recent
         )
-        assert "if (referencesMoved && selectedShotId != null && !editing)" in recent
+        assert (
+            "if ((referencesMoved || flagsMoved) && selectedShotId != null && !editing)"
+            in recent
+        )
         assert "showShot(selectedShotId, false, { keepEdits: true });" in recent
         # Details opened while that repaint waits on the shot or its reference
         # are not replaced either. Cancel still repaints: it is not keepEdits.
@@ -2216,6 +2219,11 @@ class TestReferenceShot:
             "if (keepEdits && detail.querySelector('.shot-form')) return;"
             in show[show.index("await Promise.race") : first]
         )
+        # A failed background repaint leaves the open details alone too.
+        failed = show[show.index("} catch (err) {") :]
+        assert failed.index(
+            "if (keepEdits && detail.querySelector('.shot-form')) return;"
+        ) < failed.index("Couldn\\'t load this shot.")
         assert (
             "cancel.addEventListener('click', () => showShot(shot.id, false));" in page
         )
@@ -2231,3 +2239,149 @@ class TestReferenceShot:
         assert "X-Espresso-Dashboard': '1'" in self.page
         assert "/reference`" in self.page
         assert "method: isReference ? 'DELETE' : 'POST'" in self.page
+
+
+class TestChannelingChip:
+    """Possible channeling (#149): the chip, its tip and the curve mark."""
+
+    page = (
+        Path(__file__).resolve().parents[1] / "web" / "static" / "index.html"
+    ).read_text(encoding="utf-8")
+
+    def test_a_flagged_shot_gets_the_chip_and_the_tip(self):
+        note = call(
+            "logic.channelingNote(%s)"
+            % json.dumps({"possible_channeling": True, "channeling_at": 18.33})
+        )
+        assert note == {
+            "label": "Possible channeling",
+            "tip": "Check puck prep: distribution, tamp and dose.",
+            "at": 18.33,
+            "when": "at 18.3 s",
+        }
+
+    def test_an_unflagged_or_old_payload_has_no_chip(self):
+        for shot in (
+            None,
+            {},
+            {"possible_channeling": False},
+            {"possible_channeling": "true", "channeling_at": 4},
+        ):
+            assert call("logic.channelingNote(%s)" % json.dumps(shot)) is None
+
+    def test_a_missing_or_bad_time_keeps_the_chip_without_it(self):
+        for at in (None, -1, "18"):
+            body = {"possible_channeling": True, "channeling_at": at}
+            note = call("logic.channelingNote(%s)" % json.dumps(body))
+            assert note["label"] == "Possible channeling"
+            assert note["at"] is None
+            assert note["when"] == ""
+
+    def test_the_head_chart_marks_the_moment(self):
+        samples = [
+            {"t": 0, "head_bar": 9},
+            {"t": 15, "head_bar": 9},
+            {"t": 30, "head_bar": 9},
+        ]
+        figure = call(
+            "logic.shotChart(%s, 'head_bar', {markAt: 15})" % json.dumps(samples)
+        )
+        # Half way across a 320 wide chart with 6 px of padding each side.
+        assert figure["mark"] == {"x": "160.0", "t": 15}
+        for at in ("null", "undefined", "-1", "31", "NaN"):
+            plain = call(
+                "logic.shotChart(%s, 'head_bar', {markAt: %s})"
+                % (json.dumps(samples), at)
+            )
+            assert plain["mark"] is None
+
+    def test_the_detail_and_the_history_row_show_the_chip(self):
+        page = self.page
+        paint = page[page.index("function paintShot(") :]
+        paint = paint[: paint.index("\n}\n")]
+        assert "shotChanneling(shot)" in paint
+        assert "channelingChip(channeling, true)" in paint
+        assert "tip.textContent = channeling.tip;" in paint
+        assert "channeling ? channeling.at : null" in paint
+        row = page[page.index("function paintHistoryList(") :]
+        row = row[: row.index("\n}\n")]
+        assert "shotChanneling(shot)" in row
+        assert "channelingChip(channeling, false)" in row
+        chart = page[page.index("function chartBlock(") :]
+        chart = chart[: chart.index("\n}\n")]
+        assert 'class="channeling-mark"' in chart
+        assert "possible channeling marked at" in chart
+
+    def test_an_older_cached_logic_module_gives_no_chip_not_an_error(self):
+        # Just after an update the page can run with the previous
+        # dashboard_logic.js from the service worker cache.
+        page = self.page
+        assert page.count("DashboardLogic.channelingNote(") == 1
+        helper = page[page.index("function shotChanneling(") :]
+        helper = helper[: helper.index("\n}\n") + 2]
+        script = (
+            "const helper = process.argv[1];\n"
+            "const build = logic => new Function('DashboardLogic',"
+            " helper + '; return shotChanneling;')(logic);\n"
+            "const flagged = {possible_channeling: true, channeling_at: 18.33};\n"
+            "const current = build(require(process.argv[2]))(flagged);\n"
+            "const older = build({})(flagged);\n"
+            "process.stdout.write(JSON.stringify([current, older]));\n"
+        )
+        result = subprocess.run(
+            ["node", "-e", script, helper, str(LOGIC)],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        current, older = json.loads(result.stdout)
+        assert current["label"] == "Possible channeling"
+        assert older is None
+
+    def test_a_changed_flag_repaints_the_row_and_drops_the_cached_detail(self):
+        # Other thresholds after a restart change the flag on a saved shot.
+        page = self.page
+        recent = page[page.index("function renderRecent(") :]
+        recent = recent[: recent.index("\n}\n")]
+        meta = recent[recent.index("const historySigNext") :]
+        meta = meta[: meta.index(";")]
+        assert "possible_channeling" not in meta
+        flags = recent[recent.index("const flagsSigNext") :]
+        flags = flags[: flags.index(";")]
+        assert "shot.possible_channeling, shot.channeling_at" in flags
+        # Only the flag changed: the rows repaint, the stale detail goes,
+        # and the open shot repaints only as a background repaint, never
+        # over details being edited.
+        same = recent[recent.index("if (historySigNext === historySig) {") :]
+        same = same[: same.index("\n    return;\n  }")]
+        assert same.index("dropStaleFlags(recent);") < same.index("paintHistoryList();")
+        assert (
+            "(referencesMoved || flagsMoved) && selectedShotId != null && !editing"
+            in same
+        )
+        assert "showShot(selectedShotId, false, { keepEdits: true });" in same
+        # Other changes too: the cache is checked before the open shot repaints.
+        moved = recent[recent.index("historySig = historySigNext;") :]
+        assert moved.index("dropStaleFlags(recent);") < moved.index("showShot(")
+        drop = page[page.index("function dropStaleFlags(") :]
+        drop = drop[: drop.index("\n}\n")]
+        assert "cached.possible_channeling !== shot.possible_channeling" in drop
+        assert "cached.channeling_at !== shot.channeling_at" in drop
+        assert "shotCache.delete(shot.id);" in drop
+
+    def test_the_chip_is_not_colour_alone_and_uses_the_notice_tokens(self):
+        page = self.page
+        chip = page[page.index("function channelingChip(") :]
+        chip = chip[: chip.index("\n}\n")]
+        # A warning mark and words, and the tip in the title.
+        assert 'class="channeling-icon"' in chip
+        assert "note.label" in chip
+        assert "chip.title = `${note.label}. ${note.tip}`;" in chip
+        rule = page[page.index("  .channeling-chip {") :]
+        rule = rule[: rule.index("}")]
+        assert "background: var(--notice-bg);" in rule
+        assert "border: 1px solid var(--notice);" in rule
+        assert "color: var(--ink);" in rule
+        mark = page[page.index("  .curve .channeling-mark {") :]
+        mark = mark[: mark.index("}")]
+        assert "stroke-dasharray" in mark

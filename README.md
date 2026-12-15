@@ -350,6 +350,14 @@ export BOILER_V_MAX="4.5"
 # Used for a sensor only when that sensor's own V_MIN or V_MAX is unset.
 export PRESSURE_V_MIN="0.5"
 export PRESSURE_V_MAX="4.5"
+
+# Possible channeling. See "Possible channeling" under Shot history.
+export CHANNELING_BREW_BAR="6"         # Extraction starts at this head pressure
+export CHANNELING_SETTLE_SECONDS="2"   # ...this long after it is first reached
+export CHANNELING_TAIL_SECONDS="3"     # and ends this long before the shot ends
+export CHANNELING_WINDOW_SECONDS="1.5" # A change counts within this many seconds
+export CHANNELING_DROP_BAR="1.5"       # Head pressure falls by at least this
+export CHANNELING_FLOW_RISE_MLS="1"    # or flow rises by this, pressure flat or falling
 ```
 
 `MACHINE_PROFILE` chooses the machine. Leave it unset on a fresh
@@ -662,6 +670,47 @@ An idle machine does not rewrite it. A missing file starts an empty log.
 An unreadable file is renamed to `shot_history.json.corrupt-<time>` and is
 not overwritten; the `.bak` is loaded when one is there.
 
+#### Possible channeling
+
+A shot whose curve suggests channeling shows a **Possible channeling** chip
+on the shot detail and in its history row, with a tip:
+"Check puck prep: distribution, tamp and dose." The chip has a mark and
+words, not colour alone. On the shot detail, a dotted line marks the moment
+on the head pressure chart.
+
+It looks at extraction only. Extraction starts `CHANNELING_SETTLE_SECONDS`
+after head pressure first reaches `CHANNELING_BREW_BAR`, and ends
+`CHANNELING_TAIL_SECONDS` before the shot ends (the saved duration, or the
+last reading if the curve is shorter). The saved duration leaves out a pause,
+so any pause in the shot is added back first. Preinfusion and the fall in
+pressure as a shot is stopped are outside it. A shot is flagged when, inside
+`CHANNELING_WINDOW_SECONDS`:
+
+- head pressure falls by at least `CHANNELING_DROP_BAR`, or
+- flow rises by at least `CHANNELING_FLOW_RISE_MLS` while pressure is flat
+  (up by 0.5 bar at most) or falling.
+
+Readings arrive about three times a second. Each curve is smoothed with a
+median of three readings, so a change has to last two readings to count,
+and the first and last readings never count on their own. Points marked
+`filled` repeat the last reading across a stall and are skipped. A shot
+whose volume is suspect has unreliable flow, so only its pressure is
+checked.
+
+The defaults come from the replay shots in the repository (shots 76 to 80,
+the Appartamento replay and the recorded session), none of which is
+flagged. Inside extraction, those shots fall at most 0.63 bar within 2 s
+and their flow rises at most 0.34 ml/s. A value that is not a number, or is
+out of range, is refused at startup with a warning, and the default is used.
+`CHANNELING_WINDOW_SECONDS` must be at least 0.5, or a 3 Hz curve has no two
+readings to compare.
+
+The flag is worked out when a shot is served, like `volume_suspect`, so a
+shot saved before this check is flagged too, and the file is not rewritten.
+Each shot in the API has `possible_channeling` (true or false), and
+`channeling_at` (seconds into the shot, on the same clock as `samples[].t`)
+when it is true.
+
 `GET /api/status` includes a small `shots` block (`count`, and `recent`
 newest first, without curves) so the dashboard list updates on the poll it
 already does. `GET /api/shots` is that list on its own; `?limit=20` returns
@@ -815,6 +864,7 @@ baristaos/
 │   └── dht22_sensor.py            # DHT22 temp/humidity sensor
 ├── machine_state.py               # Machine state classifier + shot timer
 ├── shot_history.py                # Persisted shot log and curves
+├── channeling_guard.py            # Possible channeling, derived when served
 ├── reference_shots.py             # Reference shot per bean, outside the log
 ├── water_tank.py                  # Tank counter (persisted across reboots)
 ├── web/

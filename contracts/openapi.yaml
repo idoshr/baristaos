@@ -202,6 +202,20 @@ components:
           description: >-
             Derived when served. The volume, or a sustained high pour, is not
             plausible for an espresso, so the dashboard shows "?" for it.
+        possible_channeling:
+          type: boolean
+          description: >-
+            Derived when served. During extraction, head pressure fell
+            suddenly, or flow rose suddenly while pressure held or fell.
+            Only pressure is checked when volume_suspect is true. Not stored
+            on the record.
+        channeling_at:
+          type: number
+          minimum: 0
+          description: >-
+            Derived when served, and present only when possible_channeling is
+            true. Seconds into the shot, on the samples' t clock, where it
+            first showed.
     Shot:
       allOf:
         - $ref: "#/components/schemas/ShotSummary"

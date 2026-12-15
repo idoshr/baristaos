@@ -228,6 +228,24 @@
     return calibrationNotice(shot);
   }
 
+  // A sudden pressure fall, or flow rise, during extraction (#149). The Pi
+  // works the flag out when it serves the shot. The chip names it in
+  // words, so it does not rest on colour; the tip is the one next step.
+  const CHANNELING_LABEL = "Possible channeling";
+  const CHANNELING_TIP = "Check puck prep: distribution, tamp and dose.";
+
+  function channelingNote(shot) {
+    if (!shot || shot.possible_channeling !== true) return null;
+    const raw = shot.channeling_at;
+    const at = typeof raw === "number" && isFinite(raw) && raw >= 0 ? raw : null;
+    return {
+      label: CHANNELING_LABEL,
+      tip: CHANNELING_TIP,
+      at: at,
+      when: at === null ? "" : "at " + at.toFixed(1) + " s",
+    };
+  }
+
   // One notice on Now, and only for the newest saved shot.
   function nowCalibrationHint(machine, recent) {
     const latest = recent && recent.length ? recent[0] : null;
@@ -1434,6 +1452,11 @@
         " L" + points[0][0].toFixed(1) + " " + base + " Z"
       : "";
     const last = samples && samples.length ? samples[samples.length - 1].t : 0;
+    // One moment marked on the time axis, such as where channeling showed.
+    const markAt = opts.markAt;
+    const marked = typeof markAt === "number" && isFinite(markAt) &&
+      markAt >= 0 && markAt <= tMax;
+    const innerW = SHOT_CHART.width - SHOT_CHART.pad * 2;
     return {
       width: SHOT_CHART.width,
       height: SHOT_CHART.height,
@@ -1448,6 +1471,9 @@
         : null,
       refLine: refSamples ? chartLine(chartPoints(refSamples, key, tMax, yMax)) : "",
       end: shared ? tMax : last,
+      mark: marked
+        ? { x: (SHOT_CHART.pad + (markAt / tMax) * innerW).toFixed(1), t: markAt }
+        : null,
     };
   }
 
@@ -1470,6 +1496,7 @@
     referenceLegend: referenceLegend,
     shotChartsTMax: shotChartsTMax,
     shotChart: shotChart,
+    channelingNote: channelingNote,
     heroReferenceLine: heroReferenceLine,
     pillText: pillText,
     footerText: footerText,

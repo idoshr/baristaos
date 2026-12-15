@@ -131,11 +131,11 @@ def _clean_dose(value) -> Optional[float]:
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         raise ValueError("dose must be a number")
     number = _finite_float(value)
-    # Checked after rounding: 0.04 g would otherwise be saved as 0.0 g.
-    rounded = round(number, 1) if number is not None else None
-    if rounded is None or rounded <= 0 or rounded > DOSE_MAX_G:
+    # The top is checked before rounding, so 100.04 g is still too much. The
+    # bottom is checked after it: 0.04 g would otherwise be saved as 0.0 g.
+    if number is None or number > DOSE_MAX_G or round(number, 1) <= 0:
         raise ValueError("dose must be greater than 0 and at most 100 g")
-    return rounded
+    return round(number, 1)
 
 
 def _clean_text(value, name: str, limit: int) -> Optional[str]:
@@ -232,9 +232,13 @@ def _retired_from_disk(raw) -> dict:
         recent = []
         if isinstance(raw_recent, list):
             for dose in raw_recent:
-                number = _finite_float(dose)
-                if number is not None and number > 0:
-                    recent.append(round(number, 1))
+                # The same limits as a shot's dose, so the average stays finite.
+                try:
+                    cleaned = _clean_dose(dose)
+                except ValueError:
+                    continue
+                if cleaned is not None:
+                    recent.append(cleaned)
         retired[bag_id] = {
             "dosed_g": round(grams, 1),
             "dosed_shots": dosed,

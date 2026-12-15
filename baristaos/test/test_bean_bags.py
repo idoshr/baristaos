@@ -511,7 +511,8 @@ class TestRemaining(unittest.TestCase):
         # 0.04 g would be saved as 0.0 g: counted as a dose while the log is
         # open, then dropped as no dose on the next start.
         shot = _record(self.history)
-        for dose in (0.04, -0.04, 10**400):
+        # 100.04 g would round down to 100.0 g, but it is still over the top.
+        for dose in (0.04, -0.04, 100.04, 10**400):
             with self.assertRaises(ValueError):
                 self.history.update(shot, {"dose": dose})
         self.assertNotIn("dose", self.history.get(shot))
@@ -519,6 +520,8 @@ class TestRemaining(unittest.TestCase):
         self.history.update(shot, {"dose": 0.06})
         self.assertEqual(self.history.get(shot)["dose"], 0.1)
         self.assertEqual(self.view()["used_g"], 0.1)
+        self.history.update(shot, {"dose": 100})
+        self.assertEqual(self.history.get(shot)["dose"], 100.0)
 
     def test_an_archived_bag_still_shows_its_figures(self):
         _record(self.history, 18.0)
@@ -801,6 +804,7 @@ class TestRetiredShots(unittest.TestCase):
                         },
                         "7": dict(good, recent_doses=[18, "x", -1, 10**400, 19.04]),
                         "8": dict(good, recent_doses="18, 19"),
+                        "9": dict(good, recent_doses=[1e308, 1e308, 0.04, 100.04, 18]),
                     },
                 },
                 handle,
@@ -809,11 +813,13 @@ class TestRetiredShots(unittest.TestCase):
         self.addCleanup(history.close)
         usage, _ = history.bag_usage()
         # An older file has no recent doses; a bad list or dose is left out.
-        self.assertEqual(list(usage), [5, 7, 8])
+        self.assertEqual(list(usage), [5, 7, 8, 9])
         self.assertEqual(usage[5]["dosed_g"], 36.0)
         self.assertEqual(usage[5]["recent_doses"], [])
         self.assertEqual(usage[7]["recent_doses"], [18.0, 19.0])
         self.assertEqual(usage[8]["recent_doses"], [])
+        # Doses a shot could not hold are left out, so the average stays finite.
+        self.assertEqual(usage[9]["recent_doses"], [18.0])
 
     def test_a_tally_that_is_not_an_object_is_ignored(self):
         with open(self.path, "w", encoding="utf-8") as handle:

@@ -250,6 +250,26 @@ class TestReferenceStore(unittest.TestCase):
         self.assertEqual(public["beans"], {"kenya": 76})
         self.assertEqual(self._disk()["beans"], {"kenya": 76})
 
+    def test_a_write_that_fails_after_the_rename_and_cannot_be_read_back(self):
+        # The new file may be in place, but nothing can tell: the caller hears
+        # 503, so the previous references go back on disk at once. A restart
+        # straight away, before any read, loads what the caller heard.
+        store = ReferenceShots(state_path=self.path)
+        store.set(76, "Kenya")
+        with mock.patch(
+            "baristaos.json_store._fsync_directory",
+            side_effect=[OSError("I/O error"), None],
+        ), mock.patch(
+            "baristaos.reference_shots.load_json",
+            side_effect=OSError("I/O error"),
+        ):
+            with self.assertRaises(ReferenceSaveError):
+                store.set(80, "Kenya")
+        kept = _kept({76: "Kenya", 80: "Kenya"})
+        restarted = ReferenceShots(state_path=self.path).public(kept)
+        self.assertEqual(restarted["beans"], {"kenya": 76})
+        self.assertEqual(store.public(kept), restarted)
+
     def test_a_failing_disk_is_logged_once_and_retried_at_a_pace(self):
         # /api/status reads the references: it must not wait on a slow disk
         # every time, only every RETRY_SECONDS.

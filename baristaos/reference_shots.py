@@ -212,9 +212,12 @@ class ReferenceShots:
         directory sync comes last. The file is read back to tell. Holding
         the change, it stands (a restart would load it anyway) and only the
         failed sync is logged. Holding the previous references, they are put
-        back and the error raised. Unreadable, the previous references are
-        put back and written again on the next read; a file that is not JSON
-        is kept aside first, so that write does not rotate it into ``.bak``.
+        back and the error raised. Unreadable, the rename may or may not have
+        happened, so the previous references are put back and written again
+        straight away: a restart then loads what the caller heard. If that
+        write fails too, it is tried again on the next read. A file that is
+        not JSON is kept aside first, so the write does not rotate it into
+        ``.bak``.
         """
         try:
             self._save_locked()
@@ -225,8 +228,11 @@ class ReferenceShots:
                 return
             self._beans, self._default, self._live_overlay = before
             if stored is None:
-                self._unsaved = True
-                self._retry_at = 0.0
+                try:
+                    self._save_locked()
+                except ReferenceSaveError:
+                    self._unsaved = True
+                    self._retry_at = 0.0
             raise
 
     def _file_holds_locked(self) -> Optional[bool]:

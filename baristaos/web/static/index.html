@@ -3916,6 +3916,9 @@ function openVisualizerConfirm(shot) {
     if (!waiting) visualizerConfirmQueue.push({ shot: shot });
     return;
   }
+  // Shown now, so it no longer waits: answering it must not bring it back.
+  const queued = visualizerConfirmQueue.findIndex(item => item.shot.id === shot.id);
+  if (queued >= 0) visualizerConfirmQueue.splice(queued, 1);
   const copy = DashboardLogic.visualizerSuspectConfirm();
   const current = document.activeElement;
   visualizerPending = {
@@ -4611,7 +4614,9 @@ document.addEventListener('keydown', event => {
     const confirm = document.getElementById('visualizer-dialog');
     if (confirm && !confirm.hidden) {
       event.preventDefault();
+      // Escape is Cancel: the next waiting confirmation opens.
       closeVisualizerConfirm();
+      nextVisualizerConfirm();
       return;
     }
     const dialog = document.getElementById('switch-dialog');

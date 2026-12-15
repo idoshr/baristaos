@@ -453,11 +453,11 @@ components:
       description: >-
         Visualizer did not confirm the shot: 504 when it did not answer in
         time, 502 otherwise. After a timeout, or an answer with no usable
-        shot id (upstream), the shot may still have arrived. Visualizer
-        matches a repeat upload from the same account to the shot it
-        already has, so sending it again does not add a second one. error is
-        a sentence the dashboard can show as it is, and never holds the
-        account.
+        shot id (upstream), the shot may still have arrived. Once Visualizer
+        has saved it, sending it again from the same account updates that
+        shot; a retry while it is still being saved can add a second one.
+        error is a sentence the dashboard can show as it is, and never holds
+        the account.
       content:
         application/json:
           schema:

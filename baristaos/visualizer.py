@@ -187,8 +187,9 @@ def shot_file(shot: dict) -> dict:
         raise NoCurve("This shot was saved without a curve.")
     elapsed = [round(float(point["t"]), 2) for point in points]
     # Visualizer matches an upload to an earlier one by a hash of these
-    # curves, not by the start time, so sending a shot again updates the
-    # same shot there. Two shots with identical curves would be one shot.
+    # curves, not by the start time, so sending a shot again once the first
+    # upload is saved updates the same shot there. Two shots with identical
+    # curves would be one shot.
     pressure = [_number(point.get("head_bar")) for point in points]
     flow = [_number(point.get("flow_mls")) for point in points]
 
@@ -470,7 +471,12 @@ class VisualizerSettings:
     """
 
     def __init__(self, state_path: Optional[str] = DEFAULT_STATE_PATH):
-        self.state_path = expand_state_path(state_path) if state_path else None
+        # Links resolved, as the startup check compares them: a save or a
+        # removal through a link then changes the file the link points at,
+        # not the link, so dashboards sharing the account stay on one file.
+        self.state_path = (
+            os.path.realpath(expand_state_path(state_path)) if state_path else None
+        )
         self._lock = threading.Lock()
         self._memory: Optional[VisualizerCredentials] = None
 
@@ -710,12 +716,13 @@ class VisualizerClient:
                 allow_redirects=False,
             )
         except requests.Timeout:
-            # The shot may have landed. Visualizer matches a repeat upload to
-            # the same shot, so trying again can't add it twice.
+            # The shot may have landed. Once Visualizer has saved it, a repeat
+            # upload updates the same shot, but a retry while it is still
+            # being saved can add a second one.
             raise UploadError(
                 "timeout",
-                "Visualizer didn't answer in time, so the shot may or may not be "
-                "there. Trying again won't add it twice.",
+                "Visualizer didn't answer in time, so the shot may already be "
+                "there. Check your shots on Visualizer before you try again.",
             ) from None
         except requests.RequestException:
             # ``from None``: the request's error text and its chain stay out
@@ -738,7 +745,6 @@ class VisualizerClient:
             raise UploadError(
                 "upstream",
                 "Visualizer answered without a link to the shot. It may be there "
-                "anyway: check your shots on Visualizer. Trying again won't add it "
-                "twice.",
+                "anyway: check your shots on Visualizer before you try again.",
             )
         return UploadResult(shot_id, self.shot_url.format(id=shot_id))

@@ -2914,10 +2914,18 @@ class TestVisualizerPage:
         assert "visualizerShotLabel(shot)" in confirm
         label = self._function("function visualizerShotLabel(")
         assert "The shot from ${day} at ${parts.time}." in label
+        assert "if (queued >= 0) visualizerConfirmQueue.splice(queued, 1);" in confirm
+        # Each way out of the dialog opens the next one: both buttons' own
+        # click listeners, and Escape.
         for handler in ("visualizer-dialog-cancel", "visualizer-dialog-go"):
-            wired = self.page[self.page.index(f"getElementById('{handler}')") :]
+            listener = f"getElementById('{handler}').addEventListener('click'"
+            assert self.page.count(listener) == 1, handler
+            wired = self.page[self.page.index(listener) :]
             wired = wired[: wired.index("\n});\n")]
-            assert "nextVisualizerConfirm();" in wired
+            assert "nextVisualizerConfirm();" in wired, handler
+        keys = self.page[self.page.index("document.addEventListener('keydown'") :]
+        escape = keys[: keys.index("return;")]
+        assert "closeVisualizerConfirm();\n      nextVisualizerConfirm();" in escape
 
     def test_an_old_account_read_never_undoes_a_save(self):
         load = self._function("async function loadVisualizer(")

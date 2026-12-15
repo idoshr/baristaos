@@ -527,7 +527,22 @@ class TestSettingsFile(unittest.TestCase):
             self.settings.clear()
         self.assertFalse(self.path.exists())
         synced.assert_called_once()
-        self.assertEqual(synced.call_args.args[1], str(self.dir))
+        self.assertEqual(synced.call_args.args[1], os.path.realpath(self.dir))
+
+    def test_through_a_link_the_linked_file_is_saved_and_removed(self):
+        # Startup compares links resolved, so a dashboard on the link and one
+        # on the file share one account: neither may replace the link itself.
+        self.settings.save(VisualizerCredentials(token=TOKEN))
+        link = self.dir / "alias.json"
+        link.symlink_to(self.path)
+        alias = VisualizerSettings(state_path=str(link))
+        alias.save(VisualizerCredentials(email=EMAIL, password=PASSWORD))
+        self.assertTrue(link.is_symlink())
+        self.assertEqual(self.settings.credentials().password, PASSWORD)
+        alias.clear()
+        self.assertTrue(link.is_symlink())
+        self.assertFalse(self.path.exists())
+        self.assertIsNone(self.settings.credentials())
 
     def test_a_new_settings_object_creates_no_file(self):
         self.assertFalse(self.settings.configured())

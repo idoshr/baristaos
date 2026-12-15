@@ -21,10 +21,12 @@ REAL_FILES = (
     "water_tank.json",
     "machine_profile.json",
     "reference_shots.json",
+    "beans.json",
 )
 # Cleared so settings in the caller's shell cannot steer the run.
 CLEARED = (
     "ADC_TYPE",
+    "BEAN_BAGS_STATE",
     "SIM_SEED",
     "HA_URL",
     "HA_TOKEN",
@@ -146,6 +148,8 @@ assert main.web_server is not None
 assert main.web_server.shot_history.simulated
 references = main.web_server.references.state_path
 assert references.endswith("/.baristaos/sim_reference_shots.json"), references
+beans = main.web_server.beans.state_path
+assert beans.endswith("/.baristaos/sim_beans.json"), beans
 print("sim-ok")
 """
         )
@@ -164,8 +168,11 @@ _, _, _, serve, _ = main.build_from_env(sim=False)
 _, _, _, again, _ = main.build_from_env(sim=False)
 assert again is serve, "a second build opened the state files again"
 assert not serve.shot_history.simulated
-for part in (serve.shot_history, serve.tank, serve.profiles, serve.references):
+parts = (serve.shot_history, serve.tank, serve.profiles, serve.references)
+for part in parts + (serve.beans,):
     print("PATH", part.state_path)
+# Each new shot is linked to the active bag.
+assert serve.shot_history._bag_source == serve.beans.active_id
 print("hw-ok")
 """
         )
@@ -309,7 +316,60 @@ for environ, refused in clashes:
         assert refused in str(error), error
     else:
         raise AssertionError(f"a .bak clash got a server: {environ}")
-for name in ("p2.json", "t2.json", "s2.json", "r2.json"):
+
+# Another bean bags file on the same shot log: refused like references.
+try:
+    main.build_from_env(
+        sim=False, environ={"BEAN_BAGS_STATE": "~/.baristaos/other_beans.json"}
+    )
+except ValueError as error:
+    assert "BEAN_BAGS_STATE" in str(error), error
+else:
+    raise AssertionError("a second bean bags file got a server")
+# The bean bags file follows the same rules, after the reference file.
+fresh_refs = dict(others, REFERENCE_SHOTS_STATE="~/.baristaos/r2.json")
+bean_clashes = (
+    # This dashboard: its shot log, its reference file, and their .bak.
+    (dict(fresh_refs, BEAN_BAGS_STATE="~/.baristaos/s2.json"), "also a state file"),
+    (dict(fresh_refs, BEAN_BAGS_STATE="~/.baristaos/r2.json"), "also a state file"),
+    (
+        dict(fresh_refs, BEAN_BAGS_STATE="~/.baristaos/r2.json.bak"),
+        "also a state file",
+    ),
+    # The open dashboard: its bean bags file, its shot log.
+    (fresh_refs, "already open"),
+    (
+        dict(fresh_refs, BEAN_BAGS_STATE="~/.baristaos/shot_history.json"),
+        "already open",
+    ),
+    # A shot log that is the open dashboard's bean bags file, or its .bak.
+    (
+        dict(
+            fresh_refs,
+            SHOT_HISTORY_STATE="~/.baristaos/beans.json",
+            BEAN_BAGS_STATE="~/.baristaos/b2.json",
+        ),
+        "bean bags file of an open dashboard",
+    ),
+    (
+        dict(
+            fresh_refs,
+            SHOT_HISTORY_STATE="~/.baristaos/beans.json.bak",
+            BEAN_BAGS_STATE="~/.baristaos/b2.json",
+        ),
+        "bean bags file of an open dashboard",
+    ),
+)
+for environ, refused in bean_clashes:
+    try:
+        main.build_from_env(sim=False, environ=environ)
+    except ValueError as error:
+        assert refused in str(error), (environ, error)
+        if refused != "bean bags file of an open dashboard":
+            assert "BEAN_BAGS_STATE" in str(error), error
+    else:
+        raise AssertionError(f"a bean bags clash got a server: {environ}")
+for name in ("p2.json", "t2.json", "s2.json", "r2.json", "b2.json"):
     assert not os.path.exists(expand_state_path("~/.baristaos/" + name)), name
 
 # The app shut down: its writers are stopped, so a new build opens anew.
@@ -378,6 +438,19 @@ class TestReferencePath(unittest.TestCase):
         with mock.patch.dict(os.environ, {"REFERENCE_SHOTS_STATE": "/srv/refs.json"}):
             self.assertEqual(main._reference_path(True), "/srv/refs.json")
             self.assertEqual(main._reference_path(False), "/srv/refs.json")
+
+
+class TestBeansPath(unittest.TestCase):
+    def test_sim_has_its_own_file_and_the_variable_overrides_both(self):
+        import main
+
+        env = {k: v for k, v in os.environ.items() if k != "BEAN_BAGS_STATE"}
+        with mock.patch.dict(os.environ, env, clear=True):
+            self.assertEqual(main._beans_path(False), "~/.baristaos/beans.json")
+            self.assertEqual(main._beans_path(True), "~/.baristaos/sim_beans.json")
+        with mock.patch.dict(os.environ, {"BEAN_BAGS_STATE": "/srv/beans.json"}):
+            self.assertEqual(main._beans_path(True), "/srv/beans.json")
+            self.assertEqual(main._beans_path(False), "/srv/beans.json")
 
 
 class TestWebEnabled(unittest.TestCase):

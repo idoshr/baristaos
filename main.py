@@ -10,6 +10,8 @@ from baristaos.analog_sensor.pressure_analog_sensor import (
 )
 from baristaos.analog_sensor.water_flow_sensor import WaterFlowAnalogSensor
 from baristaos.app import BaristaOS
+from baristaos.bean_bags import DEFAULT_STATE_PATH as DEFAULT_BEANS_PATH
+from baristaos.bean_bags import BeanBags
 from baristaos.channeling_guard import thresholds_from_env as channeling_from_env
 from baristaos.flow_calibration import load_pulses_per_liter
 from baristaos.machine_profile import DEFAULT_STATE_PATH as DEFAULT_MACHINE_PROFILE_PATH
@@ -128,6 +130,12 @@ def _reference_path(sim):
     return os.environ.get("REFERENCE_SHOTS_STATE", default)
 
 
+def _beans_path(sim):
+    """The bean bags file. Only the dashboard reads it."""
+    default = "~/.baristaos/sim_beans.json" if sim else DEFAULT_BEANS_PATH
+    return os.environ.get("BEAN_BAGS_STATE", default)
+
+
 def _shot_history_max():
     return int(os.environ.get("SHOT_HISTORY_MAX", ShotHistory.MAX_SHOTS))
 
@@ -143,10 +151,11 @@ def build_web_server(sim=False):
     one open server per set of state files: a second call returns the first,
     so two tank or shot-history writers never share a file. A second call
     with a different WEB_HOST, WEB_PORT, SHOT_HISTORY_MAX,
-    REFERENCE_SHOTS_STATE or CHANNELING_* threshold raises ``ValueError``
-    rather than quietly returning a server without them. So does a reference file that shares a name with
-    a state file, this server's or another open one's, counting the ``.bak``
-    each store keeps beside its file: a write to one would replace the other.
+    REFERENCE_SHOTS_STATE, BEAN_BAGS_STATE or CHANNELING_* threshold raises
+    ``ValueError`` rather than quietly returning a server without them. So
+    does a reference or bean bags file that shares a name with a state file,
+    this server's or another open one's, counting the ``.bak`` each store
+    keeps beside its file: a write to one would replace the other.
     Once that server's stores are closed (the app shut down), a call builds a
     new one.
     """
@@ -158,6 +167,8 @@ def build_web_server(sim=False):
     profile_path, tank_path, shot_path = _state_paths(sim)
     reference_path = _reference_path(sim)
     reference_file = _state_file(reference_path)
+    beans_path = _beans_path(sim)
+    beans_file = _state_file(beans_path)
     key = tuple(
         os.path.abspath(os.path.expanduser(path))
         for path in (profile_path, tank_path, shot_path)
@@ -169,47 +180,31 @@ def build_web_server(sim=False):
     if cached is not None:
         # The shot log caches each shot's channeling flag, so other
         # thresholds need their own log, not new values on this one.
-        wanted = (host, port, max_shots, reference_file, channeling)
+        wanted = (host, port, max_shots, reference_file, beans_file, channeling)
         held = (
             cached.host,
             cached.port,
             _server_max_shots(cached),
             _state_file(cached.references.state_path),
+            _state_file(cached.beans.state_path),
             cached.shot_history.channeling,
         )
         if wanted != held:
             raise ValueError(
                 "a dashboard on these state files is already open with "
                 "WEB_HOST, WEB_PORT, SHOT_HISTORY_MAX, REFERENCE_SHOTS_STATE, "
-                f"CHANNELING_* = {held}, not {wanted}"
+                f"BEAN_BAGS_STATE, CHANNELING_* = {held}, not {wanted}"
             )
         return cached
-    # One writer per file: no name the reference store writes is a name
-    # another store writes, here or in another open dashboard.
-    reference_names = _state_names(reference_path)
-    own = _state_names(profile_path, tank_path, shot_path)
-    if reference_names & own:
-        raise ValueError(
-            f"REFERENCE_SHOTS_STATE {reference_file} is also a state file "
-            "of this dashboard, counting each file's .bak"
-        )
-    for other in _web_servers.values():
-        other_reference = _state_names(other.references.state_path)
-        other_files = _state_names(
-            other.profiles.state_path,
-            other.tank.state_path,
-            other.shot_history.state_path,
-        )
-        if reference_names & (other_reference | other_files):
-            raise ValueError(
-                f"REFERENCE_SHOTS_STATE {reference_file} is already open "
-                "by a dashboard on other state files, counting each file's .bak"
-            )
-        if other_reference & own:
-            raise ValueError(
-                f"{_state_file(other.references.state_path)} is the reference "
-                "file of an open dashboard, counting each file's .bak"
-            )
+    # One writer per file: no name the reference or bean bags store writes
+    # is a name another store writes, here or in another open dashboard.
+    _check_dashboard_files(
+        _state_names(profile_path, tank_path, shot_path),
+        (
+            ("REFERENCE_SHOTS_STATE", reference_path),
+            ("BEAN_BAGS_STATE", beans_path),
+        ),
+    )
     profiles = MachineProfileStore(
         state_path=profile_path,
         read_env=True,
@@ -237,10 +232,60 @@ def build_web_server(sim=False):
             profiles=profiles,
             shot_history=history,
             references=ReferenceShots(state_path=reference_path),
+            beans=BeanBags(state_path=beans_path),
         )
         cleanup.pop_all()
     _web_servers[key] = server
     return server
+
+
+# The dashboard's own stores beside the profile, tank and shot log: the
+# server attribute that holds each, and what an error calls its file.
+_DASHBOARD_STORES = (
+    ("references", "reference file"),
+    ("beans", "bean bags file"),
+)
+
+
+def _check_dashboard_files(own: FrozenSet[str], stores) -> None:
+    """Refuse a reference or bean bags file that another store also writes.
+
+    ``own`` is every name this dashboard's profile, tank and shot log write.
+    ``stores`` pairs each setting's name with its path, in the order of
+    ``_DASHBOARD_STORES``. Checked against this dashboard first, then each
+    open one, the reference file before the bean bags file.
+    """
+    claimed = set(own)
+    for variable, path in stores:
+        names = _state_names(path)
+        if names & claimed:
+            raise ValueError(
+                f"{variable} {_state_file(path)} is also a state file "
+                "of this dashboard, counting each file's .bak"
+            )
+        claimed |= names
+    for other in _web_servers.values():
+        theirs = {
+            attribute: getattr(other, attribute).state_path
+            for attribute, _ in _DASHBOARD_STORES
+        }
+        taken = _state_names(
+            other.profiles.state_path,
+            other.tank.state_path,
+            other.shot_history.state_path,
+            *theirs.values(),
+        )
+        for (variable, path), (attribute, label) in zip(stores, _DASHBOARD_STORES):
+            if _state_names(path) & taken:
+                raise ValueError(
+                    f"{variable} {_state_file(path)} is already open "
+                    "by a dashboard on other state files, counting each file's .bak"
+                )
+            if _state_names(theirs[attribute]) & own:
+                raise ValueError(
+                    f"{_state_file(theirs[attribute])} is the {label} of an "
+                    "open dashboard, counting each file's .bak"
+                )
 
 
 def _state_file(path: Optional[str]) -> Optional[str]:

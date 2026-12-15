@@ -10,6 +10,7 @@ from flask import Flask, jsonify, request, send_from_directory
 
 from baristaos.analog_sensor.pressure_analog_sensor import PressureAnalogSensor
 from baristaos.analog_sensor.water_flow_sensor import WaterFlowAnalogSensor
+from baristaos.bean_bags import BagError, BagNotFound, BagSaveError, BeanBags
 from baristaos.machine_profile import MachineProfileStore, ProfileError, global_settings
 from baristaos.machine_state import MachineStateClassifier
 from baristaos.reference_shots import ReferenceSaveError, ReferenceShots
@@ -88,6 +89,7 @@ class StatusServer:
         shot_history: Optional[ShotHistory] = None,
         profiles: Optional[MachineProfileStore] = None,
         references: Optional[ReferenceShots] = None,
+        beans: Optional[BeanBags] = None,
     ):
         """
         Initialize the status server.
@@ -108,6 +110,8 @@ class StatusServer:
                 caller passed in is left as it is.
             references: Reference shot per bean. Omitted, they are kept in
                 memory only, like the profile store above.
+            beans: Bean bags. Omitted, they are kept in memory only. Each
+                shot the log opens is linked to the active bag.
         """
         self.host = host
         self.port = port
@@ -125,6 +129,8 @@ class StatusServer:
         self.references = (
             references if references is not None else ReferenceShots(state_path=None)
         )
+        self.beans = beans if beans is not None else BeanBags(state_path=None)
+        self.shot_history.link_bags(self.beans.active_id)
         self.classifier = (
             classifier
             if classifier is not None
@@ -275,6 +281,29 @@ class StatusServer:
             methods=["POST"],
         )
 
+        self.app.add_url_rule("/api/beans", "bean_bags", self._bean_bags)
+        self.app.add_url_rule(
+            "/api/beans", "add_bean_bag", self._add_bean_bag, methods=["POST"]
+        )
+        self.app.add_url_rule(
+            "/api/beans/<int:bag_id>",
+            "edit_bean_bag",
+            self._edit_bean_bag,
+            methods=["POST"],
+        )
+        self.app.add_url_rule(
+            "/api/beans/active",
+            "select_bean_bag",
+            self._select_bean_bag,
+            methods=["POST"],
+        )
+        self.app.add_url_rule(
+            "/api/beans/settings",
+            "bean_settings",
+            self._bean_settings,
+            methods=["POST"],
+        )
+
         self.app.add_url_rule(
             "/api/tank/reset", "reset_tank", self._reset_tank, methods=["POST"]
         )
@@ -376,6 +405,75 @@ class StatusServer:
             print(error)
             return jsonify({"error": "reference not saved"}), 503
         return jsonify(self.references_payload())
+
+    def beans_payload(self) -> dict:
+        """Every bean bag, newest first, with what its shots say about it."""
+        usage, last_dose = self.shot_history.bag_usage()
+        return self.beans.public(usage, last_dose)
+
+    def active_bean_payload(self) -> dict:
+        """The active bag only, and the low-bag threshold, for /api/status."""
+        usage, last_dose = self.shot_history.bag_usage()
+        return self.beans.active_public(usage, last_dose)
+
+    def _bean_bags(self):
+        return jsonify(self.beans_payload())
+
+    def _bean_write(self, change, status: int = 200):
+        """Run one write on the bags and answer with all of them.
+
+        Needs the dashboard header. A bad field answers 400 with the
+        message and the field's name, an unknown bag 404, and a failed
+        save 503 with the previous bags still in use.
+        """
+        if request.headers.get("X-Espresso-Dashboard") != "1":
+            return jsonify({"error": "missing dashboard header"}), 403
+        body = request.get_json(silent=True)
+        if not isinstance(body, dict):
+            return jsonify({"error": "expected an object"}), 400
+        try:
+            change(body)
+        except BagNotFound:
+            return jsonify({"error": "bag not found"}), 404
+        except BagError as error:
+            answer = {"error": str(error)}
+            if error.field:
+                answer["field"] = error.field
+            return jsonify(answer), 400
+        except BagSaveError as error:
+            print(error)
+            return jsonify({"error": "beans not saved"}), 503
+        return jsonify(self.beans_payload()), status
+
+    def _add_bean_bag(self):
+        """Add a bag. The first one while none is active becomes active."""
+        return self._bean_write(self.beans.add, status=201)
+
+    def _edit_bean_bag(self, bag_id):
+        """Change a bag's fields, or archive or restore it."""
+        return self._bean_write(lambda body: self.beans.edit(bag_id, body))
+
+    def _select_bean_bag(self):
+        """``{"id": 3}`` makes bag 3 the active one; ``{"id": null}``, none."""
+
+        def select(body):
+            extra = set(body) - {"id"}
+            if extra or "id" not in body:
+                raise BagError("Send only id: a bag id or null.", "id")
+            self.beans.select(body["id"])
+
+        return self._bean_write(select)
+
+    def _bean_settings(self):
+        """``{"low_shots": 3}``: warn below 3 shots left. 0 turns it off."""
+
+        def settings(body):
+            extra = set(body) - {"low_shots"}
+            if extra or "low_shots" not in body:
+                raise BagError("Send only low_shots.", "low_shots")
+            self.beans.set_low_shots(body["low_shots"])
+
+        return self._bean_write(settings)
 
     def _machine_profiles(self):
         """Built-in models plus the saved custom values."""
@@ -620,6 +718,9 @@ class StatusServer:
         # Small: a shot id per bean. Carried on every poll so a reference
         # set on one phone shows on the kitchen tablet without a reload.
         snapshot["shots"]["references"] = self.references_payload()
+        # The active bag only: the whole list stays on GET /api/beans so a
+        # long run of archived bags does not grow the one-second poll.
+        snapshot["beans"] = self.active_bean_payload()
         return snapshot
 
     def _window_stats(

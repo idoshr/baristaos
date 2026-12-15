@@ -1,6 +1,7 @@
 """Pure dashboard rules shared with the page (baristaos/web/static)."""
 
 import json
+import os
 import re
 import subprocess
 from pathlib import Path
@@ -2385,3 +2386,300 @@ class TestChannelingChip:
         mark = page[page.index("  .curve .channeling-mark {") :]
         mark = mark[: mark.index("}")]
         assert "stroke-dasharray" in mark
+
+
+def call_in_zone(expression, zone):
+    """Like ``call``, with the process in another local timezone."""
+    script = (
+        "const logic = require(%s);\n" % json.dumps(str(LOGIC))
+        + "const value = (%s);\n" % expression
+        + "process.stdout.write(JSON.stringify(value));\n"
+    )
+    result = subprocess.run(
+        ["node", "-e", script],
+        check=True,
+        capture_output=True,
+        text=True,
+        env={"PATH": os.environ.get("PATH", ""), "TZ": zone, "LANG": "en_US.UTF-8"},
+    )
+    return json.loads(result.stdout)
+
+
+def _bag(**fields):
+    bag = {
+        "id": 1,
+        "name": "Kiambu",
+        "roaster": "Square Mile",
+        "roast_date": "2026-12-03",
+        "weight_g": 250.0,
+        "open_date": None,
+        "archived": False,
+        "used_g": 155.0,
+        "remaining_g": 95.0,
+        "over_g": 0.0,
+        "dosed_shots": 8,
+        "undosed_shots": 0,
+        "usual_dose_g": 18.0,
+        "shots_left": 5,
+        "days_since_roast": 12,
+        "low": False,
+    }
+    bag.update(fields)
+    return bag
+
+
+class TestBeanBags:
+    """Issue 148: the active-bag line, the low-bag notice and Beans rows."""
+
+    def setup_method(self):
+        self.page = (
+            Path(__file__).resolve().parents[1] / "web" / "static" / "index.html"
+        ).read_text(encoding="utf-8")
+
+    def line(self, **fields):
+        return call("logic.beanLine(%s)" % json.dumps(_bag(**fields)))
+
+    def notice(self, **fields):
+        return call("logic.beanNotice(%s)" % json.dumps(_bag(**fields)))
+
+    def test_the_active_bag_line(self):
+        assert self.line() == "Kiambu · 12 days off roast · about 5 shots left"
+        assert self.line(days_since_roast=1, shots_left=1) == (
+            "Kiambu · 1 day off roast · about 1 shot left"
+        )
+        assert self.line(days_since_roast=0) == (
+            "Kiambu · roasted today · about 5 shots left"
+        )
+
+    def test_a_missing_roast_date_leaves_the_age_out(self):
+        assert self.line(roast_date=None, days_since_roast=None) == (
+            "Kiambu · about 5 shots left"
+        )
+
+    def test_without_a_usual_dose_the_line_says_grams(self):
+        assert self.line(shots_left=None, usual_dose_g=None, remaining_g=120.5) == (
+            "Kiambu · 12 days off roast · 120.5 g left"
+        )
+        assert self.line(shots_left=None, remaining_g=250.0).endswith("· 250 g left")
+
+    def test_an_empty_bag_and_less_than_one_shot(self):
+        assert self.line(shots_left=0, remaining_g=10.0).endswith(
+            "· less than 1 shot left"
+        )
+        assert self.line(shots_left=0, remaining_g=0.0).endswith("· 0 g left")
+
+    def test_no_bag_no_line(self):
+        assert call("logic.beanLine(null)") == ""
+        assert call("logic.beanLine({})") == ""
+        assert call("logic.beanNotice(null)") is None
+
+    def test_shots_without_a_dose_are_named(self):
+        text = "logic.beanUndosedText(%s)"
+        assert call(text % json.dumps(_bag())) == ""
+        assert call(text % json.dumps(_bag(undosed_shots=1))) == (
+            "1 shot had no dose, so it isn't counted."
+        )
+        assert call(text % json.dumps(_bag(undosed_shots=3))) == (
+            "3 shots had no dose, so they aren't counted."
+        )
+
+    def test_the_low_bag_notice(self):
+        assert self.notice() is None
+        assert self.notice(shots_left=2, low=True) == {
+            "kind": "low",
+            "text": "Kiambu is running low: about 2 shots left.",
+        }
+        assert self.notice(shots_left=1, low=True)["text"] == (
+            "Kiambu is running low: about 1 shot left."
+        )
+        assert self.notice(shots_left=0, remaining_g=8.0, low=True)["text"] == (
+            "Kiambu is almost out: less than 1 shot left."
+        )
+        # The server decides what is low; a threshold of 0 sends low false.
+        assert self.notice(shots_left=0, remaining_g=8.0, low=False) is None
+
+    def test_doses_past_the_weight_show_0_g_and_say_why(self):
+        over = _bag(weight_g=30.0, used_g=36.0, remaining_g=0.0, over_g=6.0)
+        over.update(shots_left=0, low=True)
+        line = call("logic.beanLine(%s)" % json.dumps(over))
+        assert line == "Kiambu · 12 days off roast · 0 g left"
+        assert "-" not in line
+        notice = call("logic.beanNotice(%s)" % json.dumps(over))
+        assert notice == {
+            "kind": "over",
+            "text": "Shots from Kiambu add up to 6 g more than the bag's 30 g. "
+            "Check its weight or the doses.",
+        }
+        row = call("logic.bagRowLines(%s, Date.UTC(2026, 11, 15))" % json.dumps(over))
+        assert row["amount"] == "0 g of 30 g left"
+        assert row["notice"] == notice["text"]
+
+    def test_a_beans_row(self):
+        row = call(
+            "logic.bagRowLines(%s, new Date(2026, 11, 15).getTime())"
+            % json.dumps(_bag(undosed_shots=2, low=True, shots_left=2))
+        )
+        assert row["title"] == "Kiambu"
+        assert row["meta"] == "Square Mile · 12 days off roast"
+        assert row["amount"] == "95 g of 250 g left · about 2 shots"
+        assert row["undosed"] == "2 shots had no dose, so they aren't counted."
+        # Low shows on the dashboard; the row carries only the over notice.
+        assert row["notice"] == ""
+        bare = call(
+            "logic.bagRowLines(%s, 0)"
+            % json.dumps(_bag(roaster=None, roast_date=None, days_since_roast=None))
+        )
+        assert bare["meta"] == ""
+
+    def test_an_archived_row_shows_its_dates_not_an_estimate(self):
+        archived = _bag(archived=True, open_date="2026-12-05")
+        row = call(
+            "logic.bagRowLines(%s, new Date(2026, 11, 15).getTime())"
+            % json.dumps(archived)
+        )
+        expected = call(
+            "['roasted ' + new Date(2026, 11, 3).toLocaleDateString([], "
+            "{month: 'short', day: 'numeric'}), 'opened ' + new Date(2026, 11, 5)"
+            ".toLocaleDateString([], {month: 'short', day: 'numeric'})]"
+        )
+        assert row["meta"] == "Square Mile · " + " · ".join(expected)
+        assert row["amount"] == "95 g of 250 g left"
+        assert "shot" not in row["amount"]
+
+    def test_bag_dates_are_local_calendar_days(self):
+        # new Date("2026-12-03") is midnight UTC: Dec 2 in Los Angeles.
+        for zone in ("America/Los_Angeles", "Pacific/Kiritimati", "UTC"):
+            text = call_in_zone(
+                "logic.bagDateText('2026-12-03', new Date(2026, 11, 15).getTime())",
+                zone,
+            )
+            assert "3" in text and "2" not in text.replace("2026", ""), (zone, text)
+            assert "2026" not in text
+        across = call_in_zone(
+            "logic.bagDateText('2025-12-30', new Date(2026, 0, 2).getTime())",
+            "America/Los_Angeles",
+        )
+        assert "30" in across and "2025" in across
+        assert call("logic.bagDateText('03/12/2026', 0)") == ""
+        assert call("logic.bagDateText(null, 0)") == ""
+
+    def test_bags_are_grouped_active_open_and_archived(self):
+        bags = [
+            _bag(id=4, name="New"),
+            _bag(id=3, name="Old", archived=True),
+            _bag(id=2, name="Active"),
+            _bag(id=1, name="Older"),
+        ]
+        groups = call("logic.bagGroups(%s, 2)" % json.dumps(bags))
+        assert groups["active"]["name"] == "Active"
+        assert [bag["name"] for bag in groups["open"]] == ["New", "Older"]
+        assert [bag["name"] for bag in groups["archived"]] == ["Old"]
+        none = call("logic.bagGroups(%s, null)" % json.dumps(bags))
+        assert none["active"] is None
+        assert [bag["id"] for bag in none["open"]] == [4, 2, 1]
+        # An archived id is never shown as the one in use.
+        assert call("logic.bagGroups(%s, 3)" % json.dumps(bags))["active"] is None
+        assert call("logic.bagGroups(null, 1)") == {
+            "active": None,
+            "open": [],
+            "archived": [],
+        }
+
+    def test_bag_names_by_id(self):
+        bags = [_bag(id=2, name="Gicha"), _bag(id=1), {"id": "3", "name": "x"}]
+        assert call("logic.bagNames(%s)" % json.dumps(bags)) == {
+            "1": "Kiambu",
+            "2": "Gicha",
+        }
+
+    def test_low_bag_choices(self):
+        choices = call("logic.lowShotsChoices(3)")
+        assert [choice["value"] for choice in choices] == list(range(11))
+        assert choices[0]["label"] == "Off"
+        assert choices[1]["label"] == "Below 1 shot"
+        assert choices[3]["label"] == "Below 3 shots"
+        wide = call("logic.lowShotsChoices(15)")
+        assert wide[-1] == {"value": 15, "label": "Below 15 shots"}
+
+    def test_the_bag_form_body(self):
+        body = call(
+            "logic.bagFormBody(%s)"
+            % json.dumps(
+                {
+                    "name": " Kiambu ",
+                    "roaster": "  ",
+                    "roast_date": "2026-12-03",
+                    "weight_g": " 250 ",
+                    "open_date": "",
+                }
+            )
+        )
+        assert body == {
+            "name": " Kiambu ",
+            "roaster": None,
+            "roast_date": "2026-12-03",
+            "weight_g": 250,
+            "open_date": None,
+        }
+        for weight in ("", "abc", None):
+            sent = call("logic.bagFormBody(%s)" % json.dumps({"weight_g": weight}))
+            assert sent["weight_g"] is None
+            assert sent["name"] == ""
+
+    def test_the_shot_form_prefills_the_bean_from_the_bag(self):
+        memory = json.dumps({"last_dose": 18, "last_bean": "Last bean"})
+        bags = json.dumps({"active": _bag(name="Active bag"), "names": {"2": "Gicha"}})
+
+        def defaults(shot, with_bags=True):
+            args = [json.dumps(shot), memory] + ([bags] if with_bags else [])
+            return call("logic.shotFormDefaults(%s)" % ", ".join(args))
+
+        # The shot's own bean, then its bag, then the active bag, then memory.
+        assert defaults({"bean": "Own"})["bean"] == "Own"
+        assert defaults({"bean_bag_id": 2})["bean"] == "Gicha"
+        assert defaults({"bean_bag_id": 9})["bean"] == "Active bag"
+        assert defaults({})["bean"] == "Active bag"
+        assert defaults({}, with_bags=False)["bean"] == "Last bean"
+        nobody = call(
+            "logic.shotFormDefaults({}, %s, {active: null, names: {}})" % memory
+        )
+        assert nobody["bean"] == "Last bean"
+        # The dose prefill is still the last dose saved.
+        assert defaults({})["dose"] == 18
+        assert defaults({"dose": 16.5})["dose"] == 16.5
+
+    def test_the_page_wires_the_line_the_notice_and_the_section(self):
+        for marker in (
+            'id="bean-now" hidden',
+            'id="bean-line"',
+            'id="bean-note" hidden',
+            'id="bean-notice" role="status" hidden',
+            'id="bean-notice-text"',
+            'id="beans-card" role="group" aria-labelledby="beans-label"',
+            'id="bean-list"',
+            ">Add a bag</button>",
+            ">Low-bag notice</b>",
+            'id="low-shots"',
+            'id="bean-archived" hidden',
+        ):
+            assert marker in self.page, marker
+        assert "renderBeans(data.beans," in self.page
+        assert "typeof DashboardLogic.beanLine !== 'function'" in self.page
+        assert "{ active: activeBag, names: beanNames }" in self.page
+        # Writes send the dashboard header.
+        bean_block = self.page[self.page.index("async function postBeans") :]
+        assert "'X-Espresso-Dashboard': '1'" in bean_block[:800]
+
+    def test_the_bean_notice_is_not_the_tank_warning(self):
+        tank = self.page.index('id="tank-card"')
+        notice = self.page.index('id="bean-notice"')
+        last_shot = self.page.index('id="last-shot-line"')
+        assert last_shot < notice < tank
+        rule = re.search(r"\n\s*\.bean-notice\s*\{([^}]*)\}", self.page).group(1)
+        assert "background: var(--notice-bg)" in rule
+        assert "border: 1px solid var(--notice)" in rule
+        # Glance hides the dashboard notice, not the Beans rows' notices.
+        assert "body.glance .bean-now," in self.page
+        assert "body.glance .bean-status," in self.page
+        assert 'class="bean-notice bean-status" id="bean-notice"' in self.page
+        assert "notice.className = 'bean-notice';" in self.page

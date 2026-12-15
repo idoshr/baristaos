@@ -2794,7 +2794,9 @@ function renderRecent(block) {
     // while its details are being edited: Save and Cancel repaint it with
     // the references as they are then.
     const editing = document.querySelector('#shot-sheet .shot-form');
-    if (referencesMoved && selectedShotId != null && !editing) showShot(selectedShotId, false);
+    if (referencesMoved && selectedShotId != null && !editing) {
+      showShot(selectedShotId, false, { keepEdits: true });
+    }
     return;
   }
   historySig = historySigNext;
@@ -3029,7 +3031,9 @@ function toggleShot(id) {
 // the shot without one.
 const REFERENCE_WAIT_MS = 300;
 
-async function showShot(id, scroll) {
+// keepEdits: a background repaint. Details opened for editing while the
+// shot or its reference loads stay open.
+async function showShot(id, scroll, { keepEdits = false } = {}) {
   const detail = document.getElementById('shot-sheet');
   if (!detail) return;
   detail.hidden = false;
@@ -3059,6 +3063,7 @@ async function showShot(id, scroll) {
     const waited = new Promise(resolve => setTimeout(resolve, REFERENCE_WAIT_MS));
     const reference = await Promise.race([pending, waited]);
     if (token !== shotLoadToken || selectedShotId !== id) return;
+    if (keepEdits && detail.querySelector('.shot-form')) return;
     paintShot(detail, shot, reference || null);
     if (scroll) revealShot(detail);
     if (reference !== undefined) return;

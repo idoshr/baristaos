@@ -261,6 +261,40 @@ except ValueError as error:
     assert "reference file of an open dashboard" in str(error), error
 else:
     raise AssertionError("a shot log took the open reference file")
+# Each store keeps a .bak beside its file, and a write replaces it: a file
+# that is another store's .bak, or has one as its own, is the same clash.
+clashes = (
+    # This dashboard: the reference file is the shot log's .bak, and back.
+    (dict(others, REFERENCE_SHOTS_STATE="~/.baristaos/s2.json.bak"), "also a state file"),
+    (
+        dict(
+            others,
+            SHOT_HISTORY_STATE="~/.baristaos/r2.json.bak",
+            REFERENCE_SHOTS_STATE="~/.baristaos/r2.json",
+        ),
+        "also a state file",
+    ),
+    # The open dashboard: its shot log's .bak, its reference file's .bak.
+    (
+        dict(others, REFERENCE_SHOTS_STATE="~/.baristaos/shot_history.json.bak"),
+        "already open",
+    ),
+    (
+        dict(
+            others,
+            SHOT_HISTORY_STATE="~/.baristaos/reference_shots.json.bak",
+            REFERENCE_SHOTS_STATE="~/.baristaos/r2.json",
+        ),
+        "reference file of an open dashboard",
+    ),
+)
+for environ, refused in clashes:
+    try:
+        main.build_from_env(sim=False, environ=environ)
+    except ValueError as error:
+        assert refused in str(error), error
+    else:
+        raise AssertionError(f"a .bak clash got a server: {environ}")
 for name in ("p2.json", "t2.json", "s2.json", "r2.json"):
     assert not os.path.exists(expand_state_path("~/.baristaos/" + name)), name
 

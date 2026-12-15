@@ -1,7 +1,7 @@
 import argparse
 import os
 from contextlib import ExitStack, contextmanager
-from typing import TYPE_CHECKING, Dict, Optional, Tuple
+from typing import TYPE_CHECKING, Dict, FrozenSet, Optional, Tuple
 
 from baristaos.analog_sensor.analog_sensor import MedianFilterADC
 from baristaos.analog_sensor.pressure_analog_sensor import (
@@ -143,10 +143,11 @@ def build_web_server(sim=False):
     so two tank or shot-history writers never share a file. A second call
     with a different WEB_HOST, WEB_PORT, SHOT_HISTORY_MAX or
     REFERENCE_SHOTS_STATE raises ``ValueError`` rather than quietly returning
-    a server without them. So does a reference file that is one of the state
-    files, this server's or another open one's: a reference write would
-    replace it. Once that server's stores are closed (the app shut down), a
-    call builds a new one.
+    a server without them. So does a reference file that shares a name with
+    a state file, this server's or another open one's, counting the ``.bak``
+    each store keeps beside its file: a write to one would replace the other.
+    Once that server's stores are closed (the app shut down), a call builds a
+    new one.
     """
     # Parse settings before anything opens a file or starts a writer.
     host = os.environ.get("WEB_HOST", "0.0.0.0")
@@ -178,30 +179,31 @@ def build_web_server(sim=False):
                 f"{held}, not {wanted}"
             )
         return cached
-    # One writer per file: the reference file is no other store's file, and
-    # no other open dashboard's reference file is one of this one's files.
-    own = [_state_file(path) for path in (profile_path, tank_path, shot_path)]
-    if reference_file is not None and reference_file in own:
+    # One writer per file: no name the reference store writes is a name
+    # another store writes, here or in another open dashboard.
+    reference_names = _state_names(reference_path)
+    own = _state_names(profile_path, tank_path, shot_path)
+    if reference_names & own:
         raise ValueError(
             f"REFERENCE_SHOTS_STATE {reference_file} is also a state file "
-            "of this dashboard"
+            "of this dashboard, counting each file's .bak"
         )
     for other in _web_servers.values():
-        other_reference = _state_file(other.references.state_path)
-        other_files = {
-            _state_file(store.state_path)
-            for store in (other.profiles, other.tank, other.shot_history)
-        }
-        if reference_file is not None and (
-            reference_file == other_reference or reference_file in other_files
-        ):
+        other_reference = _state_names(other.references.state_path)
+        other_files = _state_names(
+            other.profiles.state_path,
+            other.tank.state_path,
+            other.shot_history.state_path,
+        )
+        if reference_names & (other_reference | other_files):
             raise ValueError(
                 f"REFERENCE_SHOTS_STATE {reference_file} is already open "
-                "by a dashboard on other state files"
+                "by a dashboard on other state files, counting each file's .bak"
             )
-        if other_reference is not None and other_reference in own:
+        if other_reference & own:
             raise ValueError(
-                f"{other_reference} is the reference file of an open dashboard"
+                f"{_state_file(other.references.state_path)} is the reference "
+                "file of an open dashboard, counting each file's .bak"
             )
     profiles = MachineProfileStore(
         state_path=profile_path,
@@ -234,6 +236,17 @@ def build_web_server(sim=False):
 def _state_file(path: Optional[str]) -> Optional[str]:
     """A state file as one name, links resolved. None when kept in memory."""
     return os.path.realpath(expand_state_path(path)) if path else None
+
+
+def _state_names(*paths: Optional[str]) -> FrozenSet[str]:
+    """Every name stores on ``paths`` replace: each file and its ``.bak``."""
+    names = set()
+    for path in paths:
+        if path:
+            expanded = expand_state_path(path)
+            names.add(os.path.realpath(expanded))
+            names.add(os.path.realpath(expanded + ".bak"))
+    return frozenset(names)
 
 
 def _web_server_is_closed(server: StatusServer) -> bool:

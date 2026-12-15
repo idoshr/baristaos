@@ -2206,6 +2206,19 @@ class TestReferenceShot:
             in recent
         )
         assert "if (referencesMoved && selectedShotId != null && !editing)" in recent
+        assert "showShot(selectedShotId, false, { keepEdits: true });" in recent
+        # Details opened while that repaint waits on the shot or its reference
+        # are not replaced either. Cancel still repaints: it is not keepEdits.
+        show = page[page.index("async function showShot") :]
+        show = show[: show.index("\n}\n")]
+        first = show.index("paintShot(detail, shot, reference || null);")
+        assert (
+            "if (keepEdits && detail.querySelector('.shot-form')) return;"
+            in show[show.index("await Promise.race") : first]
+        )
+        assert (
+            "cancel.addEventListener('click', () => showShot(shot.id, false));" in page
+        )
         # The live setting alone does not move the detail's comparison.
         apply = page[page.index("function applyReferences") :]
         apply = apply[: apply.index("\n}\n")]

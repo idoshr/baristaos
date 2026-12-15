@@ -34,6 +34,7 @@ import time
 from datetime import datetime, timedelta, timezone
 from typing import Callable, Optional
 
+from baristaos.bean_bags import RECENT_DOSES
 from baristaos.channeling_guard import (
     DEFAULT_THRESHOLDS,
     ChannelingThresholds,
@@ -101,7 +102,8 @@ def _finite_float(value) -> Optional[float]:
         return None
     try:
         number = float(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
+        # OverflowError: a JSON integer too long for a float.
         return None
     if not math.isfinite(number):
         return None
@@ -128,10 +130,12 @@ def _clean_dose(value) -> Optional[float]:
         return None
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         raise ValueError("dose must be a number")
-    number = float(value)
-    if not math.isfinite(number) or number <= 0 or number > DOSE_MAX_G:
+    number = _finite_float(value)
+    # Checked after rounding: 0.04 g would otherwise be saved as 0.0 g.
+    rounded = round(number, 1) if number is not None else None
+    if rounded is None or rounded <= 0 or rounded > DOSE_MAX_G:
         raise ValueError("dose must be greater than 0 and at most 100 g")
-    return round(number, 1)
+    return rounded
 
 
 def _clean_text(value, name: str, limit: int) -> Optional[str]:
@@ -198,7 +202,7 @@ def _bag_id(value) -> Optional[int]:
 
 
 def _empty_usage() -> dict:
-    return {"dosed_g": 0.0, "dosed_shots": 0, "undosed_shots": 0}
+    return {"dosed_g": 0.0, "dosed_shots": 0, "undosed_shots": 0, "recent_doses": []}
 
 
 def _retired_from_disk(raw) -> dict:
@@ -222,10 +226,20 @@ def _retired_from_disk(raw) -> dict:
         )
         if grams is None or grams < 0 or not counts_ok:
             continue
+        # The bag's last doses, for its usual dose once its shots are gone.
+        # Older files have none; a bad list is left empty, not fatal.
+        raw_recent = entry.get("recent_doses")
+        recent = []
+        if isinstance(raw_recent, list):
+            for dose in raw_recent:
+                number = _finite_float(dose)
+                if number is not None and number > 0:
+                    recent.append(round(number, 1))
         retired[bag_id] = {
             "dosed_g": round(grams, 1),
             "dosed_shots": dosed,
             "undosed_shots": undosed,
+            "recent_doses": recent[-RECENT_DOSES:],
         }
     return retired
 
@@ -794,22 +808,25 @@ class ShotHistory:
 
         Returns ``(usage, last_dose)``. ``usage`` maps a bag id to the grams
         its shots' doses add up to, how many shots had a dose and how many
-        did not, and ``recent_doses``: the doses of its shots still in the
-        log, oldest first. Shots that left the log count through the tally.
+        did not, and ``recent_doses``: its last doses, oldest first. Shots
+        that left the log count through the tally, which also keeps their
+        last few doses, ahead of the ones still in the log.
         """
         with self._lock:
             usage: dict = {}
             for retired_id, tally in self._retired.items():
-                usage[retired_id] = dict(tally, recent_doses=[])
+                usage[retired_id] = dict(
+                    tally, recent_doses=list(tally["recent_doses"])
+                )
             for shot in self._shots:
                 bag_id = shot.get("bean_bag_id")
                 if bag_id is None:
                     continue
                 entry = usage.get(bag_id)
                 if entry is None:
-                    entry = usage[bag_id] = dict(_empty_usage(), recent_doses=[])
+                    entry = usage[bag_id] = _empty_usage()
                 dose = shot.get("dose")
-                if dose is None:
+                if not dose:
                     entry["undosed_shots"] += 1
                 else:
                     entry["dosed_g"] += dose
@@ -827,11 +844,12 @@ class ShotHistory:
                 continue
             tally = self._retired.setdefault(bag_id, _empty_usage())
             dose = shot.get("dose")
-            if dose is None:
+            if not dose:
                 tally["undosed_shots"] += 1
             else:
                 tally["dosed_g"] = round(tally["dosed_g"] + dose, 1)
                 tally["dosed_shots"] += 1
+                tally["recent_doses"] = (tally["recent_doses"] + [dose])[-RECENT_DOSES:]
 
     def list_payload(self, limit: Optional[int] = None) -> dict:
         """

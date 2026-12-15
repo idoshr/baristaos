@@ -11,6 +11,7 @@ from unittest import mock
 
 import jsonschema
 
+from baristaos import json_store
 from baristaos.bean_bags import (
     DEFAULT_LOW_SHOTS,
     DEFAULT_STATE_PATH,
@@ -105,7 +106,8 @@ class TestBagValidation(unittest.TestCase):
                 "Weight must be a number of grams.",
                 "weight_g",
             )
-        for weight in (0, 0.9, -250, 5000.1, float("nan"), float("inf")):
+        # 10**400 is valid JSON, and too big for a float.
+        for weight in (0, 0.9, -250, 5000.1, float("nan"), float("inf"), 10**400):
             self.assertRefused(
                 {"name": "Kiambu", "weight_g": weight},
                 "Weight must be from 1 to 5000 g.",
@@ -317,6 +319,16 @@ class TestBagEditing(unittest.TestCase):
         self.assertEqual(self.beans.active_id(), self.kiambu)
 
 
+class TestReserveIds(unittest.TestCase):
+    def test_reserved_ids_are_skipped_and_never_lower_the_next(self):
+        beans = BeanBags(state_path=None, today=_today)
+        beans.reserve_ids([3, 0, -1, True, "9", 2])
+        self.assertEqual(beans.add(KIAMBU), 4)
+        beans.reserve_ids([1, 2])
+        beans.reserve_ids([])
+        self.assertEqual(beans.add(KIAMBU), 5)
+
+
 class TestLowShots(unittest.TestCase):
     def test_the_threshold_defaults_to_three_and_is_kept_in_range(self):
         beans = BeanBags(state_path=None, today=_today)
@@ -495,6 +507,19 @@ class TestRemaining(unittest.TestCase):
         self.assertEqual(self.view()["over_g"], 0.0)
         self.assertEqual(self.view()["remaining_g"], 4.0)
 
+    def test_a_dose_that_rounds_to_zero_is_refused(self):
+        # 0.04 g would be saved as 0.0 g: counted as a dose while the log is
+        # open, then dropped as no dose on the next start.
+        shot = _record(self.history)
+        for dose in (0.04, -0.04, 10**400):
+            with self.assertRaises(ValueError):
+                self.history.update(shot, {"dose": dose})
+        self.assertNotIn("dose", self.history.get(shot))
+        self.assertEqual(self.view()["undosed_shots"], 1)
+        self.history.update(shot, {"dose": 0.06})
+        self.assertEqual(self.history.get(shot)["dose"], 0.1)
+        self.assertEqual(self.view()["used_g"], 0.1)
+
     def test_an_archived_bag_still_shows_its_figures(self):
         _record(self.history, 18.0)
         self.beans.edit(self.bag, {"archived": True})
@@ -536,6 +561,18 @@ class TestShotsLeft(unittest.TestCase):
         self.assertEqual(_view(self.beans, self.history, bag)["shots_left"], 2)
         self.beans.edit(bag, {"weight_g": 0.3 + 36})
         self.assertEqual(_view(self.beans, self.history, bag)["shots_left"], 0)
+
+    def test_rounding_the_usual_dose_does_not_cost_a_shot(self):
+        # 60.4 - 30.2 = 30.2 g at an average of 10.067 g: three shots.
+        # Divided by the rounded 10.1 g it would be 2.99, so two.
+        bag = self.beans.add({"name": "Kiambu", "weight_g": 60.4})
+        for dose in (10.0, 10.0, 10.2):
+            _record(self.history, dose)
+        view = _view(self.beans, self.history, bag)
+        self.assertEqual(view["remaining_g"], 30.2)
+        self.assertEqual(view["usual_dose_g"], 10.1)
+        self.assertEqual(view["shots_left"], 3)
+        self.assertFalse(view["low"])
 
     def test_without_any_dose_there_is_no_estimate(self):
         bag = self.beans.add(KIAMBU)
@@ -684,17 +721,50 @@ class TestRetiredShots(unittest.TestCase):
         self.assertEqual(usage[1]["dosed_g"], 57.0)
         self.assertEqual(usage[1]["dosed_shots"], 3)
         self.assertEqual(usage[1]["undosed_shots"], 1)
-        # Only shots still in the log give the usual dose.
-        self.assertEqual(usage[1]["recent_doses"], [19.0, 20.0])
+        # The tally keeps the retired doses for the usual dose, oldest first.
+        self.assertEqual(usage[1]["recent_doses"], [18.0, 19.0, 20.0])
         history.flush()
         with open(self.path, encoding="utf-8") as handle:
             retired = json.load(handle)["retired_bags"]
         self.assertEqual(
-            retired, {"1": {"dosed_g": 18.0, "dosed_shots": 1, "undosed_shots": 1}}
+            retired,
+            {
+                "1": {
+                    "dosed_g": 18.0,
+                    "dosed_shots": 1,
+                    "undosed_shots": 1,
+                    "recent_doses": [18.0],
+                }
+            },
         )
         reopened = ShotHistory(state_path=self.path, max_shots=2)
         self.addCleanup(reopened.close)
         self.assertEqual(reopened.bag_usage(), history.bag_usage())
+
+    def test_a_bag_keeps_its_usual_dose_after_its_shots_leave(self):
+        # Bag 1's only shot leaves the log. Its estimate still uses its own
+        # 20 g, not bag 2's 10 g, which is the last dose saved.
+        source = {"id": 1}
+        history = self.history(1)
+        history.link_bags(lambda: source["id"])
+        _record(history, 20.0)
+        source["id"] = 2
+        _record(history, 10.0)
+        usage, last_dose = history.bag_usage()
+        self.assertEqual(last_dose, 10.0)
+        self.assertEqual(usage[1]["recent_doses"], [20.0])
+        view = bag_view({"id": 1, "weight_g": 100.0}, usage, last_dose, TODAY, 3)
+        self.assertEqual((view["remaining_g"], view["shots_left"]), (80.0, 4))
+
+    def test_the_tally_keeps_only_the_last_five_doses(self):
+        history = self.history(1)
+        for dose in (14.0, 15.0, 16.0, 17.0, 18.0, 19.0, 20.0):
+            _record(history, dose)
+        usage, _ = history.bag_usage()
+        # Five from the tally, then the one still in the log.
+        self.assertEqual(usage[1]["recent_doses"], [15.0, 16.0, 17.0, 18.0, 19.0, 20.0])
+        self.assertEqual(usage[1]["dosed_g"], 119.0)
+        self.assertEqual(usual_dose(usage[1]["recent_doses"], None), 18.0)
 
     def test_a_smaller_log_on_restart_retires_the_excess(self):
         history = self.history(5)
@@ -724,6 +794,13 @@ class TestRetiredShots(unittest.TestCase):
                         "3": {"dosed_g": 9, "dosed_shots": True, "undosed_shots": 0},
                         "4": "lots",
                         "5": good,
+                        "6": {
+                            "dosed_g": 10**400,
+                            "dosed_shots": 1,
+                            "undosed_shots": 0,
+                        },
+                        "7": dict(good, recent_doses=[18, "x", -1, 10**400, 19.04]),
+                        "8": dict(good, recent_doses="18, 19"),
                     },
                 },
                 handle,
@@ -731,9 +808,12 @@ class TestRetiredShots(unittest.TestCase):
         history = ShotHistory(state_path=self.path)
         self.addCleanup(history.close)
         usage, _ = history.bag_usage()
-        self.assertEqual(list(usage), [5])
+        # An older file has no recent doses; a bad list or dose is left out.
+        self.assertEqual(list(usage), [5, 7, 8])
         self.assertEqual(usage[5]["dosed_g"], 36.0)
         self.assertEqual(usage[5]["recent_doses"], [])
+        self.assertEqual(usage[7]["recent_doses"], [18.0, 19.0])
+        self.assertEqual(usage[8]["recent_doses"], [])
 
     def test_a_tally_that_is_not_an_object_is_ignored(self):
         with open(self.path, "w", encoding="utf-8") as handle:
@@ -755,6 +835,10 @@ class TestBeanPersistence(unittest.TestCase):
 
     def _disk(self):
         with open(self.path, encoding="utf-8") as handle:
+            return json.load(handle)
+
+    def _backup(self):
+        with open(self.path + ".bak", encoding="utf-8") as handle:
             return json.load(handle)
 
     def test_the_file_lives_in_the_state_folder(self):
@@ -819,6 +903,7 @@ class TestBeanPersistence(unittest.TestCase):
             {"id": "4", "name": "Bad id", "weight_g": 250},
             {"id": 5, "name": "Archived", "weight_g": 250, "archived": True},
             {"id": 9, "name": "Gicha", "weight_g": 200, "roaster": 7},
+            {"id": 6, "name": "Huge", "weight_g": 10**400},
             "not a bag",
         ]
         with open(self.path, "w", encoding="utf-8") as handle:
@@ -904,19 +989,18 @@ class TestBeanPersistence(unittest.TestCase):
     def test_a_failed_write_that_cannot_be_read_back_is_written_again(self):
         # The rename may or may not have happened: the previous bags are
         # put back on disk, so a restart loads what the caller heard.
+        # The refused change is not rotated into the .bak on the way, or a
+        # later recovery from the .bak would bring it back.
         beans = self.store()
         beans.add(KIAMBU)
-        real_write = __import__(
-            "baristaos.json_store", fromlist=["atomic_write_json"]
-        ).atomic_write_json
+        real_write = json_store.atomic_write_json
         calls = []
 
-        def write_then_fail(path, payload):
-            calls.append(payload)
+        def write_then_fail(path, payload, keep_backup=True):
+            calls.append(keep_backup)
+            real_write(path, payload, keep_backup=keep_backup)
             if len(calls) == 1:
-                real_write(path, payload)
                 raise OSError("I/O error")
-            real_write(path, payload)
 
         with mock.patch(
             "baristaos.bean_bags.atomic_write_json", side_effect=write_then_fail
@@ -925,15 +1009,16 @@ class TestBeanPersistence(unittest.TestCase):
         ):
             with self.assertRaises(BagSaveError):
                 beans.set_low_shots(7)
-        self.assertEqual(len(calls), 2)
+        self.assertEqual(calls, [True, False])
         self.assertEqual(self._disk()["low_shots"], 3)
+        self.assertEqual(self._backup()["low_shots"], 3)
         self.assertEqual(beans.public({}, None)["low_shots"], 3)
 
     def test_a_file_that_is_not_json_after_a_failed_write_is_kept_aside(self):
         beans = self.store()
         beans.add(KIAMBU)
 
-        def garble(path, payload):
+        def garble(path, payload, keep_backup=True):
             with open(path, "w", encoding="utf-8") as handle:
                 handle.write("{half")
             raise OSError("I/O error")
@@ -949,29 +1034,96 @@ class TestBeanPersistence(unittest.TestCase):
     def test_a_failing_disk_is_retried_on_a_later_read(self):
         beans = self.store()
         beans.add(KIAMBU)
+        real_write = json_store.atomic_write_json
+        calls = []
+
+        def land_then_fail(path, payload, keep_backup=True):
+            calls.append(keep_backup)
+            if len(calls) == 1:
+                # The refused change reaches the disk, then the write fails.
+                real_write(path, payload, keep_backup=keep_backup)
+            raise OSError("I/O error")
+
         with mock.patch(
-            "baristaos.bean_bags.atomic_write_json",
-            side_effect=OSError("I/O error"),
-        ) as write, mock.patch(
+            "baristaos.bean_bags.atomic_write_json", side_effect=land_then_fail
+        ), mock.patch(
             "baristaos.bean_bags.load_json", side_effect=OSError("I/O error")
         ), mock.patch(
             "builtins.print"
         ) as printed:
             with self.assertRaises(BagSaveError):
                 beans.set_low_shots(7)
-            self.assertEqual(write.call_count, 2)
+            # The write, then putting the previous bags back: both failed.
+            self.assertEqual(len(calls), 2)
+            self.assertEqual(self._disk()["low_shots"], 7)
             beans.active_public({}, None)
-            self.assertEqual(write.call_count, 3)
+            self.assertEqual(len(calls), 3)
             self.assertEqual(printed.call_count, 1)
             # Not again on every poll: only after RETRY_SECONDS.
             beans.active_public({}, None)
             beans.public({}, None)
-            self.assertEqual(write.call_count, 3)
+            self.assertEqual(len(calls), 3)
+            self.assertEqual(calls, [True, False, False])
+            self.assertTrue(beans._unsaved)
+        self.assertEqual(self._disk()["low_shots"], 7)
         later = time.monotonic() + RETRY_SECONDS + 1
         with mock.patch("baristaos.bean_bags.time.monotonic", return_value=later):
             beans.public({}, None)
+        # The due read put the bags the caller heard back on disk, and the
+        # refused change never reached the .bak.
         self.assertEqual(self._disk()["low_shots"], 3)
+        self.assertEqual(self._backup()["low_shots"], 3)
         self.assertFalse(beans._unsaved)
+
+    def test_new_shots_see_a_bag_only_once_it_is_saved(self):
+        beans = self.store()
+        first = beans.add(KIAMBU)
+        second = beans.add({"name": "Gichathaini", "weight_g": 200})
+        seen = []
+
+        def failing_write(path, payload, keep_backup=True):
+            # What the render loop would read while the write is under way.
+            seen.append(beans.active_id())
+            raise OSError("disk full")
+
+        with mock.patch(
+            "baristaos.bean_bags.atomic_write_json", side_effect=failing_write
+        ):
+            for change in (
+                lambda: beans.select(second),
+                lambda: beans.edit(first, {"archived": True}),
+                lambda: beans.select(None),
+            ):
+                with self.assertRaises(BagSaveError):
+                    change()
+        self.assertEqual(seen, [first, first, first])
+        self.assertEqual(beans.active_id(), first)
+        real_write = json_store.atomic_write_json
+
+        def watched_write(path, payload, keep_backup=True):
+            seen.append(beans.active_id())
+            real_write(path, payload, keep_backup=keep_backup)
+
+        seen.clear()
+        with mock.patch(
+            "baristaos.bean_bags.atomic_write_json", side_effect=watched_write
+        ):
+            beans.select(second)
+        # Under way: still the saved one. Once saved: the new one.
+        self.assertEqual(seen, [first])
+        self.assertEqual(beans.active_id(), second)
+
+    def test_a_first_bag_that_is_not_saved_is_never_active(self):
+        beans = self.store()
+        with mock.patch(
+            "baristaos.bean_bags.atomic_write_json",
+            side_effect=OSError("disk full"),
+        ):
+            with self.assertRaises(BagSaveError):
+                beans.add(KIAMBU)
+        self.assertIsNone(beans.active_id())
+        self.assertEqual(beans.add(KIAMBU), 1)
+        self.assertEqual(beans.active_id(), 1)
 
     def test_the_same_choice_again_writes_nothing(self):
         beans = self.store()
@@ -1131,6 +1283,27 @@ class TestBeansApi(unittest.TestCase):
         self.post(f"/api/shots/{first}", {"dose": 20.0})
         active = self.server.status_payload()["beans"]["active"]
         self.assertEqual(active["remaining_g"], 230.0)
+
+    def test_ids_still_used_by_shots_are_not_given_to_a_new_bag(self):
+        # beans.json came back from its .bak without bag 5, but the shot
+        # log still links shots to it: a new bag must not take them over.
+        history = ShotHistory(state_path=None, now=lambda: 1_700_000_000.0)
+        history.link_bags(lambda: 5)
+        _record(history, 18.0)
+        beans = BeanBags(state_path=None, today=_today)
+        server = StatusServer(
+            port=0,
+            tank=WaterTank(state_path=None),
+            shot_history=history,
+            beans=beans,
+        )
+        response = server.app.test_client().post(
+            "/api/beans", json=KIAMBU, headers=HEADER
+        )
+        self.assertEqual(response.status_code, 201)
+        bag = response.get_json()["bags"][0]
+        self.assertEqual(bag["id"], 6)
+        self.assertEqual(bag["remaining_g"], 250.0)
 
     def test_the_server_links_new_shots_to_the_active_bag(self):
         shot = _record(self.history)

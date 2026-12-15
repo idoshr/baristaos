@@ -5,6 +5,7 @@ The HA client and the dashboard used to be built at import. A missing
 and shot history, and the HA client was built twice.
 """
 
+import json
 import os
 import subprocess
 import sys
@@ -387,6 +388,49 @@ print("cache-ok")
         )
         result = self._run(script)
         self.assertIn("cache-ok", result.stdout)
+
+    def test_with_the_dashboard_off_shots_still_go_to_the_saved_bag(self):
+        self.state.mkdir(parents=True)
+        beans = self.state / "sim_beans.json"
+        beans.write_text(
+            json.dumps(
+                {
+                    "version": 1,
+                    "next_id": 3,
+                    "active_id": 2,
+                    "low_shots": 3,
+                    "bags": [
+                        {"id": 1, "name": "Old", "weight_g": 250},
+                        {"id": 2, "name": "Kiambu", "weight_g": 250},
+                    ],
+                }
+            )
+        )
+        before = beans.read_bytes()
+        script = """
+from baristaos.app import BaristaOS
+
+def _report(self, max_ticks=None, max_seconds=None):
+    print("BAG", self.shot_history._bag_source())
+    for sensor in self.all_sensors:
+        stop = getattr(sensor, "stop", None)
+        if stop is not None:
+            stop()
+    return 0
+
+BaristaOS.run = _report
+import main
+
+assert main.main(["--sim"]) == 0
+assert main.web_server is None
+print("headless-ok")
+"""
+        result = self._run(script, WEB_ENABLE="false")
+        self.assertIn("headless-ok", result.stdout)
+        self.assertIn("BAG 2", result.stdout)
+        # Read only: the bag file is not written.
+        self.assertEqual(beans.read_bytes(), before)
+        self.assertFalse((self.state / "sim_beans.json.bak").exists())
 
     def test_bad_web_setting_fails_before_the_sensors_are_built(self):
         script = (

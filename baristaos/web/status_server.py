@@ -131,6 +131,9 @@ class StatusServer:
         )
         self.beans = beans if beans is not None else BeanBags(state_path=None)
         self.shot_history.link_bags(self.beans.active_id)
+        # A bag file restored from its .bak can miss a bag whose shots are
+        # still in the log. Its id stays taken, so no new bag inherits them.
+        self.beans.reserve_ids(self.shot_history.bag_usage()[0])
         self.classifier = (
             classifier
             if classifier is not None

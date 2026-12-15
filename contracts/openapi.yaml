@@ -157,6 +157,11 @@ paths:
                 - $ref: "#/components/schemas/BeanBagInput"
                 - type: object
                   required: [name, weight_g]
+                  properties:
+                    archived:
+                      type: boolean
+                      enum: [false]
+                      description: A new bag cannot start archived.
       responses:
         "201":
           description: The bags after the change.
@@ -572,9 +577,12 @@ components:
       required: [active, low_shots]
       properties:
         active:
-          allOf:
+          description: The active bag, or null when no bag is active.
+          anyOf:
             - $ref: "#/components/schemas/BeanBag"
-          nullable: true
+            - type: object
+              nullable: true
+              enum: [null]
         low_shots:
           type: integer
           minimum: 0

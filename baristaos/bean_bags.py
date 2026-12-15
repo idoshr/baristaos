@@ -28,7 +28,7 @@ import re
 import threading
 import time
 from datetime import date, timedelta
-from typing import Callable, Dict, Optional
+from typing import Callable, Dict, Iterable, Optional
 
 from baristaos.json_store import (
     atomic_write_json,
@@ -125,7 +125,11 @@ def _clean_weight(value) -> float:
         raise BagError("Weight is required.", "weight_g")
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         raise BagError("Weight must be a number of grams.", "weight_g")
-    number = float(value)
+    try:
+        number = float(value)
+    except OverflowError:
+        # A JSON integer hundreds of digits long: too big for a float.
+        number = math.inf
     if not math.isfinite(number) or not WEIGHT_MIN_G <= number <= WEIGHT_MAX_G:
         raise BagError(
             f"Weight must be from {WEIGHT_MIN_G:g} to {WEIGHT_MAX_G:g} g.",
@@ -224,14 +228,23 @@ def days_since_roast(roast_date: Optional[str], today: date) -> Optional[int]:
     return max((today - roasted).days, 0)
 
 
-def usual_dose(recent_doses, last_dose: Optional[float]) -> Optional[float]:
-    """The average of the bag's last few doses, else the last dose saved."""
+def _mean_dose(recent_doses, last_dose: Optional[float]) -> Optional[float]:
     recent = [dose for dose in recent_doses or () if dose][-RECENT_DOSES:]
     if recent:
-        return round(sum(recent) / len(recent), 1)
+        return sum(recent) / len(recent)
     if last_dose:
-        return round(float(last_dose), 1)
+        return float(last_dose)
     return None
+
+
+def usual_dose(recent_doses, last_dose: Optional[float]) -> Optional[float]:
+    """The average of the bag's last few doses, else the last dose saved.
+
+    Rounded to 0.1 g for display. The shots-left estimate divides by the
+    unrounded average, so rounding cannot cost a shot.
+    """
+    mean = _mean_dose(recent_doses, last_dose)
+    return None if mean is None else round(mean, 1)
 
 
 def bag_view(
@@ -252,11 +265,12 @@ def bag_view(
     left = round(bag["weight_g"] - used, 1)
     remaining = left if left > 0 else 0.0
     over = round(-left, 1) if left < 0 else 0.0
-    dose = usual_dose(tally.get("recent_doses"), last_dose)
+    mean = _mean_dose(tally.get("recent_doses"), last_dose)
+    dose = None if mean is None else round(mean, 1)
     shots_left = None
-    if dose:
+    if mean:
         # A hair of slack so 36.0 / 18.0 is never 1.9999.
-        shots_left = int(math.floor(remaining / dose + 1e-9))
+        shots_left = int(math.floor(remaining / mean + 1e-9))
     view = dict(bag)
     view.update(
         {
@@ -365,15 +379,30 @@ class BeanBags:
                 self._next_id = loaded["next_id"]
                 self._active_id = loaded["active_id"]
                 self._low_shots = loaded["low_shots"]
+        # The active id new shots see. Set only once a change is saved, so
+        # a shot never links to a bag the API then answered 503 for.
+        self._published_active: Optional[int] = self._active_id
 
     def active_id(self) -> Optional[int]:
-        """The active bag's id, or None.
+        """The active bag's id, as last saved, or None.
 
         No lock: the render loop asks when a shot opens, and must not wait
         behind a bag being written to a slow card. Reading one attribute is
         atomic, and it is only ever replaced whole.
         """
-        return self._active_id
+        return self._published_active
+
+    def reserve_ids(self, ids: Iterable[int]) -> None:
+        """Never hand out these ids to a new bag.
+
+        Shots name their bag by id, and the shot log is kept apart from
+        this file. If this file was restored from its ``.bak``, a bag added
+        after that backup is gone here but its shots remain. Reserving the
+        ids the shots use stops a new bag from taking over their doses.
+        """
+        highest = max((bag_id for bag_id in ids if _bag_id(bag_id)), default=0)
+        with self._lock:
+            self._next_id = max(self._next_id, highest + 1)
 
     def add(self, fields) -> int:
         """Save a new bag and return its id.
@@ -504,27 +533,34 @@ class BeanBags:
         ``.bak``.
         """
         try:
-            self._save_locked()
+            # While a write may have left a refused change on disk, that
+            # file is not rotated into the .bak.
+            self._save_locked(keep_backup=not self._unsaved)
         except BagSaveError as error:
             stored = self._file_holds_locked()
             if stored:
                 print(f"{error}. The change was written; its sync is not certain.")
+                self._published_active = self._active_id
                 return
             self._bags, self._next_id, self._active_id, self._low_shots = before
             if stored is None:
+                # The refused change may be on disk. Put the previous bags
+                # back without rotating it into the .bak, which would let a
+                # later recovery bring back what the caller heard was refused.
                 try:
-                    self._save_locked()
+                    self._save_locked(keep_backup=False)
                 except BagSaveError:
                     self._unsaved = True
                     self._retry_at = 0.0
             raise
+        self._published_active = self._active_id
 
     def _retry_locked(self) -> None:
         """Write the bags out again after a failed write, at a pace."""
         if not self._unsaved or time.monotonic() < self._retry_at:
             return
         try:
-            self._save_locked()
+            self._save_locked(keep_backup=False)
         except BagSaveError as error:
             if self._retry_at == 0.0:
                 print(error)
@@ -548,11 +584,15 @@ class BeanBags:
         except OSError:
             return None
 
-    def _save_locked(self) -> None:
+    def _save_locked(self, keep_backup: bool = True) -> None:
         if not self.state_path:
             return
         try:
-            atomic_write_json(self.state_path, self._file_payload_locked())
+            atomic_write_json(
+                self.state_path,
+                self._file_payload_locked(),
+                keep_backup=keep_backup,
+            )
         except OSError as error:
             raise BagSaveError(
                 f"Could not save bean bags to {self.state_path}: {error}"

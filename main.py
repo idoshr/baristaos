@@ -136,6 +136,15 @@ def _beans_path(sim):
     return os.environ.get("BEAN_BAGS_STATE", default)
 
 
+def _link_saved_bag(history, sim):
+    """Link new shots to the bag chosen on the dashboard, while it is off.
+
+    Read only: with the dashboard off nothing changes the bags. The shots
+    still count against the bag once the dashboard is back.
+    """
+    history.link_bags(BeanBags(state_path=_beans_path(sim)).active_id)
+
+
 def _shot_history_max():
     return int(os.environ.get("SHOT_HISTORY_MAX", ShotHistory.MAX_SHOTS))
 
@@ -576,6 +585,7 @@ def main(argv=None):
                 simulated=sim,
                 channeling=channeling_from_env(),
             )
+            _link_saved_bag(history, sim)
             classifier = MachineStateClassifier(shot_history=history)
             profiles.apply(tank)
         else:

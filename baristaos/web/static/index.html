@@ -4750,7 +4750,16 @@ let activeBag = null;
 let lowShots = 3;
 let beanState = null;
 let beanNames = {};
+// The list has been read once. Set only by an answer, so a failed first
+// read is tried again on a later poll, no more than every 10 s.
 let beansRead = false;
+let beanReads = 0;
+let beanReadFailedAt = 0;
+const BEAN_RETRY_MS = 10000;
+// Bumped as each write starts and ends. A list read that overlapped a
+// write is dropped: the write's own answer is newer.
+let beanWriteEpoch = 0;
+let beanWrites = 0;
 let beanFormOpen = false;
 let showArchivedBags = false;
 
@@ -4784,24 +4793,28 @@ function renderBeans(block, shotRunning) {
   const textEl = document.getElementById('bean-notice-text');
   const text = notice ? notice.text : '';
   if (textEl.textContent !== text) textEl.textContent = text;
-  if (beans && (changed || !beansRead)) {
-    beansRead = true;
-    loadBeans();
-  }
+  const retry = !beansRead && !beanReads && Date.now() - beanReadFailedAt >= BEAN_RETRY_MS;
+  if (beans && (changed || retry)) loadBeans();
 }
 
 async function loadBeans() {
+  const epoch = beanWriteEpoch;
+  beanReads += 1;
   try {
     const res = await fetch('/api/beans', { cache: 'no-store' });
-    if (!res.ok) return;
-    applyBeanState(await res.json());
+    if (!res.ok) throw new Error(`beans ${res.status}`);
+    const state = await res.json();
+    if (epoch === beanWriteEpoch && !beanWrites) applyBeanState(state);
   } catch (err) {
-    // The next open of Settings, or the next change, reads them again.
+    beanReadFailedAt = Date.now();
+  } finally {
+    beanReads -= 1;
   }
 }
 
 function applyBeanState(state) {
   if (!state || !Array.isArray(state.bags)) return;
+  beansRead = true;
   beanState = state;
   if (typeof DashboardLogic.bagNames === 'function') {
     beanNames = DashboardLogic.bagNames(state.bags);
@@ -4815,6 +4828,8 @@ function applyBeanState(state) {
 // refuses comes back as { error, field } for the form to show.
 async function postBeans(path, body) {
   let res;
+  beanWriteEpoch += 1;
+  beanWrites += 1;
   try {
     res = await fetch(path, {
       method: 'POST',
@@ -4824,6 +4839,9 @@ async function postBeans(path, body) {
   } catch (err) {
     showToast("Couldn't reach the machine. Try again.");
     return { ok: false };
+  } finally {
+    beanWriteEpoch += 1;
+    beanWrites -= 1;
   }
   let payload = null;
   try {
@@ -5068,6 +5086,9 @@ async function submitBagForm(form, bag) {
   submit.disabled = true;
   const result = await postBeans(bag ? `/api/beans/${bag.id}` : '/api/beans', body);
   submit.disabled = false;
+  // Cancelled while saving, maybe with another form open now: the bags
+  // are already painted from the answer, and that form is left alone.
+  if (!form.isConnected) return;
   if (result.ok) {
     closeBagForm(true);
     return;

@@ -1111,7 +1111,9 @@
   // ``bags`` is optional: ``{active, names}``, the active bag from the status
   // poll and the names of the bags GET /api/beans listed, by id. A shot with
   // no bean of its own takes its bag's name, then the active bag's, then the
-  // last bean saved. The dose prefill stays the last dose saved.
+  // last bean saved. A shot linked to another bag whose name is not known
+  // yet never takes the active bag's name: saving it would file the shot
+  // under the wrong bean. The dose prefill stays the last dose saved.
   function shotFormDefaults(shot, memory, bags) {
     const body = shot || {};
     const remembered = memory || {};
@@ -1123,9 +1125,13 @@
     else if (rememberedDose) dose = remembered.last_dose;
     const beans = bags || {};
     const names = beans.names || {};
-    const linked = body.bean_bag_id != null ? names[body.bean_bag_id] : null;
-    const active = beans.active && typeof beans.active.name === "string"
-      ? beans.active.name
+    const linkedId = body.bean_bag_id != null ? body.bean_bag_id : null;
+    const linked = linkedId != null ? names[linkedId] : null;
+    const activeBag = beans.active && typeof beans.active.name === "string"
+      ? beans.active
+      : null;
+    const active = activeBag && (linkedId == null || activeBag.id === linkedId)
+      ? activeBag.name
       : "";
     let bean = "";
     if (typeof body.bean === "string" && body.bean.trim()) bean = body.bean;

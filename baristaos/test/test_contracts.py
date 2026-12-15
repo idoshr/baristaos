@@ -80,11 +80,8 @@ def _openapi_to_json_schema(node):
         if "type" in out:
             kinds = out["type"] if isinstance(out["type"], list) else [out["type"]]
             out["type"] = kinds + ["null"]
-        if "enum" in out:
+        if "enum" in out and None not in out["enum"]:
             out["enum"] = out["enum"] + [None]
-        if "type" not in out and "enum" not in out:
-            # A nullable $ref is written allOf: [$ref] with nullable: true.
-            out = {"anyOf": [out, {"type": "null"}]}
     return out
 
 
@@ -390,6 +387,7 @@ class TestContracts(unittest.TestCase):
             ("/api/beans/active", {"id": 0}, 400),
             ("/api/beans/active", {"id": 9}, 404),
             ("/api/beans/settings", {"low_shots": 21}, 400),
+            ("/api/beans", {"name": "Kiambu", "weight_g": 250, "archived": True}, 400),
         )
         for path, body, status in refused:
             spec_path = _bean_spec_path(path)
@@ -402,6 +400,22 @@ class TestContracts(unittest.TestCase):
             jsonschema.validate(response.get_json(), error_schema)
             responses = OPENAPI["paths"][spec_path]["post"]["responses"]
             self.assertIn(str(status), responses, path)
+
+    def test_the_active_bag_may_be_null_without_help_from_the_converter(self):
+        # OpenAPI 3.0 ignores nullable without a type beside it, so the null
+        # is its own anyOf branch, read here exactly as the spec writes it.
+        active = OPENAPI["components"]["schemas"]["StatusBeans"]["properties"]["active"]
+        self.assertNotIn("nullable", active)
+        null_branch = active["anyOf"][1]
+        self.assertEqual(null_branch["type"], "object")
+        self.assertEqual(null_branch["enum"], [None])
+        self.assertTrue(null_branch["nullable"])
+        schema = _component("StatusBeans")
+        jsonschema.validate({"active": None, "low_shots": 3}, schema)
+        with self.assertRaises(jsonschema.ValidationError):
+            jsonschema.validate({"active": {}, "low_shots": 3}, schema)
+        edit = _request_schema("/api/beans/{id}")
+        jsonschema.validate({"archived": True}, edit)
 
     def test_the_bean_limits_in_the_spec_are_the_stores(self):
         schemas = OPENAPI["components"]["schemas"]

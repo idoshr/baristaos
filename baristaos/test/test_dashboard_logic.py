@@ -2637,7 +2637,11 @@ class TestBeanBags:
         # The shot's own bean, then its bag, then the active bag, then memory.
         assert defaults({"bean": "Own"})["bean"] == "Own"
         assert defaults({"bean_bag_id": 2})["bean"] == "Gicha"
-        assert defaults({"bean_bag_id": 9})["bean"] == "Active bag"
+        # Linked to the active bag, before the list has been read.
+        assert defaults({"bean_bag_id": 1})["bean"] == "Active bag"
+        # Linked to another bag whose name is not known yet: never the
+        # active bag's name, which saving would file the shot under.
+        assert defaults({"bean_bag_id": 9})["bean"] == "Last bean"
         assert defaults({})["bean"] == "Active bag"
         assert defaults({}, with_bags=False)["bean"] == "Last bean"
         nobody = call(
@@ -2669,6 +2673,32 @@ class TestBeanBags:
         # Writes send the dashboard header.
         bean_block = self.page[self.page.index("async function postBeans") :]
         assert "'X-Espresso-Dashboard': '1'" in bean_block[:800]
+
+    def test_the_bag_list_read_is_retried_and_never_older_than_a_write(self):
+        load = self.page[self.page.index("async function loadBeans") :]
+        load = load[: load.index("\n}\n")]
+        # A failed read is not taken as read: it is tried again, paced.
+        assert "beansRead = true" not in load
+        assert "beanReadFailedAt = Date.now();" in load
+        assert "Date.now() - beanReadFailedAt >= BEAN_RETRY_MS" in self.page
+        # Only an answer sets it.
+        apply = self.page[self.page.index("function applyBeanState") :]
+        assert "beansRead = true;" in apply[:200]
+        # A read that overlapped a write is dropped; the write's answer stands.
+        assert (
+            "if (epoch === beanWriteEpoch && !beanWrites) applyBeanState(state);"
+            in load
+        )
+        post = self.page[self.page.index("async function postBeans") :]
+        assert post.count("beanWriteEpoch += 1;") == 2
+
+    def test_a_save_closes_only_the_form_that_sent_it(self):
+        submit = self.page[self.page.index("async function submitBagForm") :]
+        submit = submit[: submit.index("\n}\n")]
+        after = submit[submit.index("await postBeans") :]
+        assert after.index("if (!form.isConnected) return;") < after.index(
+            "closeBagForm(true)"
+        )
 
     def test_the_bean_notice_is_not_the_tank_warning(self):
         tank = self.page.index('id="tank-card"')

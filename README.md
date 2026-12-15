@@ -798,8 +798,8 @@ doesn't change it, and the dashboard says how many shots had no dose. If
 the doses add up to more than the bag's weight, the amount shows 0 g with
 a notice saying by how much, so a negative amount is never shown. The log
 keeps the last 200 shots. When an older shot falls off, its dose is kept
-in a small per-bag tally in the shot log, so the amount left doesn't jump
-back up.
+in a small per-bag tally in the shot log, with the bag's last 5 doses, so
+neither the amount left nor the usual dose jumps.
 
 Shots left is the amount left divided by the usual dose, rounded down. The
 usual dose is the average of the bag's last 5 doses, or, before the bag

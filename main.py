@@ -140,9 +140,25 @@ def _link_saved_bag(history, sim):
     """Link new shots to the bag chosen on the dashboard, while it is off.
 
     Read only: with the dashboard off nothing changes the bags. The shots
-    still count against the bag once the dashboard is back.
+    still count against the bag once the dashboard is back. The path was
+    checked by ``_check_saved_bag_file`` before anything was opened.
     """
     history.link_bags(BeanBags(state_path=_beans_path(sim)).active_id)
+
+
+def _check_saved_bag_file(sim) -> None:
+    """With the dashboard off, refuse a bean bags file another store writes.
+
+    ``_link_saved_bag`` still opens that file, and loading a file it cannot
+    read moves it aside, so it must not be the profile, the tank or the
+    shot log, or a ``.bak`` of one. The same rule the dashboard applies.
+    """
+    path = _beans_path(sim)
+    if _state_names(path) & _state_names(*_state_paths(sim)):
+        raise ValueError(
+            f"BEAN_BAGS_STATE {_state_file(path)} is also a state file "
+            "of this machine, counting each file's .bak"
+        )
 
 
 def _shot_history_max():
@@ -488,6 +504,8 @@ def build_from_env(environ=None, sim=None, recorder=None):
         # SHOT_HISTORY_MAX or machine profile fails before any driver is
         # opened or sampler thread started.
         serve = build_web_server(sim=sim) if _web_enabled() else None
+        if serve is None:
+            _check_saved_bag_file(sim)
         if sim:
             from baristaos.sim.machine import SimulatedMachine
             from baristaos.sim.sensors import SimDHT

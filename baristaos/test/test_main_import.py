@@ -432,6 +432,35 @@ print("headless-ok")
         self.assertEqual(beans.read_bytes(), before)
         self.assertFalse((self.state / "sim_beans.json.bak").exists())
 
+    def test_with_the_dashboard_off_the_bag_file_is_no_other_stores(self):
+        # The bags file is still opened with the dashboard off, and a file
+        # it cannot read is moved aside: refused before anything is built.
+        script = """
+import os
+
+import main
+from baristaos.state_home import expand_state_path
+
+profile, tank, shots = main._state_paths(True)
+for path in (shots, shots + ".bak", profile, tank + ".bak"):
+    try:
+        main.build_from_env(
+            sim=True, environ={"WEB_ENABLE": "false", "BEAN_BAGS_STATE": path}
+        )
+    except ValueError as error:
+        assert "BEAN_BAGS_STATE" in str(error), error
+        assert "also a state file of this machine" in str(error), error
+    else:
+        raise AssertionError("a clashing bags file was opened: " + path)
+assert not os.path.exists(expand_state_path(shots)), "a store was opened"
+own = main.build_from_env(sim=True, environ={"WEB_ENABLE": "false"})
+assert own[3] is None
+print("refused-ok")
+"""
+        result = self._run(script)
+        self.assertIn("refused-ok", result.stdout)
+        self.assertEqual(self._real_files(), [])
+
     def test_bad_web_setting_fails_before_the_sensors_are_built(self):
         script = (
             _NO_SENSORS

@@ -2790,8 +2790,11 @@ function renderRecent(block) {
     return;
   }
   if (historySigNext === historySig) {
-    // Another phone set or cleared a reference: repaint the open shot.
-    if (referencesMoved && selectedShotId != null) showShot(selectedShotId, false);
+    // Another phone set or cleared a reference: repaint the open shot. Not
+    // while its details are being edited: Save and Cancel repaint it with
+    // the references as they are then.
+    const editing = document.querySelector('#shot-sheet .shot-form');
+    if (referencesMoved && selectedShotId != null && !editing) showShot(selectedShotId, false);
     return;
   }
   historySig = historySigNext;
@@ -2892,15 +2895,18 @@ let references = NO_REFERENCES;
 let referencesSig = JSON.stringify(NO_REFERENCES);
 
 // True when the references changed since the last poll.
+// True when the shot detail's comparison moved: a bean's reference or the
+// default. The live setting alone does not change the detail.
 function applyReferences(next) {
   const valid = next && typeof next === 'object' && next.beans && typeof next.beans === 'object';
   const chosen = valid ? next : NO_REFERENCES;
   const sig = JSON.stringify(chosen);
   if (sig === referencesSig) return false;
+  const detailBefore = JSON.stringify([references.beans, references.default]);
   references = chosen;
   referencesSig = sig;
   paintLiveRefSwitch();
-  return true;
+  return JSON.stringify([chosen.beans, chosen.default]) !== detailBefore;
 }
 
 function paintLiveRefSwitch() {
@@ -2916,7 +2922,11 @@ async function loadShot(id) {
   const cached = shotCache.get(id);
   if (cached) return cached;
   const res = await fetch(`/api/shots/${encodeURIComponent(id)}`, { cache: 'no-store' });
-  if (!res.ok) throw new Error(res.status);
+  if (!res.ok) {
+    const error = new Error(res.status);
+    error.status = res.status;
+    throw error;
+  }
   const shot = await res.json();
   shotCache.set(id, shot);
   return shot;
@@ -3135,8 +3145,12 @@ async function toggleReference(shot, isReference, button) {
       headers: { 'X-Espresso-Dashboard': '1' },
     });
     if (!res.ok) throw new Error(res.status);
-    applyReferences(await res.json());
-    showToast(DashboardLogic.referenceToast(shot, !isReference));
+    const next = await res.json();
+    applyReferences(next);
+    const outcome = DashboardLogic.referenceOutcome(shot, !isReference, next);
+    // Filed under another bean than the one on screen: read the shot again.
+    if (!outcome.done) shotCache.delete(shot.id);
+    showToast(outcome.text);
   } catch (err) {
     showToast('Could not save the reference.');
   }
@@ -4275,22 +4289,42 @@ let pollInFlight = false;
 let liveCurve = { startedAt: null, samples: [] };
 // The newest saved shot, loaded from /api/shots/<id> for Ready.
 let lastCurve = { id: null, samples: [] };
-// The reference behind the live curve. An id whose read failed keeps an
-// empty curve, so a missing shot is not asked for on every poll.
-let liveRef = { id: null, samples: [] };
+// The reference behind the live curve. It loads beside the live curve,
+// never in front of it, and paints when it arrives. A shot the server no
+// longer has is not asked for again; a read that failed is, after a pause.
+let liveRef = { id: null, samples: [], done: true, loading: false, failures: 0, retryAt: 0 };
 let heroShotActive = false;
 
-async function syncLiveReference() {
+function syncLiveReference() {
   const wanted = DashboardLogic.liveReferenceId(references, shotMemory.last_bean);
-  if (wanted === liveRef.id) return;
-  liveRef = { id: wanted, samples: [] };
-  if (wanted == null) return;
-  try {
-    const shot = await loadShot(wanted);
-    if (liveRef.id === wanted) liveRef = { id: wanted, samples: plottedSamples(shot) };
-  } catch (err) {
-    // Gone from the history. The next poll clears that reference.
+  if (wanted !== liveRef.id) {
+    liveRef = {
+      id: wanted, samples: [], done: wanted == null, loading: false, failures: 0, retryAt: 0,
+    };
   }
+  const entry = liveRef;
+  if (entry.done || entry.loading || Date.now() < entry.retryAt) return;
+  entry.loading = true;
+  loadLiveReference(entry).catch(err => console.warn('reference curve:', err));
+}
+
+async function loadLiveReference(entry) {
+  try {
+    const shot = await loadShot(entry.id);
+    entry.samples = plottedSamples(shot);
+    entry.done = true;
+  } catch (err) {
+    if (err && err.status === 404) {
+      // Gone from the history. The next poll clears that reference.
+      entry.done = true;
+    } else {
+      entry.failures += 1;
+      entry.retryAt = Date.now() + Math.min(30000, 2000 * 2 ** (entry.failures - 1));
+    }
+  } finally {
+    entry.loading = false;
+  }
+  if (liveRef === entry && entry.samples.length) paintHeroCurve(machineState, heroShotActive);
 }
 
 function paintHeroCurve(machine, shotActive) {
@@ -4343,7 +4377,7 @@ async function refreshHeroCurve(data) {
   heroShotActive = shotActive;
   try {
     if (shotActive) {
-      await syncLiveReference();
+      syncLiveReference();
       const request = DashboardLogic.curveRequest(liveCurve);
       const url = request.after == null
         ? '/api/shots/current'
@@ -4391,7 +4425,7 @@ document.getElementById('live-ref-switch').addEventListener('click', async () =>
     });
     if (!res.ok) throw new Error(res.status);
     applyReferences(await res.json());
-    if (heroShotActive) await syncLiveReference();
+    if (heroShotActive) syncLiveReference();
     paintHeroCurve(machineState, heroShotActive);
   } catch (err) {
     showToast('Could not save this setting.');

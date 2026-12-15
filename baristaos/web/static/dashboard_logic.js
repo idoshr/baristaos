@@ -1211,9 +1211,18 @@
   // A saved shot can be the reference for its bean, or the default for
   // shots without one. The server files a bean under this key, so both
   // sides must apply the same rule: trimmed, single-spaced, lower case.
+  // The spaces are spelled out because \s and Python's str.split() differ
+  // (U+FEFF, U+0085, U+001C to U+001F): the same set is in reference_shots.py.
+  const BEAN_SPACES =
+    /[\t\n\v\f\r\x1c-\x20\x85\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]+/;
+
+  function beanWords(bean) {
+    return bean.split(BEAN_SPACES).filter(Boolean).join(" ");
+  }
+
   function referenceKey(bean) {
     if (typeof bean !== "string") return null;
-    const text = bean.split(/\s+/).filter(Boolean).join(" ").toLowerCase();
+    const text = beanWords(bean).toLowerCase();
     return text || null;
   }
 
@@ -1271,10 +1280,27 @@
   // Says which shots the new reference is for, since the button does not.
   function referenceToast(shot, set) {
     if (!set) return "Reference cleared.";
-    const bean = shot && typeof shot.bean === "string"
-      ? shot.bean.split(/\s+/).filter(Boolean).join(" ")
-      : "";
+    const bean = shot && typeof shot.bean === "string" ? beanWords(shot.bean) : "";
     return bean ? "Reference for " + bean + "." : "Reference for shots with no bean.";
+  }
+
+  // What a set or clear did, read from the references the server answered
+  // with rather than from the shot on screen: another screen may have
+  // changed this shot's bean meanwhile, so it was filed under another one.
+  // done is false then, and the shot should be read again.
+  function referenceOutcome(shot, set, references) {
+    const body = shot || {};
+    const id = referenceShotId(body.id);
+    const key = referenceKey(body.bean);
+    const held =
+      key == null
+        ? referenceShotId(references && references.default)
+        : beanReferenceId(references, key);
+    const done = id != null && (held === id) === !!set;
+    return {
+      done: done,
+      text: done ? referenceToast(body, set) : "This shot changed on another screen.",
+    };
   }
 
   function liveOverlaySetting(references) {
@@ -1438,6 +1464,7 @@
     liveReferenceId: liveReferenceId,
     liveOverlaySetting: liveOverlaySetting,
     referenceToast: referenceToast,
+    referenceOutcome: referenceOutcome,
     signedFigure: signedFigure,
     referenceDifferences: referenceDifferences,
     referenceLegend: referenceLegend,

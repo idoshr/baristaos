@@ -196,6 +196,29 @@ except ValueError:
     pass
 else:
     raise AssertionError("a second SHOT_HISTORY_MAX got the first server back")
+import os
+
+# Another reference file on the same shot log: refused, not a second
+# set of tank and shot-history writers on the same files.
+try:
+    main.build_from_env(
+        sim=False, environ={"REFERENCE_SHOTS_STATE": "~/.baristaos/other_refs.json"}
+    )
+except ValueError as error:
+    assert "REFERENCE_SHOTS_STATE" in str(error), error
+else:
+    raise AssertionError("a second reference file got a server")
+# Other shot files but the same reference file: one writer per file.
+try:
+    main.build_from_env(
+        sim=False, environ={"SHOT_HISTORY_STATE": "~/.baristaos/other_shots.json"}
+    )
+except ValueError as error:
+    assert "already open" in str(error), error
+else:
+    raise AssertionError("two servers share one reference file")
+from baristaos.state_home import expand_state_path
+assert not os.path.exists(expand_state_path("~/.baristaos/other_shots.json"))
 
 # The app shut down: its writers are stopped, so a new build opens anew.
 serve.shot_history.close()

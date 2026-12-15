@@ -245,8 +245,12 @@ class TestContracts(unittest.TestCase):
         status = server.status_payload()
         jsonschema.validate(status, _response_schema("/api/status"))
         self.assertEqual(status["shots"]["references"]["beans"], {"ethiopia guji": 1})
-        with self.assertRaises(jsonschema.ValidationError):
-            jsonschema.validate({"beans": {"x": 0}, "default": None}, schema)
+        # Complete apart from the id, so only the id's minimum can reject it.
+        valid = {"beans": {"x": 1}, "default": None, "live_overlay": True}
+        jsonschema.validate(valid, schema)
+        for bad in ({"beans": {"x": 0}}, {"default": 0}):
+            with self.assertRaises(jsonschema.ValidationError):
+                jsonschema.validate(dict(valid, **bad), schema)
 
     def test_every_reference_write_declares_the_dashboard_header(self):
         header = OPENAPI["components"]["parameters"]["DashboardHeader"]

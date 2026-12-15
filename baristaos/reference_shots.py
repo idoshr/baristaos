@@ -18,6 +18,7 @@ time the references are read. Writes are atomic with a ``.bak`` copy, the
 same as the shot log, and an unreadable file is kept aside, not overwritten.
 """
 
+import re
 import threading
 from typing import Callable, Dict, Iterable, Optional
 
@@ -32,8 +33,22 @@ FILE_VERSION = 1
 BeanLookup = Callable[[Iterable[int]], Dict[int, Optional[str]]]
 
 
+# What counts as a space in a bean name. Python's ``str.split()`` and the
+# browser's ``\s`` disagree on U+FEFF, U+0085 and U+001C to U+001F, so the
+# set is spelled out here and in the dashboard's ``referenceKey``.
+_SPACES = re.compile(
+    "[\t\n\v\f\r\x1c-\x20\x85\xa0\u1680\u2000-\u200a"
+    "\u2028\u2029\u202f\u205f\u3000\ufeff]+"
+)
+
+
 class ReferenceSaveError(RuntimeError):
-    """The references could not be written. The previous file is still in place."""
+    """The references could not be written.
+
+    The previous references stay in use. The file may already hold the new
+    ones (the write can fail after the rename), so the next read writes the
+    previous references again.
+    """
 
 
 def bean_key(bean) -> Optional[str]:
@@ -44,7 +59,7 @@ def bean_key(bean) -> Optional[str]:
     """
     if not isinstance(bean, str):
         return None
-    text = " ".join(bean.split()).lower()
+    text = _SPACES.sub(" ", bean).strip(" ").lower()
     return text or None
 
 
@@ -93,7 +108,8 @@ class ReferenceShots:
         self._beans: Dict[str, int] = {}
         self._default: Optional[int] = None
         self._live_overlay = True
-        # A cleanup whose write failed. The next read tries the write again.
+        # The file may not match memory: a write failed. The next read
+        # writes memory out again.
         self._unsaved = False
         if self.state_path:
             loaded = load_with_backup(self.state_path, _parse)
@@ -107,8 +123,8 @@ class ReferenceShots:
 
         ``kept`` gives the bean of each shot the log still has. A reference
         to a shot that fell off the log, or that now carries another bean,
-        is dropped and the file is rewritten. A failed rewrite is logged
-        and tried again on the next read.
+        is dropped and the file is rewritten. A failed write is logged once
+        and tried again on each read until it succeeds.
         """
         with self._lock:
             ids = set(self._beans.values())
@@ -127,11 +143,13 @@ class ReferenceShots:
                 self._default = None
                 changed = True
             if changed or self._unsaved:
+                retrying = self._unsaved
                 try:
                     self._save_locked()
                 except ReferenceSaveError as error:
                     self._unsaved = True
-                    print(error)
+                    if not retrying:
+                        print(error)
             return self._payload_locked()
 
     def set(self, shot_id: int, bean) -> None:
@@ -181,11 +199,17 @@ class ReferenceShots:
         return dict(self._beans), self._default, self._live_overlay
 
     def _commit_locked(self, before: tuple) -> None:
-        """Save, or put the previous references back and raise."""
+        """Save, or put the previous references back and raise.
+
+        A write can fail after the new file has replaced the old one (the
+        directory sync), so the file may hold the change the caller is told
+        did not happen. The next read writes the previous references again.
+        """
         try:
             self._save_locked()
         except ReferenceSaveError:
             self._beans, self._default, self._live_overlay = before
+            self._unsaved = True
             raise
 
     def _payload_locked(self) -> dict:

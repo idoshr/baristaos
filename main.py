@@ -18,6 +18,7 @@ from baristaos.reference_shots import DEFAULT_STATE_PATH as DEFAULT_REFERENCE_PA
 from baristaos.reference_shots import ReferenceShots
 from baristaos.shot_history import DEFAULT_STATE_PATH as DEFAULT_SHOT_HISTORY_PATH
 from baristaos.shot_history import ShotHistory
+from baristaos.state_home import expand_state_path
 from baristaos.utils import strtobool
 from baristaos.water_tank import DEFAULT_STATE_PATH, WaterTank
 from baristaos.web.status_server import StatusServer
@@ -140,10 +141,11 @@ def build_web_server(sim=False):
     run never opens the real profile, tank or shot history. A process gets
     one open server per set of state files: a second call returns the first,
     so two tank or shot-history writers never share a file. A second call
-    with a different WEB_HOST, WEB_PORT or SHOT_HISTORY_MAX raises
-    ``ValueError`` rather than quietly returning a server without them. Once
-    that server's stores are closed (the app shut down), a call builds a new
-    one.
+    with a different WEB_HOST, WEB_PORT, SHOT_HISTORY_MAX or
+    REFERENCE_SHOTS_STATE raises ``ValueError`` rather than quietly returning
+    a server without them, and so does a call whose reference file another
+    open server already writes. Once that server's stores are closed (the
+    app shut down), a call builds a new one.
     """
     # Parse settings before anything opens a file or starts a writer.
     host = os.environ.get("WEB_HOST", "0.0.0.0")
@@ -151,23 +153,38 @@ def build_web_server(sim=False):
     max_shots = _shot_history_max()
     profile_path, tank_path, shot_path = _state_paths(sim)
     reference_path = _reference_path(sim)
+    reference_file = _reference_file(reference_path)
     key = tuple(
         os.path.abspath(os.path.expanduser(path))
-        for path in (profile_path, tank_path, shot_path, reference_path)
+        for path in (profile_path, tank_path, shot_path)
     )
+    for held_key, held_server in list(_web_servers.items()):
+        if _web_server_is_closed(held_server):
+            del _web_servers[held_key]
     cached = _web_servers.get(key)
-    if cached is not None and _web_server_is_closed(cached):
-        del _web_servers[key]
-        cached = None
     if cached is not None:
-        wanted = (host, port, max_shots)
-        held = (cached.host, cached.port, _server_max_shots(cached))
+        wanted = (host, port, max_shots, reference_file)
+        held = (
+            cached.host,
+            cached.port,
+            _server_max_shots(cached),
+            _reference_file(cached.references.state_path),
+        )
         if wanted != held:
             raise ValueError(
                 "a dashboard on these state files is already open with "
-                f"WEB_HOST, WEB_PORT, SHOT_HISTORY_MAX = {held}, not {wanted}"
+                "WEB_HOST, WEB_PORT, SHOT_HISTORY_MAX, REFERENCE_SHOTS_STATE = "
+                f"{held}, not {wanted}"
             )
         return cached
+    # One writer per reference file, even for servers on other shot files.
+    for other in _web_servers.values():
+        held_file = _reference_file(other.references.state_path)
+        if reference_file is not None and held_file == reference_file:
+            raise ValueError(
+                f"REFERENCE_SHOTS_STATE {reference_file} is already open "
+                "by a dashboard on other state files"
+            )
     profiles = MachineProfileStore(
         state_path=profile_path,
         read_env=True,
@@ -194,6 +211,11 @@ def build_web_server(sim=False):
         cleanup.pop_all()
     _web_servers[key] = server
     return server
+
+
+def _reference_file(path: Optional[str]) -> Optional[str]:
+    """The reference file as one name, or None when it is kept in memory."""
+    return os.path.abspath(expand_state_path(path)) if path else None
 
 
 def _web_server_is_closed(server: StatusServer) -> bool:

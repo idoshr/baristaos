@@ -40,8 +40,15 @@ class TestBeanKey(unittest.TestCase):
         self.assertEqual(bean_key("ETHIOPIA GUJI"), bean_key("ethiopia guji"))
 
     def test_a_blank_or_missing_bean_uses_the_default(self):
-        for bean in (None, "", "   ", 3):
+        for bean in (None, "", "   ", 3, "\ufeff", "\x85\x1c"):
             self.assertIsNone(bean_key(bean), bean)
+
+    def test_spaces_python_and_the_browser_disagree_on_count(self):
+        # str.split() keeps U+FEFF; the browser's \s drops U+0085, U+001C-F.
+        for bean in ("\ufeffKenya", "Kenya\x85", "\x1cKenya\x1f", "\u3000Kenya"):
+            self.assertEqual(bean_key(bean), "kenya", repr(bean))
+        self.assertEqual(bean_key("Kenya\ufeffAA"), "kenya aa")
+        self.assertEqual(bean_key("Ke\u200bnya"), "ke\u200bnya")
 
 
 class TestReferenceStore(unittest.TestCase):
@@ -202,6 +209,43 @@ class TestReferenceStore(unittest.TestCase):
         public = store.public(_kept({76: "Ethiopia Guji", 80: "Ethiopia Guji"}))
         self.assertEqual(public["beans"], {"ethiopia guji": 76})
         self.assertTrue(public["live_overlay"])
+
+    def test_a_write_that_fails_after_the_rename_is_put_right(self):
+        # The new file is in place before the directory sync fails. The
+        # caller hears the change did not happen, so the file must not keep it.
+        store = ReferenceShots(state_path=self.path)
+        store.set(76, "Ethiopia Guji")
+        with mock.patch(
+            "baristaos.json_store._fsync_directory",
+            side_effect=OSError("I/O error"),
+        ):
+            with self.assertRaises(ReferenceSaveError):
+                store.set_live_overlay(False)
+            with self.assertRaises(ReferenceSaveError):
+                store.set(80, "Ethiopia Guji")
+        self.assertEqual(self._disk()["beans"], {"ethiopia guji": 80})
+        kept = _kept({76: "Ethiopia Guji", 80: "Ethiopia Guji"})
+        public = store.public(kept)
+        self.assertEqual(public["beans"], {"ethiopia guji": 76})
+        self.assertTrue(public["live_overlay"])
+        self.assertEqual(self._disk()["beans"], {"ethiopia guji": 76})
+        self.assertTrue(self._disk()["live_overlay"])
+        reopened = ReferenceShots(state_path=self.path).public(kept)
+        self.assertEqual(reopened, public)
+
+    def test_a_failing_disk_is_logged_once_while_reads_retry(self):
+        store = ReferenceShots(state_path=self.path)
+        store.set(76, "Kenya")
+        with mock.patch(
+            "baristaos.reference_shots.atomic_write_json",
+            side_effect=OSError("read-only"),
+        ) as write, mock.patch("builtins.print") as printed:
+            for _ in range(3):
+                store.public(_kept({}))
+        self.assertEqual(write.call_count, 3)
+        self.assertEqual(printed.call_count, 1)
+        store.public(_kept({}))
+        self.assertEqual(self._disk()["beans"], {})
 
     def test_a_file_that_is_not_references_is_kept_aside(self):
         for payload in ([1, 2], {"version": 1, "beans": [76]}):

@@ -1884,8 +1884,29 @@ class TestReferenceShot:
             "   ",
             None,
             "Café Ñandú",
+            "\ufeffKenya",
+            "Kenya\x85",
+            "\x1cKenya\x1f",
+            "\u00a0Kenya\u3000AA",
+            "Ke\u200bnya",
         ):
             assert call("logic.referenceKey(%s)" % json.dumps(bean)) == bean_key(bean)
+
+    def test_the_server_and_the_dashboard_split_on_the_same_spaces(self):
+        from baristaos.reference_shots import bean_key
+
+        # Every character in the Basic Multilingual Plane, one at a time.
+        python = [
+            code
+            for code in range(0x10000)
+            if not 0xD800 <= code <= 0xDFFF and bean_key("a" + chr(code) + "b") == "a b"
+        ]
+        browser = call(
+            "[...Array(0x10000).keys()].filter(c => (c < 0xD800 || c > 0xDFFF)"
+            " && logic.referenceKey('a' + String.fromCharCode(c) + 'b') === 'a b')"
+        )
+        assert browser == python
+        assert 0xFEFF in python and 0x85 in python and 0x1C in python
 
     def test_a_shot_uses_its_bean_reference_then_the_default(self):
         refs = json.dumps(REFERENCES)
@@ -2107,6 +2128,69 @@ class TestReferenceShot:
         )
         assert (
             call("logic.referenceToast({bean: 'Kenya'}, false)") == "Reference cleared."
+        )
+
+    def test_the_toast_says_what_the_server_did(self):
+        refs = {"beans": {"kenya": 5}, "default": 9, "live_overlay": True}
+
+        def outcome(shot, set_, references):
+            return call(
+                "logic.referenceOutcome(%s, %s, %s)"
+                % (json.dumps(shot), json.dumps(set_), json.dumps(references))
+            )
+
+        assert outcome({"id": 5, "bean": " Kenya "}, True, refs) == {
+            "done": True,
+            "text": "Reference for Kenya.",
+        }
+        assert outcome({"id": 9}, True, refs) == {
+            "done": True,
+            "text": "Reference for shots with no bean.",
+        }
+        cleared = {"beans": {}, "default": None, "live_overlay": True}
+        assert outcome({"id": 5, "bean": "Kenya"}, False, cleared) == {
+            "done": True,
+            "text": "Reference cleared.",
+        }
+        # Another screen changed the bean first: the server filed shot 5
+        # under that one, so Kenya still has shot 6.
+        moved = {"beans": {"kenya": 6, "guji": 5}, "default": None}
+        changed = {"done": False, "text": "This shot changed on another screen."}
+        assert outcome({"id": 5, "bean": "Kenya"}, True, moved) == changed
+        assert outcome({"id": 5, "bean": "Kenya"}, False, refs) == changed
+        page = self.page
+        assert "DashboardLogic.referenceOutcome(shot, !isReference, next)" in page
+        assert "if (!outcome.done) shotCache.delete(shot.id);" in page
+
+    def test_the_reference_never_holds_up_the_live_curve(self):
+        page = self.page
+        hero = page[page.index("async function refreshHeroCurve") :]
+        hero = hero[: hero.index("\n}\n")]
+        assert "await syncLiveReference" not in page
+        assert "syncLiveReference();" in hero
+        assert hero.index("syncLiveReference();") < hero.index("/api/shots/current")
+        # A failed read is tried again after a pause; a missing shot is not.
+        loader = page[page.index("async function loadLiveReference") :]
+        loader = loader[: loader.index("\n}\n")]
+        assert "err.status === 404" in loader
+        assert "entry.retryAt = Date.now() + Math.min(30000," in loader
+        assert "error.status = res.status;" in page
+
+    def test_an_open_edit_is_not_repainted_for_a_reference(self):
+        page = self.page
+        recent = page[page.index("function renderRecent") :]
+        recent = recent[: recent.index("\n}\n")]
+        assert (
+            "const editing = document.querySelector('#shot-sheet .shot-form');"
+            in recent
+        )
+        assert "if (referencesMoved && selectedShotId != null && !editing)" in recent
+        # The live setting alone does not move the detail's comparison.
+        apply = page[page.index("function applyReferences") :]
+        apply = apply[: apply.index("\n}\n")]
+        assert (
+            "return JSON.stringify([chosen.beans, chosen.default]) !== detailBefore;"
+            in apply
         )
         assert 'id="live-ref-switch" role="switch"' in self.page
         assert ">Reference during a shot<" in self.page

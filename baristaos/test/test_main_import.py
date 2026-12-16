@@ -1049,7 +1049,30 @@ for web in ("true", "false"):
     else:
         raise AssertionError("a store opened the database still being written")
 os.environ["WEB_ENABLE"] = "true"
+# The writer closes the database once it stops. Hold that close midway.
+connection = database._writer
+closing = threading.Event()
+finish = threading.Event()
+
+class SlowClose:
+    def __getattr__(self, name):
+        return getattr(connection, name)
+
+    def close(self):
+        closing.set()
+        finish.wait(10.0)
+        connection.close()
+
+database._writer = SlowClose()
 release.set()
+assert closing.wait(10.0)
+try:
+    main.build_web_server(sim=True)
+except ValueError as error:
+    assert "database" in str(error), error
+else:
+    raise AssertionError("a rebuild opened the database while it was closing")
+finish.set()
 deadline = time.monotonic() + 10.0
 while not database.closed and time.monotonic() < deadline:
     time.sleep(0.02)

@@ -281,6 +281,7 @@ class Database:
 
     @property
     def closed(self) -> bool:
+        """True once both connections are closed, not while they close."""
         return self._closed
 
     def _connect(self) -> sqlite3.Connection:
@@ -396,9 +397,10 @@ class Database:
         with self._write_lock, self._read_lock:
             if self._closed:
                 return
-            self._closed = True
             self._reader.close()
             self._writer.close()
+            # Only now: a dashboard's claim on the files ends with this flag.
+            self._closed = True
 
 
 def _samples_from_json(text) -> list:

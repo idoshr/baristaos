@@ -610,6 +610,32 @@ class TestWrites(Scratch):
         # The shot it was writing was committed before it closed the file.
         self.assertEqual(self.rows("SELECT COUNT(*) FROM shots"), [(1,)])
 
+    def test_the_database_reads_closed_only_once_both_connections_are(self):
+        database = self.database()
+        real = database._writer
+        closing = threading.Event()
+        release = threading.Event()
+
+        class SlowClose:
+            def __getattr__(self, name):
+                return getattr(real, name)
+
+            def close(self):
+                closing.set()
+                release.wait(5.0)
+                real.close()
+
+        database._writer = SlowClose()
+        closer = threading.Thread(target=database.close, daemon=True)
+        closer.start()
+        self.assertTrue(closing.wait(2.0))
+        # Still closing: a dashboard must keep its claim on the files.
+        self.assertFalse(database.closed)
+        release.set()
+        closer.join(5.0)
+        self.assertFalse(closer.is_alive())
+        self.assertTrue(database.closed)
+
 
 class TestDerived(Scratch):
     def test_derived_keys_are_served_and_never_stored(self):

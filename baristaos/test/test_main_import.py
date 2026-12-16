@@ -1001,6 +1001,69 @@ print("shutdown-ok")
             ["sim_baristaos.db"],
         )
 
+    def test_a_write_that_outlives_the_shutdown_keeps_the_database_claimed(self):
+        script = """
+import os
+import threading
+import time
+from contextlib import contextmanager
+
+import main
+from baristaos.shot_history import ShotHistory
+
+first = main.build_web_server(sim=True)
+history = first.shot_history
+database = history.database
+real = database.transaction
+entered = threading.Event()
+release = threading.Event()
+
+@contextmanager
+def stuck():
+    with real() as connection:
+        entered.set()
+        release.wait(10.0)
+        yield connection
+
+database.transaction = stuck
+history.flush = lambda timeout=5.0: ShotHistory.flush(history, 0.2)
+history.open()
+history.sample(0.0, 9.0, 1.0, 2.0)
+history.commit(25.0, 36.0, wait=False)
+assert entered.wait(5.0)
+# The app's shutdown: the close times out with the writer mid-transaction.
+try:
+    history.close()
+except TimeoutError:
+    pass
+else:
+    raise AssertionError("the close did not time out")
+first.tank.close()
+assert not database.closed
+for web in ("true", "false"):
+    os.environ["WEB_ENABLE"] = web
+    try:
+        main.build_from_env(sim=True)
+    except ValueError as error:
+        assert "database" in str(error), error
+    else:
+        raise AssertionError("a store opened the database still being written")
+os.environ["WEB_ENABLE"] = "true"
+release.set()
+deadline = time.monotonic() + 10.0
+while not database.closed and time.monotonic() < deadline:
+    time.sleep(0.02)
+assert database.closed
+second = main.build_web_server(sim=True)
+assert second is not first
+assert second.shot_history.list_payload()["count"] == 1
+second.shot_history.close()
+second.tank.close()
+print("claim-ok")
+"""
+        result = self._run(script, backend=None)
+        self.assertIn("claim-ok", result.stdout)
+
 
 class TestReferencePath(unittest.TestCase):
     def test_sim_has_its_own_file_and_the_variable_overrides_both(self):

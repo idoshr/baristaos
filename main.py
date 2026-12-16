@@ -217,8 +217,8 @@ def _check_database_file(own: FrozenSet[str], path: str) -> None:
             "its -wal and -shm and each file's .bak"
         )
     for other in _web_servers.values():
-        if _web_server_is_closed(other):
-            # Shut down: its database is closed too.
+        if _web_server_is_released(other):
+            # Shut down, its database closed too.
             continue
         if names & _server_names(other):
             raise ValueError(
@@ -235,7 +235,7 @@ def _check_open_databases(own: FrozenSet[str]) -> None:
     ``-shm`` beside a database count too.
     """
     for other in _web_servers.values():
-        if _web_server_is_closed(other):
+        if _web_server_is_released(other):
             continue
         if own & _server_database_names(other):
             raise ValueError(
@@ -311,7 +311,10 @@ def build_web_server(sim=False):
     one either. Two dashboards may share a Visualizer file: it is read on
     each use, never cached.
     Once that server's stores are closed (the app shut down), a call builds a
-    new one.
+    new one. With SQLite that waits until its database is closed too: a
+    write that outlived the shutdown closes it when it ends, and until then
+    the old server keeps every claim and a call for its files raises
+    ``ValueError``.
     """
     # Parse settings before anything opens a file or starts a writer.
     backend = storage_backend()
@@ -336,9 +339,15 @@ def build_web_server(sim=False):
         for path in (profile_path, tank_path, shot_path)
     )
     for held_key, held_server in list(_web_servers.items()):
-        if _web_server_is_closed(held_server):
+        if _web_server_is_released(held_server):
             del _web_servers[held_key]
     cached = _web_servers.get(key)
+    if cached is not None and _web_server_is_closed(cached):
+        raise ValueError(
+            "the dashboard on these state files shut down, but a write that "
+            "outlived it still has the database "
+            f"{_state_file(cached.shot_history.state_path)} open"
+        )
     if cached is not None:
         # The shot log caches each shot's channeling flag, so other
         # thresholds need their own log, not new values on this one.
@@ -548,7 +557,7 @@ def _claim_calibration_files() -> None:
     """
     files = _calibration_files()
     for other in _web_servers.values():
-        if _web_server_is_closed(other):
+        if _web_server_is_released(other):
             continue
         theirs = _state_names(other.visualizer.state_path)
         database = _server_database_names(other)
@@ -610,6 +619,19 @@ def _server_backend(server: StatusServer) -> str:
 def _web_server_is_closed(server: StatusServer) -> bool:
     stores = (server.tank, server.shot_history)
     return any(getattr(store, "closed", False) for store in stores)
+
+
+def _web_server_is_released(server: StatusServer) -> bool:
+    """True once a dashboard that shut down no longer holds its files.
+
+    A SQLite writer still in a transaction when ``close()`` timed out keeps
+    the database open and closes it when it stops. Until then the dashboard
+    keeps its claims, so no other store opens its database.
+    """
+    if not _web_server_is_closed(server):
+        return False
+    history = server.shot_history
+    return not isinstance(history, SqliteShotHistory) or history.database.closed
 
 
 def _server_max_shots(server: StatusServer) -> Optional[int]:

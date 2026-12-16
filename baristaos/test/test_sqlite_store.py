@@ -585,9 +585,11 @@ class TestWrites(Scratch):
 
         @contextmanager
         def stuck():
-            entered.set()
-            release.wait(5.0)
+            # Inside the transaction: the writer holds the write lock and
+            # the file's write lock, which a close would wait on.
             with real() as connection:
+                entered.set()
+                release.wait(5.0)
                 yield connection
 
         database.transaction = stuck

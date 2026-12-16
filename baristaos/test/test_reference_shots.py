@@ -154,18 +154,36 @@ class TestReferenceStore(unittest.TestCase):
             ReferenceShots(state_path=self.path).public(_kept({}))["beans"], {}
         )
 
-    def test_nothing_is_cleared_while_the_history_did_not_load(self):
+    def test_a_missing_shot_is_kept_while_the_history_did_not_load(self):
         store = ReferenceShots(state_path=self.path)
         store.set(76, "Ethiopia Guji")
         store.set(78, None)
         before = self._disk()
-        for lookup in (_kept({}), _kept({76: "Kenya", 78: "Kenya"})):
-            public = store.public(lookup, prune=False)
-            self.assertEqual(public["beans"], {"ethiopia guji": 76})
-            self.assertEqual(public["default"], 78)
+        public = store.public(_kept({}), keep_missing=True)
+        self.assertEqual(public["beans"], {"ethiopia guji": 76})
+        self.assertEqual(public["default"], 78)
         self.assertEqual(self._disk(), before)
         # Once the history loads, the same lookup clears them as before.
         self.assertEqual(store.public(_kept({}))["beans"], {})
+
+    def test_a_shot_with_another_bean_is_cleared_while_the_history_did_not_load(
+        self,
+    ):
+        # The shot is there, so its bean is known: the reference no longer holds.
+        for lookup, beans, default in (
+            (_kept({76: "Kenya", 78: "Kenya"}), {}, None),
+            (_kept({76: "Kenya"}), {}, 78),
+            (_kept({78: "Kenya"}), {"ethiopia guji": 76}, None),
+        ):
+            with self.subTest(lookup=lookup({76, 78})):
+                store = ReferenceShots(state_path=self.path)
+                store.set(76, "Ethiopia Guji")
+                store.set(78, None)
+                public = store.public(lookup, keep_missing=True)
+                self.assertEqual((public["beans"], public["default"]), (beans, default))
+                self.assertEqual(
+                    (self._disk()["beans"], self._disk()["default"]), (beans, default)
+                )
 
     def test_a_write_that_failed_is_retried_while_the_history_did_not_load(self):
         store = ReferenceShots(state_path=self.path)
@@ -182,7 +200,7 @@ class TestReferenceStore(unittest.TestCase):
         ), mock.patch(
             "baristaos.reference_shots.atomic_write_json", wraps=atomic_write_json
         ) as write:
-            public = store.public(_kept({}), prune=False)
+            public = store.public(_kept({}), keep_missing=True)
         self.assertEqual(write.call_count, 1)
         self.assertEqual(public["beans"], {"kenya": 76})
         self.assertEqual(self._disk()["beans"], {"kenya": 76})
@@ -586,7 +604,7 @@ class TestReferenceRoutes(unittest.TestCase):
             client.get("/api/status").get_json()["shots"]["references"], expected
         )
         self.assertEqual(
-            server.references.public(lambda ids: {}, prune=False), expected
+            server.references.public(lambda ids: {}, keep_missing=True), expected
         )
         with open(self.reference_path, "rb") as handle:
             self.assertEqual(handle.read(), saved)
@@ -661,6 +679,21 @@ class TestReferenceRoutes(unittest.TestCase):
         history.open()
         history.sample(0.0, 9.0, 1.2, 1.5)
         self.assertEqual(history.commit(28.0, 36.0)["id"], 1)
+
+    def test_a_reference_whose_bean_changed_is_cleared_after_a_failed_load(self):
+        saved = self._save_references_then_break_the_history(("",))
+        history, server = self._restart()
+        client = server.app.test_client()
+        history.open()
+        history.sample(0.0, 9.0, 1.2, 1.5)
+        history.commit(28.0, 36.0)
+        history.update(80, {"bean": "Kenya"})
+        chosen = client.post("/api/shots/80/reference", headers=HEADER)
+        self.assertEqual(chosen.get_json()["beans"], {"ethiopia guji": 76, "kenya": 80})
+        # The new shot is in the log, so a bean edit on it is real evidence:
+        # its reference goes, and the ones whose shots are missing stay.
+        history.update(80, {"bean": "Guji"})
+        self._assert_references_kept(server, saved)
 
     def test_a_new_shot_after_a_failed_load_takes_no_kept_reference_id(self):
         saved = self._save_references_then_break_the_history(("",))

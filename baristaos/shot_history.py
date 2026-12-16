@@ -837,8 +837,8 @@ class ShotHistory:
         """The bean of each shot still kept, or None for a shot without one.
 
         An id the log no longer keeps is left out. The reference shots use
-        this to clear a reference whose shot has fallen off the log, but only
-        while ``loaded`` is True.
+        this to clear a reference whose shot now has another bean, or, while
+        ``loaded`` is True, has fallen off the log.
         """
         wanted = set(shot_ids)
         with self._lock:

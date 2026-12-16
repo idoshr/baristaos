@@ -422,7 +422,7 @@ class StatusServer:
         but not when the log failed to load: its shots may only be missing.
         """
         return self.references.public(
-            self.shot_history.beans_of, prune=self.shot_history.loaded
+            self.shot_history.beans_of, keep_missing=not self.shot_history.loaded
         )
 
     def _reference_shots(self):

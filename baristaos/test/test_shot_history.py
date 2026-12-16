@@ -270,6 +270,52 @@ class TestShotHistory(unittest.TestCase):
             self.assertEqual(restarted.list_payload()["count"], 1)
             self.assertFalse(restarted.loaded)
 
+    def test_a_history_that_cannot_be_checked_did_not_load(self):
+        # A folder without search permission hides the file from exists();
+        # a folder without read permission hides any quarantined copy.
+        denied = PermissionError(13, "Permission denied")
+        real_stat = os.stat
+        for blocked in ("stat", "listdir"):
+            with self.subTest(blocked=blocked):
+                with tempfile.TemporaryDirectory() as directory:
+                    path = os.path.join(directory, "shots.json")
+
+                    def stat(target, *args, **kwargs):
+                        if str(target).startswith(path):
+                            raise denied
+                        return real_stat(target, *args, **kwargs)
+
+                    patch = (
+                        mock.patch("baristaos.json_store.os.stat", side_effect=stat)
+                        if blocked == "stat"
+                        else mock.patch(
+                            "baristaos.json_store.os.listdir", side_effect=denied
+                        )
+                    )
+                    with patch, mock.patch("builtins.print"):
+                        history = ShotHistory(state_path=path)
+                    history.close()
+                    self.assertFalse(history.loaded)
+
+    def test_a_first_start_without_the_state_folder_counts_as_loaded(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = os.path.join(directory, "not-yet", "shots.json")
+            history = ShotHistory(state_path=path)
+            history.close()
+            self.assertTrue(history.loaded)
+
+    def test_new_shots_can_be_told_to_start_above_an_id(self):
+        history = ShotHistory(state_path=None)
+        history.start_ids_after(79)
+        history.open()
+        history.sample(0.0, 9.0, 1.2, 1.5)
+        self.assertEqual(history.commit(28.0, 36.0)["id"], 80)
+        # A lower floor never moves the ids back.
+        history.start_ids_after(3)
+        history.open()
+        history.sample(0.0, 9.0, 1.2, 1.5)
+        self.assertEqual(history.commit(28.0, 36.0)["id"], 81)
+
     def test_a_file_that_cannot_be_kept_aside_did_not_load(self):
         with tempfile.TemporaryDirectory() as directory:
             path = os.path.join(directory, "shots.json")

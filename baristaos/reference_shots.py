@@ -149,11 +149,20 @@ class ReferenceShots:
                         print(error)
             return self._payload_locked()
 
-    def _prune_locked(self, kept: BeanLookup) -> bool:
-        """Drop references ``kept`` no longer backs. True when any went."""
+    def held_ids(self) -> set:
+        """Every shot id a reference names, the default included."""
+        with self._lock:
+            return self._ids_locked()
+
+    def _ids_locked(self) -> set:
         ids = set(self._beans.values())
         if self._default is not None:
             ids.add(self._default)
+        return ids
+
+    def _prune_locked(self, kept: BeanLookup) -> bool:
+        """Drop references ``kept`` no longer backs. True when any went."""
+        ids = self._ids_locked()
         beans_now = kept(sorted(ids)) if ids else {}
         changed = False
         for key, shot_id in list(self._beans.items()):

@@ -823,6 +823,16 @@ class ShotHistory:
         """
         return self._loaded
 
+    def start_ids_after(self, shot_id: int) -> None:
+        """Give new shots ids above ``shot_id``. A higher next id is kept.
+
+        After a failed load the ids would restart from the top of what did
+        load. A reference kept for a shot that did not load still names its
+        id, so a new shot must not take it. Saved with the next change.
+        """
+        with self._lock:
+            self._next_id = max(self._next_id, shot_id + 1)
+
     def beans_of(self, shot_ids) -> dict:
         """The bean of each shot still kept, or None for a shot without one.
 

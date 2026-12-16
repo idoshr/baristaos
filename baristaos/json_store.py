@@ -7,7 +7,6 @@ is kept beside it as ``<path>.bak``. A file that cannot be parsed is renamed
 to ``<path>.corrupt-<time>`` and is never written over.
 """
 
-import glob
 import json
 import os
 import shutil
@@ -52,14 +51,17 @@ def load_with_backup_status(path: str, parse) -> tuple:
     was on disk and could not be used, even if the other one then loaded.
     Once a file has been quarantined its name may be gone, so with no file
     at ``path`` a ``.corrupt-*`` copy of it or of its ``.bak`` also counts
-    as a failure. Nothing on disk and nothing quarantined is a first start:
+    as a failure. So does a file or folder that cannot be checked, such as
+    a folder without search permission: that is not proof of absence.
+    Nothing on disk and nothing quarantined is a first start:
     ``(None, True)``. No ``path`` at all is also ``(None, True)``.
     """
     if not path:
         return None, True
 
     ok = True
-    if os.path.exists(path):
+    present = _exists(path)
+    if present:
         try:
             return parse(load_json(path)), True
         except (OSError, ValueError, TypeError) as error:
@@ -71,12 +73,13 @@ def load_with_backup_status(path: str, parse) -> tuple:
             except OSError as move_error:
                 print(f"Could not preserve unreadable state {path}: {move_error}")
                 return None, False
-    elif was_quarantined(path):
+    elif present is None or was_quarantined(path):
         ok = False
 
     backup = path + ".bak"
-    if not os.path.exists(backup):
-        return None, ok
+    has_backup = _exists(backup)
+    if not has_backup:
+        return None, ok and has_backup is False
     try:
         value = parse(load_json(backup))
     except (OSError, ValueError, TypeError) as error:
@@ -91,11 +94,39 @@ def load_with_backup_status(path: str, parse) -> tuple:
 
 
 def was_quarantined(path: str) -> bool:
-    """True when ``path`` or its ``.bak`` has a ``.corrupt-*`` copy beside it."""
-    for name in (path, path + ".bak"):
-        if glob.glob(glob.escape(name) + ".corrupt-*"):
-            return True
-    return False
+    """True when ``path`` or its ``.bak`` has a ``.corrupt-*`` copy beside it.
+
+    Also True when the folder exists but cannot be listed, since a copy
+    there cannot be ruled out. A missing folder holds no copy.
+    """
+    directory = os.path.dirname(path) or "."
+    try:
+        names = os.listdir(directory)
+    except FileNotFoundError:
+        return False
+    except OSError as error:
+        print(f"Could not look for quarantined copies of {path}: {error}")
+        return True
+    base = os.path.basename(path)
+    prefixes = (base + ".corrupt-", base + ".bak.corrupt-")
+    return any(name.startswith(prefixes) for name in names)
+
+
+def _exists(path: str) -> Optional[bool]:
+    """Whether ``path`` exists. None when it cannot be checked.
+
+    ``os.path.exists`` says False for a file it cannot reach, for example
+    behind a folder without search permission. Only a missing file is
+    reported as missing here.
+    """
+    try:
+        os.stat(path)
+    except FileNotFoundError:
+        return False
+    except OSError as error:
+        print(f"Could not check state {path}: {error}")
+        return None
+    return True
 
 
 def dumps_compact(payload) -> str:

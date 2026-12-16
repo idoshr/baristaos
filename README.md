@@ -771,7 +771,8 @@ A reference whose shot has left the last 200, or now has another bean, is
 cleared quietly the next time the references are read. When the shot log
 did not load at start-up (its file or `.bak` was there but unreadable, or
 an earlier start had kept it aside as `.corrupt-*`), none is cleared until
-a start where the log loads.
+a start where the log loads. New shots meanwhile get ids above the ones
+those references name, so a reference never points at a new shot.
 
 ```json
 {"version": 1, "beans": {"ethiopia guji": 76}, "default": 80, "live_overlay": true}

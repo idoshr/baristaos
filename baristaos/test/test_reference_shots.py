@@ -646,16 +646,52 @@ class TestReferenceRoutes(unittest.TestCase):
 
     def test_a_history_kept_in_memory_still_clears_a_missing_shot(self):
         self._save_references_then_break_the_history(())
+        history = ShotHistory(state_path=None)
         server = StatusServer(
             port=0,
             tank=WaterTank(state_path=None),
-            shot_history=ShotHistory(state_path=None),
+            shot_history=history,
             references=ReferenceShots(state_path=self.reference_path),
         )
         references = server.status_payload()["shots"]["references"]
         self.assertEqual((references["beans"], references["default"]), ({}, None))
         with open(self.reference_path, encoding="utf-8") as handle:
             self.assertEqual(json.load(handle)["beans"], {})
+        # A log that loaded keeps its own ids.
+        history.open()
+        history.sample(0.0, 9.0, 1.2, 1.5)
+        self.assertEqual(history.commit(28.0, 36.0)["id"], 1)
+
+    def test_a_new_shot_after_a_failed_load_takes_no_kept_reference_id(self):
+        saved = self._save_references_then_break_the_history(("",))
+        history, server = self._restart()
+        history.open()
+        history.sample(0.0, 9.0, 1.2, 1.5)
+        shot = history.commit(28.0, 36.0)
+        self.assertEqual(shot["id"], 80)
+        self._assert_references_kept(server, saved)
+        # Writes on the new shot leave the kept references alone.
+        cleared = server.app.test_client().delete(
+            "/api/shots/80/reference", headers=HEADER
+        )
+        self.assertEqual(cleared.status_code, 200)
+        self._assert_references_kept(server, saved)
+        history.update(80, {"bean": "Kenya"})
+        chosen = server.app.test_client().post(
+            "/api/shots/80/reference", headers=HEADER
+        )
+        self.assertEqual(
+            chosen.get_json(),
+            {
+                "beans": {"ethiopia guji": 76, "kenya": 80},
+                "default": 79,
+                "live_overlay": True,
+            },
+        )
+        # Saved with the shot, so the next start goes on from there.
+        history.flush()
+        with open(self.state, encoding="utf-8") as handle:
+            self.assertEqual(json.load(handle)["next_id"], 81)
 
 
 if __name__ == "__main__":

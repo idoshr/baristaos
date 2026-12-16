@@ -768,7 +768,10 @@ References live outside the shot records, in `REFERENCE_SHOTS_STATE`
 (default `~/.baristaos/reference_shots.json`), written the same way as the
 shot log, with a `.bak`. The shot records and their schema do not change.
 A reference whose shot has left the last 200, or now has another bean, is
-cleared quietly the next time the references are read.
+cleared quietly the next time the references are read. When the shot log
+did not load at start-up (its file or `.bak` was there but unreadable, or
+an earlier start had kept it aside as `.corrupt-*`), none is cleared until
+a start where the log loads.
 
 ```json
 {"version": 1, "beans": {"ethiopia guji": 76}, "default": 80, "live_overlay": true}

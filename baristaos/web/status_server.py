@@ -411,9 +411,12 @@ class StatusServer:
     def references_payload(self) -> dict:
         """Reference shot ids by bean, the default, and the live setting.
 
-        A reference whose shot has left the log is cleared here, quietly.
+        A reference whose shot has left the log is cleared here, quietly,
+        but not when the log failed to load: its shots may only be missing.
         """
-        return self.references.public(self.shot_history.beans_of)
+        return self.references.public(
+            self.shot_history.beans_of, prune=self.shot_history.loaded
+        )
 
     def _reference_shots(self):
         return jsonify(self.references_payload())

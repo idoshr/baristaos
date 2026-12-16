@@ -8,6 +8,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from baristaos.json_store import atomic_write_json
 from baristaos.reference_shots import (
     DEFAULT_STATE_PATH,
     RETRY_SECONDS,
@@ -152,6 +153,39 @@ class TestReferenceStore(unittest.TestCase):
         self.assertEqual(
             ReferenceShots(state_path=self.path).public(_kept({}))["beans"], {}
         )
+
+    def test_nothing_is_cleared_while_the_history_did_not_load(self):
+        store = ReferenceShots(state_path=self.path)
+        store.set(76, "Ethiopia Guji")
+        store.set(78, None)
+        before = self._disk()
+        for lookup in (_kept({}), _kept({76: "Kenya", 78: "Kenya"})):
+            public = store.public(lookup, prune=False)
+            self.assertEqual(public["beans"], {"ethiopia guji": 76})
+            self.assertEqual(public["default"], 78)
+        self.assertEqual(self._disk(), before)
+        # Once the history loads, the same lookup clears them as before.
+        self.assertEqual(store.public(_kept({}))["beans"], {})
+
+    def test_a_write_that_failed_is_retried_while_the_history_did_not_load(self):
+        store = ReferenceShots(state_path=self.path)
+        store.set(76, "Kenya")
+        with mock.patch(
+            "baristaos.reference_shots.atomic_write_json",
+            side_effect=OSError("read-only"),
+        ), mock.patch("baristaos.reference_shots.load_json", side_effect=OSError):
+            with self.assertRaises(ReferenceSaveError):
+                store.set(78, "Guji")
+        later = time.monotonic() + RETRY_SECONDS
+        with mock.patch(
+            "baristaos.reference_shots.time.monotonic", return_value=later
+        ), mock.patch(
+            "baristaos.reference_shots.atomic_write_json", wraps=atomic_write_json
+        ) as write:
+            public = store.public(_kept({}), prune=False)
+        self.assertEqual(write.call_count, 1)
+        self.assertEqual(public["beans"], {"kenya": 76})
+        self.assertEqual(self._disk()["beans"], {"kenya": 76})
 
     def test_a_reference_whose_bean_changed_is_cleared(self):
         store = ReferenceShots(state_path=self.path)
@@ -507,6 +541,119 @@ class TestReferenceRoutes(unittest.TestCase):
         )
         references = server.status_payload()["shots"]["references"]
         self.assertEqual(references["beans"], {})
+        with open(self.reference_path, encoding="utf-8") as handle:
+            self.assertEqual(json.load(handle)["beans"], {})
+
+    def _save_references_then_break_the_history(self, broken):
+        """Set 76 and the default 79, then spoil the history files ``broken``.
+
+        ``""`` is the history file and ``".bak"`` its backup. With only the
+        backup spoiled, the history file is removed so the backup is read.
+        """
+        self.client.post("/api/shots/76/reference", headers=HEADER)
+        self.client.post("/api/shots/79/reference", headers=HEADER)
+        self.history.close()
+        if broken and "" not in broken:
+            os.remove(self.state)
+        for suffix in broken:
+            with open(self.state + suffix, "w", encoding="utf-8") as handle:
+                handle.write("{not json")
+        with open(self.reference_path, "rb") as handle:
+            return handle.read()
+
+    def _restart(self):
+        with mock.patch("builtins.print"):
+            history = ShotHistory(state_path=self.state)
+        self.addCleanup(history.close)
+        server = StatusServer(
+            port=0,
+            tank=WaterTank(state_path=None),
+            shot_history=history,
+            references=ReferenceShots(state_path=self.reference_path),
+        )
+        return history, server
+
+    def _assert_references_kept(self, server, saved):
+        expected = {
+            "beans": {"ethiopia guji": 76},
+            "default": 79,
+            "live_overlay": True,
+        }
+        self.assertEqual(server.status_payload()["shots"]["references"], expected)
+        client = server.app.test_client()
+        self.assertEqual(client.get("/api/reference-shots").get_json(), expected)
+        self.assertEqual(
+            client.get("/api/status").get_json()["shots"]["references"], expected
+        )
+        self.assertEqual(
+            server.references.public(lambda ids: {}, prune=False), expected
+        )
+        with open(self.reference_path, "rb") as handle:
+            self.assertEqual(handle.read(), saved)
+
+    def _quarantined(self):
+        folder = os.path.dirname(self.state)
+        found = {}
+        for name in sorted(os.listdir(folder)):
+            if ".corrupt-" in name:
+                with open(os.path.join(folder, name), "rb") as handle:
+                    found[name] = handle.read()
+        return found
+
+    def test_references_survive_a_history_and_backup_that_fail_to_load(self):
+        saved = self._save_references_then_break_the_history(("", ".bak"))
+        history, server = self._restart()
+        self.assertFalse(history.loaded)
+        self.assertEqual(history.list_payload()["count"], 0)
+        self._assert_references_kept(server, saved)
+        # Both bad files are kept aside, untouched, and nothing is rewritten.
+        kept = self._quarantined()
+        self.assertEqual(len(kept), 2)
+        self.assertEqual(set(kept.values()), {b"{not json"})
+        self.assertFalse(os.path.exists(self.state))
+        self.assertFalse(os.path.exists(self.state + ".bak"))
+
+    def test_references_survive_a_restart_after_the_history_was_kept_aside(self):
+        for broken in (("",), (".bak",), ("", ".bak")):
+            with self.subTest(broken=broken):
+                self.setUp()
+                saved = self._save_references_then_break_the_history(broken)
+                first, _ = self._restart()
+                first.close()
+                kept = self._quarantined()
+                self.assertEqual(len(kept), len(broken))
+                self.assertFalse(os.path.exists(self.state))
+                self.assertFalse(os.path.exists(self.state + ".bak"))
+                history, server = self._restart()
+                self.assertFalse(history.loaded)
+                self._assert_references_kept(server, saved)
+                self.assertEqual(self._quarantined(), kept)
+                self.assertFalse(os.path.exists(self.state))
+
+    def test_a_first_start_with_no_history_still_clears_a_missing_shot(self):
+        self._save_references_then_break_the_history(())
+        os.remove(self.state)
+        history, server = self._restart()
+        self.assertTrue(history.loaded)
+        self.assertEqual(
+            server.status_payload()["shots"]["references"],
+            {"beans": {}, "default": None, "live_overlay": True},
+        )
+        with open(self.reference_path, encoding="utf-8") as handle:
+            stored = json.load(handle)
+        self.assertEqual((stored["beans"], stored["default"]), ({}, None))
+        self.assertFalse(os.path.exists(self.state))
+
+    def test_a_history_kept_in_memory_still_clears_a_missing_shot(self):
+        self._save_references_then_break_the_history(())
+        server = StatusServer(
+            port=0,
+            tank=WaterTank(state_path=None),
+            shot_history=ShotHistory(state_path=None),
+            references=ReferenceShots(state_path=self.reference_path),
+        )
+        references = server.status_payload()["shots"]["references"]
+        self.assertEqual((references["beans"], references["default"]), ({}, None))
         with open(self.reference_path, encoding="utf-8") as handle:
             self.assertEqual(json.load(handle)["beans"], {})
 

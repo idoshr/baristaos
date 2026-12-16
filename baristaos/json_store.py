@@ -7,6 +7,7 @@ is kept beside it as ``<path>.bak``. A file that cannot be parsed is renamed
 to ``<path>.corrupt-<time>`` and is never written over.
 """
 
+import glob
 import json
 import os
 import shutil
@@ -40,24 +41,42 @@ def load_with_backup(path: str, parse):
     ``ValueError`` or ``TypeError`` when the shape is wrong. Returns None
     when nothing usable is on disk. An unreadable file is quarantined.
     """
-    if not path:
-        return None
+    return load_with_backup_status(path, parse)[0]
 
+
+def load_with_backup_status(path: str, parse) -> tuple:
+    """
+    :func:`load_with_backup`, and whether the load succeeded.
+
+    Returns ``(value, ok)``. ``ok`` is False when the file or its ``.bak``
+    was on disk and could not be used, even if the other one then loaded.
+    Once a file has been quarantined its name may be gone, so with no file
+    at ``path`` a ``.corrupt-*`` copy of it or of its ``.bak`` also counts
+    as a failure. Nothing on disk and nothing quarantined is a first start:
+    ``(None, True)``. No ``path`` at all is also ``(None, True)``.
+    """
+    if not path:
+        return None, True
+
+    ok = True
     if os.path.exists(path):
         try:
-            return parse(load_json(path))
+            return parse(load_json(path)), True
         except (OSError, ValueError, TypeError) as error:
+            ok = False
             print(f"Ignoring unreadable state {path}: {error}")
             try:
                 kept = quarantine(path)
                 print(f"Preserved unreadable state as {kept}")
             except OSError as move_error:
                 print(f"Could not preserve unreadable state {path}: {move_error}")
-                return None
+                return None, False
+    elif was_quarantined(path):
+        ok = False
 
     backup = path + ".bak"
     if not os.path.exists(backup):
-        return None
+        return None, ok
     try:
         value = parse(load_json(backup))
     except (OSError, ValueError, TypeError) as error:
@@ -66,9 +85,17 @@ def load_with_backup(path: str, parse):
             quarantine(backup)
         except OSError as move_error:
             print(f"Could not preserve unreadable backup {backup}: {move_error}")
-        return None
+        return None, False
     print(f"Restored {path} from {backup}")
-    return value
+    return value, ok
+
+
+def was_quarantined(path: str) -> bool:
+    """True when ``path`` or its ``.bak`` has a ``.corrupt-*`` copy beside it."""
+    for name in (path, path + ".bak"):
+        if glob.glob(glob.escape(name) + ".corrupt-*"):
+            return True
+    return False
 
 
 def dumps_compact(payload) -> str:

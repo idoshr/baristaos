@@ -40,7 +40,11 @@ from baristaos.channeling_guard import (
     ChannelingThresholds,
     channeling_fields,
 )
-from baristaos.json_store import atomic_write_text, dumps_compact, load_with_backup
+from baristaos.json_store import (
+    atomic_write_text,
+    dumps_compact,
+    load_with_backup_status,
+)
 from baristaos.state_home import expand_state_path
 from baristaos.volume_guard import shot_volume_suspect
 
@@ -623,6 +627,9 @@ class ShotHistory:
         self._stop = False
         self._closed = False
         self._writer = None
+        # False when a history file was on disk and could not be used, so
+        # the log may be missing shots it should hold. See ``loaded``.
+        self._loaded = True
 
         self._load()
         if self.state_path:
@@ -803,11 +810,25 @@ class ShotHistory:
                     return self._public(shot, with_samples=True)
         return None
 
+    @property
+    def loaded(self) -> bool:
+        """Whether the log on disk loaded, so a shot it lacks is really gone.
+
+        False when the file or its ``.bak`` was there and could not be used,
+        or an earlier start kept it aside as ``.corrupt-*`` and no log has
+        been saved under its name since. A first start with no file is a
+        successful empty load, and a log kept in memory only counts as
+        loaded. Set once, at start-up: the reference shots read it before
+        they clear a reference whose shot is missing.
+        """
+        return self._loaded
+
     def beans_of(self, shot_ids) -> dict:
         """The bean of each shot still kept, or None for a shot without one.
 
         An id the log no longer keeps is left out. The reference shots use
-        this to clear a reference whose shot has fallen off the log.
+        this to clear a reference whose shot has fallen off the log, but only
+        while ``loaded`` is True.
         """
         wanted = set(shot_ids)
         with self._lock:
@@ -1106,7 +1127,12 @@ class ShotHistory:
         def parse(payload):
             return self._parse_payload(payload)
 
-        loaded = load_with_backup(self.state_path, parse)
+        loaded, self._loaded = load_with_backup_status(self.state_path, parse)
+        if not self._loaded:
+            print(
+                f"Shot history {self.state_path} did not load; "
+                "reference shots are kept until it does"
+            )
         if loaded is None:
             return
         shots, next_id, last_dose, last_bean, retired = loaded

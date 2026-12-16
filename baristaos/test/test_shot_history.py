@@ -191,6 +191,98 @@ class TestShotHistory(unittest.TestCase):
                     history = ShotHistory(state_path=path)
                     self.assertEqual(history.list_payload()["count"], 0)
                     self.assertIsNone(history.get(1))
+                    self.assertFalse(history.loaded)
+
+    def test_a_log_in_memory_or_on_a_first_start_counts_as_loaded(self):
+        self.assertTrue(ShotHistory(state_path=None).loaded)
+        with tempfile.TemporaryDirectory() as directory:
+            path = os.path.join(directory, "shots.json")
+            first = ShotHistory(state_path=path)
+            self.addCleanup(first.close)
+            self.assertTrue(first.loaded)
+            with open(path, "w") as file:
+                file.write('{"version":1,"next_id":1,"shots":[]}\n')
+            # A good file loads even with an old quarantined copy beside it.
+            with open(path + ".corrupt-1", "w") as file:
+                file.write("{not json")
+            again = ShotHistory(state_path=path)
+            self.addCleanup(again.close)
+            self.assertTrue(again.loaded)
+
+    def test_a_history_that_failed_to_load_says_so_on_every_start(self):
+        # Which of the file and its .bak were on disk and unreadable.
+        for broken in (("",), (".bak",), ("", ".bak")):
+            with self.subTest(broken=broken):
+                with tempfile.TemporaryDirectory() as directory:
+                    path = os.path.join(directory, "shots.json")
+                    for suffix in broken:
+                        with open(path + suffix, "w") as file:
+                            file.write("{not json")
+                    with mock.patch("builtins.print"):
+                        first = ShotHistory(state_path=path)
+                    first.close()
+                    self.assertFalse(first.loaded)
+                    kept = sorted(
+                        name for name in os.listdir(directory) if ".corrupt-" in name
+                    )
+                    self.assertEqual(len(kept), len(broken))
+                    # Both names are gone now. The quarantined copies say why.
+                    self.assertFalse(os.path.exists(path))
+                    self.assertFalse(os.path.exists(path + ".bak"))
+                    with mock.patch("builtins.print"):
+                        restarted = ShotHistory(state_path=path)
+                    restarted.close()
+                    self.assertFalse(restarted.loaded)
+                    self.assertEqual(restarted.list_payload()["count"], 0)
+                    self.assertEqual(
+                        sorted(
+                            name
+                            for name in os.listdir(directory)
+                            if ".corrupt-" in name
+                        ),
+                        kept,
+                    )
+                    for name in kept:
+                        with open(os.path.join(directory, name)) as file:
+                            self.assertEqual(file.read(), "{not json")
+
+    def test_a_log_restored_from_its_backup_did_not_fully_load(self):
+        # The .bak is one save behind the file that could not be read, so a
+        # shot missing from it may only be missing.
+        with tempfile.TemporaryDirectory() as directory:
+            path = os.path.join(directory, "shots.json")
+            history = ShotHistory(state_path=path)
+            for _ in range(2):
+                history.open()
+                history.sample(0.0, 9.0, 1.2, 1.5)
+                history.commit(28.0, 36.0)
+            history.close()
+            with open(path, "w") as file:
+                file.write("{not json")
+            with mock.patch("builtins.print"):
+                restored = ShotHistory(state_path=path)
+            restored.close()
+            self.assertEqual(restored.list_payload()["count"], 1)
+            self.assertFalse(restored.loaded)
+            with mock.patch("builtins.print"):
+                restarted = ShotHistory(state_path=path)
+            restarted.close()
+            self.assertEqual(restarted.list_payload()["count"], 1)
+            self.assertFalse(restarted.loaded)
+
+    def test_a_file_that_cannot_be_kept_aside_did_not_load(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = os.path.join(directory, "shots.json")
+            with open(path, "w") as file:
+                file.write("{not json")
+            with mock.patch(
+                "baristaos.json_store.os.replace", side_effect=OSError("read-only")
+            ), mock.patch("builtins.print"):
+                history = ShotHistory(state_path=path)
+            history.close()
+            self.assertFalse(history.loaded)
+            with open(path) as file:
+                self.assertEqual(file.read(), "{not json")
 
     def test_a_bad_shot_is_skipped_and_a_good_one_kept(self):
         with tempfile.TemporaryDirectory() as directory:

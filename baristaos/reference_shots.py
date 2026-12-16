@@ -14,8 +14,10 @@ curve on the Now view. It is on unless the barista turns it off.
 
 The shot log keeps the last 200 shots. A reference whose shot has fallen
 off, or whose shot no longer carries that bean, is cleared quietly the next
-time the references are read. Writes are atomic with a ``.bak`` copy, the
-same as the shot log, and an unreadable file is kept aside, not overwritten.
+time the references are read. When the shot log failed to load, a missing
+shot says nothing, so nothing is cleared until a start where it loads.
+Writes are atomic with a ``.bak`` copy, the same as the shot log, and an
+unreadable file is kept aside, not overwritten.
 """
 
 import re
@@ -123,30 +125,18 @@ class ReferenceShots:
                 self._default = loaded["default"]
                 self._live_overlay = loaded["live_overlay"]
 
-    def public(self, kept: BeanLookup) -> dict:
+    def public(self, kept: BeanLookup, prune: bool = True) -> dict:
         """The references, after clearing any that no longer hold.
 
         ``kept`` gives the bean of each shot the log still has. A reference
         to a shot that fell off the log, or that now carries another bean,
-        is dropped and the file is rewritten. A failed write is logged once
-        and tried again every ``RETRY_SECONDS`` until it succeeds.
+        is dropped and the file is rewritten. ``prune=False`` is for a log
+        that failed to load: every reference is returned as it is and none
+        is dropped. A failed write is logged once and tried again every
+        ``RETRY_SECONDS`` until it succeeds.
         """
         with self._lock:
-            ids = set(self._beans.values())
-            if self._default is not None:
-                ids.add(self._default)
-            beans_now = kept(sorted(ids)) if ids else {}
-            changed = False
-            for key, shot_id in list(self._beans.items()):
-                if shot_id not in beans_now or bean_key(beans_now[shot_id]) != key:
-                    del self._beans[key]
-                    changed = True
-            if self._default is not None and (
-                self._default not in beans_now
-                or bean_key(beans_now[self._default]) is not None
-            ):
-                self._default = None
-                changed = True
+            changed = self._prune_locked(kept) if prune else False
             due = self._unsaved and time.monotonic() >= self._retry_at
             if changed or due:
                 retrying = self._unsaved
@@ -158,6 +148,25 @@ class ReferenceShots:
                     if not retrying:
                         print(error)
             return self._payload_locked()
+
+    def _prune_locked(self, kept: BeanLookup) -> bool:
+        """Drop references ``kept`` no longer backs. True when any went."""
+        ids = set(self._beans.values())
+        if self._default is not None:
+            ids.add(self._default)
+        beans_now = kept(sorted(ids)) if ids else {}
+        changed = False
+        for key, shot_id in list(self._beans.items()):
+            if shot_id not in beans_now or bean_key(beans_now[shot_id]) != key:
+                del self._beans[key]
+                changed = True
+        if self._default is not None and (
+            self._default not in beans_now
+            or bean_key(beans_now[self._default]) is not None
+        ):
+            self._default = None
+            changed = True
+        return changed
 
     def set(self, shot_id: int, bean) -> None:
         """Make ``shot_id`` the reference for ``bean``, or the default without one.

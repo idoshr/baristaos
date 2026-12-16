@@ -432,8 +432,9 @@ class SqliteShotHistory(ShotHistory):
     ):
         self.database = database
         # True once the shots were read. A database that cannot be read
-        # raises instead, so a running log has always loaded.
-        self.loaded = False
+        # raises instead, so a running log has always loaded. The same flag
+        # as the JSON log's, read through ``loaded``.
+        self._loaded = False
         self.before_upgrade: Optional[dict] = None
         # Shot id -> its summary, the same dicts as in _shots.
         self._index: Dict[int, dict] = {}
@@ -456,6 +457,16 @@ class SqliteShotHistory(ShotHistory):
         )
 
     # -- loading ----------------------------------------------------------
+
+    @property
+    def loaded(self) -> bool:
+        """Whether the shots were read. Always True on a running log.
+
+        The reference shots read it before they clear a reference whose
+        shot is missing. A database that could not be read stopped the
+        start instead, so no reference is ever cleared after a failed load.
+        """
+        return self._loaded
 
     def _load(self) -> None:
         """Read the summaries, not the curves. Nothing is trimmed."""
@@ -490,7 +501,7 @@ class SqliteShotHistory(ShotHistory):
             {"last_dose": meta.get("last_dose"), "last_bean": meta.get("last_bean")}
         )
         self._retired = _retired_from_disk(_retired_payload(retired))
-        self.loaded = True
+        self._loaded = True
         newest = [shot["id"] for shot in _newest(shots, self.RECENT_CURVES)]
         try:
             self._curves = self._read_curves(newest)

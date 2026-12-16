@@ -892,6 +892,8 @@ class TestReferences(Scratch):
         database = Database(self.path)
         again = SqliteShotHistory(database)
         self.addCleanup(again.close)
+        # A running log has always loaded: the references may be pruned.
+        self.assertTrue(again.loaded)
         payload = SqliteReferenceShots(database).public(again.beans_of)
         self.assertEqual(payload, {"beans": {}, "default": 1, "live_overlay": False})
 

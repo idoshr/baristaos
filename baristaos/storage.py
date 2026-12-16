@@ -74,22 +74,24 @@ def before_upgrade_note(
 ) -> Optional[dict]:
     """Where the previous release's JSON files are, or None when there are none.
 
-    Any of the three files, or its ``.bak``, counts. The folder is the shot
-    history's, written with ``~`` for the home folder.
+    Any of the three files, or its ``.bak``, counts. ``folders`` lists the
+    folders that hold one, each once, in that order, written with ``~`` for
+    the home folder. With the default paths that is ``["~/.baristaos"]``.
     """
-    present = False
+    folders: list[str] = []
+    home = os.path.expanduser("~")
     for path in (shot_history_path, reference_path, beans_path):
         expanded = expand_state_path(path)
-        if os.path.exists(expanded) or os.path.exists(expanded + ".bak"):
-            present = True
-            break
-    if not present:
+        if not (os.path.exists(expanded) or os.path.exists(expanded + ".bak")):
+            continue
+        folder = os.path.dirname(expanded)
+        if folder == home or folder.startswith(home + os.sep):
+            folder = "~" + folder[len(home) :]
+        if folder not in folders:
+            folders.append(folder)
+    if not folders:
         return None
-    folder = os.path.dirname(expand_state_path(shot_history_path))
-    home = os.path.expanduser("~")
-    if folder == home or folder.startswith(home + os.sep):
-        folder = "~" + folder[len(home) :]
-    return {"folder": folder, "setting": f"{BACKEND_VARIABLE}={JSON}"}
+    return {"folders": folders, "setting": f"{BACKEND_VARIABLE}={JSON}"}
 
 
 @dataclass

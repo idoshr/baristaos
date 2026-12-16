@@ -22,6 +22,7 @@ from baristaos.shot_history import ShotHistory
 from baristaos.sqlite_store import SqliteShotHistory, database_names
 from baristaos.state_home import expand_state_path
 from baristaos.storage import (
+    JSON,
     SQLITE,
     database_path,
     open_shot_history,
@@ -170,34 +171,55 @@ def _database_path(sim) -> str:
 def _database_names(path: Optional[str]) -> FrozenSet[str]:
     """Every name the database on ``path`` uses: the file, ``-wal`` and ``-shm``.
 
-    Resolved the way ``_state_names`` resolves a store's file.
+    Resolved the way ``_state_names`` resolves a store's file. When the
+    database is a link, SQLite keeps ``-wal`` and ``-shm`` beside the file
+    it leads to, so those names count as well as the ones beside the link.
     """
     names = set()
     if path:
-        for name in database_names(expand_state_path(path)):
-            names.add(os.path.realpath(name))
-            folder, entry = os.path.split(name)
-            names.add(os.path.join(os.path.realpath(folder), entry))
+        expanded = expand_state_path(path)
+        for base in {expanded, os.path.realpath(expanded)}:
+            for name in database_names(base):
+                names.add(os.path.realpath(name))
+                folder, entry = os.path.split(name)
+                names.add(os.path.join(os.path.realpath(folder), entry))
     return frozenset(names)
+
+
+def _server_database_names(server: StatusServer) -> FrozenSet[str]:
+    """The names an open dashboard's database uses. None on the JSON backend."""
+    history = server.shot_history
+    if isinstance(history, SqliteShotHistory):
+        return _database_names(history.state_path)
+    return frozenset()
+
+
+def _calibration_claims() -> FrozenSet[str]:
+    """The calibration files this build's sensors and earlier ones write."""
+    paths = (path for _, path in _calibration_files())
+    return _state_names(*paths) | frozenset(_calibration_names)
 
 
 def _check_database_file(own: FrozenSet[str], path: str) -> None:
     """Refuse a database that is a state file, here or in an open dashboard.
 
-    ``own`` is every name this machine's profile and tank write. The
-    database is in the shot history's folder, so a profile or tank file
-    there named like it, or like its ``-wal`` or ``-shm``, would be written
-    over. Another open dashboard's database or files are refused the same
-    way: one writer per file.
+    ``own`` is every name this machine's profile, tank and calibration
+    write. The database is in the shot history's folder, so one of those
+    files there named like it, or like its ``-wal`` or ``-shm``, would be
+    written over. Another open dashboard's database or files are refused
+    the same way: one writer per file.
     """
     names = _database_names(path)
     if names & own:
         raise ValueError(
             f"The database {_state_file(path)} (SHOT_HISTORY_STATE's folder) is "
-            "also a state file of this machine, counting its -wal and -shm "
-            "and each file's .bak"
+            "also a profile, tank or calibration file of this machine, counting "
+            "its -wal and -shm and each file's .bak"
         )
     for other in _web_servers.values():
+        if _web_server_is_closed(other):
+            # Shut down: its database is closed too.
+            continue
         if names & _server_names(other):
             raise ValueError(
                 f"The database {_state_file(path)} is already open by a dashboard "
@@ -213,14 +235,14 @@ def _check_open_databases(own: FrozenSet[str]) -> None:
     ``-shm`` beside a database count too.
     """
     for other in _web_servers.values():
-        history = other.shot_history
-        if isinstance(history, SqliteShotHistory):
-            if own & _database_names(history.state_path):
-                raise ValueError(
-                    f"A state file of this machine is the database "
-                    f"{_state_file(history.state_path)} of an open dashboard, "
-                    "counting its -wal and -shm"
-                )
+        if _web_server_is_closed(other):
+            continue
+        if own & _server_database_names(other):
+            raise ValueError(
+                f"A state file of this machine is the database "
+                f"{_state_file(other.shot_history.state_path)} of an open "
+                "dashboard, counting its -wal and -shm"
+            )
 
 
 def _check_dashboard_off_files(sim) -> None:
@@ -230,7 +252,10 @@ def _check_dashboard_off_files(sim) -> None:
     """
     profile_path, tank_path, shot_path = _state_paths(sim)
     if storage_backend() == SQLITE:
-        _check_database_file(_state_names(profile_path, tank_path), _database_path(sim))
+        _check_database_file(
+            _state_names(profile_path, tank_path) | _calibration_claims(),
+            _database_path(sim),
+        )
     else:
         _check_saved_bag_file(sim)
         _check_open_databases(
@@ -253,8 +278,11 @@ def _check_saved_bag_file(sim) -> None:
         )
 
 
-def _shot_history_max():
-    """The JSON log's cap. SQLite keeps every shot and does not use it."""
+def _shot_history_max(backend: str = JSON) -> int:
+    """The JSON log's cap. SQLite keeps every shot: the setting is not read,
+    and the log gets the default, which it does not use."""
+    if backend != JSON:
+        return ShotHistory.MAX_SHOTS
     return int(os.environ.get("SHOT_HISTORY_MAX", ShotHistory.MAX_SHOTS))
 
 
@@ -268,17 +296,20 @@ def build_web_server(sim=False):
     run never opens the real profile, tank or shot history. A process gets
     one open server per set of state files: a second call returns the first,
     so two tank or shot-history writers never share a file. A second call
-    with a different STORAGE_BACKEND, WEB_HOST, WEB_PORT, SHOT_HISTORY_MAX,
-    REFERENCE_SHOTS_STATE, BEAN_BAGS_STATE, VISUALIZER_STATE or CHANNELING_*
-    threshold raises ``ValueError`` rather than quietly returning a server
-    without them. So does a reference, bean bags or Visualizer file that
-    shares a name with a state file, this server's or another open one's,
-    counting the ``.bak`` each store keeps beside its file: a write to one
-    would replace the other. With SQLite, the database and its ``-wal`` and
-    ``-shm`` count as state files, and the reference and bean bags files
-    are not used. A Visualizer file is not a calibration file of
-    this build or an earlier one either. Two dashboards may share a
-    Visualizer file: it is read on each use, never cached.
+    with a different STORAGE_BACKEND, WEB_HOST, WEB_PORT, SHOT_HISTORY_MAX
+    (read with JSON only), REFERENCE_SHOTS_STATE, BEAN_BAGS_STATE,
+    VISUALIZER_STATE or CHANNELING_* threshold raises ``ValueError`` rather
+    than quietly returning a server without them. So does a reference, bean
+    bags or Visualizer file that shares a name with a state file, this
+    server's or another open one's, counting the ``.bak`` each store keeps
+    beside its file: a write to one would replace the other. With SQLite,
+    the database and its ``-wal`` and ``-shm`` count as state files, and so
+    do the profile, tank and calibration files that must not be them. The
+    reference and bean bags files are not opened, but the Visualizer file
+    may not be one of the JSON files either: they are the way back. A
+    Visualizer file is not a calibration file of this build or an earlier
+    one either. Two dashboards may share a Visualizer file: it is read on
+    each use, never cached.
     Once that server's stores are closed (the app shut down), a call builds a
     new one.
     """
@@ -286,7 +317,7 @@ def build_web_server(sim=False):
     backend = storage_backend()
     host = os.environ.get("WEB_HOST", "0.0.0.0")
     port = int(os.environ.get("WEB_PORT", 8080))
-    max_shots = _shot_history_max()
+    max_shots = _shot_history_max(backend)
     channeling = channeling_from_env()
     profile_path, tank_path, shot_path = _state_paths(sim)
     reference_path = _reference_path(sim)
@@ -340,10 +371,16 @@ def build_web_server(sim=False):
             )
         return cached
     if db_path is not None:
-        # The shot log, references and bags are one database. No profile
-        # or tank file here, or in another open dashboard, may be it.
-        _check_database_file(_state_names(profile_path, tank_path), db_path)
-        own = _state_names(profile_path, tank_path) | _database_names(db_path)
+        # The shot log, references and bags are one database. No profile,
+        # tank or calibration file here, or in another open dashboard, may
+        # be it.
+        _check_database_file(
+            _state_names(profile_path, tank_path) | _calibration_claims(), db_path
+        )
+        # The JSON files stay reserved: they are the way back.
+        own = _state_names(
+            profile_path, tank_path, shot_path, reference_path, beans_path
+        ) | _database_names(db_path)
     else:
         # One writer per file: no name the reference or bean bags store
         # writes is a name another store writes, here or in another open
@@ -501,7 +538,8 @@ def _calibration_files() -> Tuple[Tuple[str, str], ...]:
 
 
 def _claim_calibration_files() -> None:
-    """Refuse calibration files an open dashboard keeps its account in.
+    """Refuse calibration files an open dashboard keeps its account or
+    database in.
 
     Called before the sensors open their files, on every real-machine
     build: with or without a dashboard, and when the dashboard is one
@@ -513,12 +551,19 @@ def _claim_calibration_files() -> None:
         if _web_server_is_closed(other):
             continue
         theirs = _state_names(other.visualizer.state_path)
+        database = _server_database_names(other)
         for variable, path in files:
             if _state_names(path) & theirs:
                 raise ValueError(
                     f"{variable} puts a calibration file at {_state_file(path)}, "
                     "the Visualizer file of an open dashboard, counting each "
                     "file's .bak"
+                )
+            if _state_names(path) & database:
+                raise ValueError(
+                    f"{variable} puts a calibration file at {_state_file(path)}, "
+                    "the database of an open dashboard, counting its -wal "
+                    "and -shm"
                 )
     _calibration_names.update(_state_names(*(path for _, path in files)))
 
@@ -555,9 +600,7 @@ def _server_names(server: StatusServer) -> FrozenSet[str]:
         server.shot_history.state_path,
         *(getattr(server, attribute).state_path for attribute, _ in _DASHBOARD_STORES),
     )
-    if isinstance(server.shot_history, SqliteShotHistory):
-        names |= _database_names(server.shot_history.state_path)
-    return names
+    return names | _server_database_names(server)
 
 
 def _server_backend(server: StatusServer) -> str:
@@ -837,11 +880,12 @@ def main(argv=None):
                 capacity_ml=_profile_capacity(profiles),
                 state_path=tank_path,
             )
+            backend = storage_backend()
             history = open_shot_history(
-                storage_backend(),
+                backend,
                 shot_path,
                 sim,
-                max_shots=_shot_history_max(),
+                max_shots=_shot_history_max(backend),
                 channeling=channeling_from_env(),
             )
             _link_saved_bag(history, sim)

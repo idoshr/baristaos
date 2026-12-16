@@ -14,7 +14,9 @@ The database runs in WAL mode with ``synchronous=NORMAL`` and a busy
 timeout, and it and its ``-wal`` and ``-shm`` files are mode 0600. Writes
 go through one connection and reads through another, each behind its own
 lock: Flask serves from several threads, and a status poll can read while
-a shot is written.
+a shot is written. Each commit is followed by a checkpoint, which syncs
+the WAL and the database file, so a write reported saved survives a power
+cut, as the JSON log's fsynced file does.
 
 Shots are kept for good. The log is not capped, so nothing falls off and
 nothing is added to ``retired_bags``. That table stays, and a tally in it
@@ -37,7 +39,7 @@ import sqlite3
 import threading
 from contextlib import contextmanager
 from datetime import date, timedelta
-from typing import Callable, Dict, Iterator, List, Optional, Sequence
+from typing import Callable, Iterator, Optional, Sequence
 
 from baristaos.bean_bags import FILE_VERSION as BEANS_FILE_VERSION
 from baristaos.bean_bags import RECENT_DOSES, BagSaveError, BeanBags
@@ -49,9 +51,11 @@ from baristaos.reference_shots import _parse as _parse_references
 from baristaos.shot_history import (
     _DETAIL_FIELDS,
     ShotHistory,
+    ShotSaveError,
     _bag_id,
     _clean_details,
     _empty_usage,
+    _local_day,
     _memory_from_disk,
     _newest,
     _parse_sample,
@@ -73,6 +77,8 @@ BUSY_TIMEOUT_MS = 5000
 FILE_MODE = 0o600
 # Ids per ``IN (...)`` query. Older SQLite builds allow 999 parameters.
 _CHUNK = 100
+# An INTEGER column holds a signed 64-bit value. A larger id is no row.
+_ID_RANGE = (-(2**63), 2**63 - 1)
 
 _SCHEMA = (
     """CREATE TABLE IF NOT EXISTS meta (
@@ -208,12 +214,26 @@ def _marks(count: int) -> str:
 
 
 def _create_private(path: str) -> None:
-    """Create the database file as 0600, or make an existing one 0600."""
-    fd = os.open(path, os.O_RDWR | os.O_CREAT, FILE_MODE)
+    """Create a missing database file as 0600. An existing file is left as it
+    is: its mode changes only once it is accepted as this release's database.
+    """
+    try:
+        fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_EXCL, FILE_MODE)
+    except FileExistsError:
+        return
     try:
         os.fchmod(fd, FILE_MODE)
     finally:
         os.close(fd)
+
+
+def _storable(shot_id) -> bool:
+    """Whether ``shot_id`` fits an INTEGER column. A larger one is no shot."""
+    return (
+        isinstance(shot_id, int)
+        and not isinstance(shot_id, bool)
+        and _ID_RANGE[0] <= shot_id <= _ID_RANGE[1]
+    )
 
 
 class Database:
@@ -223,19 +243,23 @@ class Database:
     :meth:`transaction` is the only way to write, and it either commits
     everything inside it or leaves the previous rows. Opening refuses a
     file that is not a database, or a database from a newer release,
-    without changing it.
+    without changing it, its mode included.
+
+    ``path`` is the configured name. A link is followed: SQLite keeps the
+    ``-wal`` and ``-shm`` beside the file it leads to, ``real_path``.
     """
 
     def __init__(self, path: str):
         self.path = expand_state_path(path)
+        self.real_path = os.path.realpath(self.path)
         self._write_lock = threading.Lock()
         self._read_lock = threading.Lock()
         self._closed = False
         writer = None
         reader = None
         try:
-            os.makedirs(os.path.dirname(self.path) or ".", exist_ok=True)
-            _create_private(self.path)
+            os.makedirs(os.path.dirname(self.real_path) or ".", exist_ok=True)
+            _create_private(self.real_path)
             writer = self._connect()
             self._prepare(writer)
             reader = self._connect()
@@ -263,7 +287,7 @@ class Database:
         # isolation_level=None: no implicit transactions. Writes open their
         # own with BEGIN IMMEDIATE in transaction().
         connection = sqlite3.connect(
-            self.path,
+            self.real_path,
             timeout=BUSY_TIMEOUT_MS / 1000,
             isolation_level=None,
             check_same_thread=False,
@@ -279,13 +303,19 @@ class Database:
         return connection
 
     def _prepare(self, connection: sqlite3.Connection) -> None:
-        """WAL mode, then the tables. A newer schema is refused, not changed."""
+        """WAL mode, then the tables. A newer schema is refused, not changed.
+
+        Reading the version is the first thing that touches the file, so a
+        file that is not a database is refused there. Only an accepted file
+        is made 0600, before anything is written to it.
+        """
         version = connection.execute("PRAGMA user_version").fetchone()[0]
         if version > SCHEMA_VERSION:
             raise StorageError(
                 f"The database {self.path} is from a newer release "
                 f"(schema {version}; this release reads {SCHEMA_VERSION})"
             )
+        self.secure_files()
         mode = connection.execute("PRAGMA journal_mode = WAL").fetchone()[0]
         if str(mode).lower() != "wal":
             raise StorageError(f"The database {self.path} cannot use WAL mode")
@@ -310,7 +340,7 @@ class Database:
         SQLite gives the ``-wal`` and ``-shm`` files the database's mode as
         it creates them. This makes sure of it.
         """
-        for name in database_names(self.path):
+        for name in database_names(self.real_path):
             try:
                 os.chmod(name, FILE_MODE)
             except FileNotFoundError:
@@ -318,7 +348,14 @@ class Database:
 
     @contextmanager
     def transaction(self) -> Iterator[sqlite3.Connection]:
-        """One write transaction. An error inside it leaves the previous rows."""
+        """One write transaction. An error inside it leaves the previous rows.
+
+        After the commit, a checkpoint syncs the WAL and copies it into the
+        database file: ``synchronous=NORMAL`` alone would leave the commit
+        in an unsynced WAL until the next automatic checkpoint, and a power
+        cut could take it. A failed checkpoint is reported; the commit
+        stands, and the next one syncs it.
+        """
         with self._write_lock:
             connection = self._writer
             connection.execute("BEGIN IMMEDIATE")
@@ -332,6 +369,10 @@ class Database:
                     except sqlite3.Error as error:
                         print(f"Could not roll back {self.path}: {error}")
                 raise
+            try:
+                connection.execute("PRAGMA wal_checkpoint(PASSIVE)").fetchall()
+            except sqlite3.Error as error:
+                print(f"Could not sync {self.path} to disk: {error}")
 
     @contextmanager
     def reading(self) -> Iterator[sqlite3.Connection]:
@@ -437,15 +478,17 @@ class SqliteShotHistory(ShotHistory):
         self._loaded = False
         self.before_upgrade: Optional[dict] = None
         # Shot id -> its summary, the same dicts as in _shots.
-        self._index: Dict[int, dict] = {}
+        self._index: dict[int, dict] = {}
         # Shot id -> its curve: the newest few, and any not written yet.
-        self._curves: Dict[int, list] = {}
+        self._curves: dict[int, list] = {}
         # Shot id -> volume_suspect and the channeling keys, as served.
-        self._derived: Dict[int, dict] = {}
+        self._derived: dict[int, dict] = {}
         # (generation, transaction) waiting for the writer, oldest first.
-        self._ops: List[tuple] = []
+        self._ops: list[tuple] = []
         # Generations dropped because they could never be written.
         self._dropped: set = set()
+        # The last bag usage read, served while the database cannot be read.
+        self._last_usage: tuple = ({}, None)
         super().__init__(
             state_path=database.path,
             max_shots=max_shots,
@@ -525,9 +568,9 @@ class SqliteShotHistory(ShotHistory):
         del shot["samples"]
         return shot
 
-    def _read_curves(self, ids: Sequence[int]) -> Dict[int, list]:
+    def _read_curves(self, ids: Sequence[int]) -> dict[int, list]:
         """Curves from ``samples_json``, a chunk of ids per query."""
-        curves: Dict[int, list] = {}
+        curves: dict[int, list] = {}
         for chunk in _chunks(ids):
             rows = self.database.read(
                 f"SELECT id, samples_json FROM shots WHERE id IN ({_marks(len(chunk))})",
@@ -553,7 +596,7 @@ class SqliteShotHistory(ShotHistory):
         )
         return derived
 
-    def _derive_all(self, picked: List[dict]) -> Dict[int, dict]:
+    def _derive_all(self, picked: list[dict]) -> dict[int, dict]:
         """The derived keys of ``picked``, read from curves only when needed.
 
         Call without ``_lock``. A curve not in memory is read from the
@@ -570,7 +613,7 @@ class SqliteShotHistory(ShotHistory):
                 for shot in picked
                 if shot["id"] not in known and shot["id"] in self._curves
             }
-        fresh: Dict[int, dict] = {}
+        fresh: dict[int, dict] = {}
         stored = []
         for shot in picked:
             if shot["id"] in known:
@@ -599,7 +642,7 @@ class SqliteShotHistory(ShotHistory):
             record, samples is not None, channeling, derived["volume_suspect"]
         )
 
-    def _summaries(self, picked: List[dict]) -> list:
+    def _summaries(self, picked: list[dict]) -> list:
         derived = self._derive_all(picked)
         return [self._present(shot, derived[shot["id"]], None) for shot in picked]
 
@@ -660,7 +703,7 @@ class SqliteShotHistory(ShotHistory):
 
         A reference whose shot is stored stays, whether or not that shot's
         curve is in memory. Only an id the database does not hold is left
-        out.
+        out, and so is one too large for any row.
         """
         wanted = set(shot_ids)
         with self._lock:
@@ -669,7 +712,9 @@ class SqliteShotHistory(ShotHistory):
                 for shot_id in wanted
                 if shot_id in self._index
             }
-        rest = sorted(shot_id for shot_id in wanted if shot_id not in found)
+        rest = sorted(
+            shot_id for shot_id in wanted if shot_id not in found and _storable(shot_id)
+        )
         for chunk in _chunks(rest):
             rows = self.database.read(
                 f"SELECT id, bean FROM shots WHERE id IN ({_marks(len(chunk))})", chunk
@@ -679,15 +724,28 @@ class SqliteShotHistory(ShotHistory):
         return found
 
     def bag_usage(self) -> tuple:
-        """Doses by bean bag, summed in SQL, plus any retired tally."""
+        """Doses by bean bag, summed in SQL, plus any retired tally.
+
+        The dose prefill comes from the same read, so the two always agree.
+        While the database cannot be read, the last usage read is served,
+        and the live status still answers.
+        """
         self._settle()
-        with self.database.reading() as connection:
-            retired = connection.execute(
-                "SELECT bag_id, dosed_g, dosed_shots, undosed_shots, "
-                "recent_doses_json FROM retired_bags"
-            ).fetchall()
-            totals = connection.execute(_BAG_TOTALS).fetchall()
-            recent = connection.execute(_BAG_RECENT, (RECENT_DOSES,)).fetchall()
+        try:
+            with self.database.reading() as connection:
+                retired = connection.execute(
+                    "SELECT bag_id, dosed_g, dosed_shots, undosed_shots, "
+                    "recent_doses_json FROM retired_bags"
+                ).fetchall()
+                totals = connection.execute(_BAG_TOTALS).fetchall()
+                recent = connection.execute(_BAG_RECENT, (RECENT_DOSES,)).fetchall()
+                prefill = connection.execute(
+                    "SELECT value FROM meta WHERE key = 'last_dose'"
+                ).fetchone()
+        except sqlite3.Error as error:
+            print(f"Could not read bag usage from {self.state_path}: {error}")
+            served, prefill_dose = self._last_usage
+            return {key: dict(value) for key, value in served.items()}, prefill_dose
         usage: dict = {}
         for bag_id, tally in _retired_from_disk(_retired_payload(retired)).items():
             usage[bag_id] = dict(tally, recent_doses=list(tally["recent_doses"]))
@@ -707,20 +765,39 @@ class SqliteShotHistory(ShotHistory):
                 entry["recent_doses"].append(dose)
         for entry in usage.values():
             entry["dosed_g"] = round(entry["dosed_g"], 1)
-        with self._lock:
-            return usage, self._last_dose
+        last_dose, _ = _memory_from_disk(
+            {"last_dose": prefill[0] if prefill else None, "last_bean": None}
+        )
+        self._last_usage = (
+            {key: dict(value) for key, value in usage.items()},
+            last_dose,
+        )
+        return usage, last_dose
 
     def totals_on_local_day(self, day_stamp) -> tuple:
         """Shots, reliable volume and suspect volume on one local day, in SQL.
 
         Only that day's curves are read, and only for a shot whose
-        ``volume_suspect`` is not known yet.
+        ``volume_suspect`` is not known yet. While a write is still queued
+        (a slow disk, or one that failed and waits for the next change),
+        the rows are behind memory: a re-stamp after a clock step may not
+        be in them yet. The totals then come from the summaries in memory,
+        as they do when the database cannot be read.
         """
         try:
             wanted = date(*(int(part) for part in tuple(day_stamp)[:3]))
         except (TypeError, ValueError):
             return 0, 0.0, 0.0
         self._settle()
+        if self._writes_pending():
+            return self._totals_in_memory(wanted)
+        try:
+            return self._totals_in_sql(wanted)
+        except sqlite3.Error as error:
+            print(f"Could not read today's shots from {self.state_path}: {error}")
+            return self._totals_in_memory(wanted)
+
+    def _totals_in_sql(self, wanted: date) -> tuple:
         params = (
             (wanted - timedelta(days=2)).isoformat(),
             (wanted + timedelta(days=3)).isoformat(),
@@ -740,6 +817,34 @@ class SqliteShotHistory(ShotHistory):
                 (*suspects, *suspects, *params),
             ).fetchone()
         return int(count), float(reliable), float(omitted)
+
+    def _totals_in_memory(self, wanted: date) -> tuple:
+        """The same totals from the summaries in memory, which every write
+        reaches first."""
+        stamp = (wanted.year, wanted.month, wanted.day)
+        with self._lock:
+            picked = [
+                dict(shot)
+                for shot in self._shots
+                if _local_day(shot.get("started_at", "")) == stamp
+            ]
+        try:
+            derived = self._derive_all(picked)
+        except sqlite3.Error as error:
+            print(f"Could not read today's curves from {self.state_path}: {error}")
+            derived = {}
+        reliable = omitted = 0.0
+        for shot in picked:
+            volume = float(shot["ml"])
+            if derived.get(shot["id"], {}).get("volume_suspect"):
+                omitted += volume
+            else:
+                reliable += volume
+        return len(picked), reliable, omitted
+
+    def _writes_pending(self) -> bool:
+        with self._cv:
+            return bool(self._ops)
 
     def _suspect_ids(self, connection: sqlite3.Connection, ids: list) -> list:
         """Which of ``ids`` have a suspect volume. Reads only unknown curves."""
@@ -810,7 +915,10 @@ class SqliteShotHistory(ShotHistory):
         """Replace the optional notes on one shot, in one transaction.
 
         The same rules as :meth:`ShotHistory.update`. The shot's five detail
-        columns and the remembered dose and bean are written together.
+        columns and the remembered dose and bean are written together. A
+        write that fails for now stays queued and is written with the next
+        change, as the JSON log's file is. One that can never succeed is
+        undone in memory and raises :class:`ShotSaveError`.
         """
         unknown = sorted(set(fields) - set(_DETAIL_FIELDS))
         if unknown:
@@ -820,6 +928,7 @@ class SqliteShotHistory(ShotHistory):
             shot = self._index.get(shot_id)
             if shot is None:
                 return None
+            before = (dict(shot), self._last_dose, self._last_bean)
             for key, value in cleaned.items():
                 if value is None:
                     shot.pop(key, None)
@@ -830,12 +939,32 @@ class SqliteShotHistory(ShotHistory):
             if cleaned.get("bean"):
                 self._last_bean = cleaned["bean"]
             details = tuple(shot.get(key) for key in _DETAIL_FIELDS)
-            self._enqueue_op(
+            generation = self._enqueue_op(
                 _update_details(shot_id, details, self._last_dose, self._last_bean)
             )
             picked = dict(shot)
         self.flush()
+        with self._cv:
+            dropped = generation in self._dropped
+        if dropped:
+            # The edit can never be written. Memory goes back to the stored
+            # details and prefill, so a restart shows what the page does.
+            self._undo_edit(shot_id, before)
+            raise ShotSaveError(f"Could not save shot {shot_id} to {self.state_path}")
         return self._full(picked)
+
+    def _undo_edit(self, shot_id: int, before: tuple) -> None:
+        details, last_dose, last_bean = before
+        with self._lock:
+            shot = self._index.get(shot_id)
+            if shot is not None:
+                for key in _DETAIL_FIELDS:
+                    if key in details:
+                        shot[key] = details[key]
+                    else:
+                        shot.pop(key, None)
+            self._last_dose = last_dose
+            self._last_bean = last_bean
 
     def _shift_unsynced(self, seconds: float) -> None:
         """Re-stamp unsynced shots in memory and in every stored row."""
@@ -884,11 +1013,22 @@ class SqliteShotHistory(ShotHistory):
         return status
 
     def close(self) -> None:
-        """Flush, stop the writer, and close the database."""
+        """Flush, stop the writer, and close the database.
+
+        The writer is told to stop even when the flush times out. The
+        database is closed here once the writer has stopped; a writer still
+        in a transaction closes it itself when it stops, and the timeout is
+        raised without waiting for it.
+        """
+        writer = self._writer
         try:
             super().close()
         finally:
-            self.database.close()
+            with self._cv:
+                self._stop = True
+                self._cv.notify_all()
+            if writer is None or not writer.is_alive():
+                self.database.close()
 
     def _enqueue_op(self, op: Callable[[sqlite3.Connection], None]) -> int:
         """Queue one transaction. Call with ``_lock`` held, as ``_enqueue``."""
@@ -906,6 +1046,15 @@ class SqliteShotHistory(ShotHistory):
         a full or failing disk is not retried in a loop. One that can never
         succeed is dropped so the rest still go.
         """
+        try:
+            self._write_batches()
+        finally:
+            with self._cv:
+                stopping = self._stop
+            if stopping:
+                self.database.close()
+
+    def _write_batches(self) -> None:
         while True:
             with self._cv:
                 while not self._stop and not self._has_new_ops():
@@ -973,9 +1122,12 @@ def _update_details(
     assignments = ", ".join(f"{key} = ?" for key in _DETAIL_FIELDS)
 
     def op(connection: sqlite3.Connection) -> None:
-        connection.execute(
+        cursor = connection.execute(
             f"UPDATE shots SET {assignments} WHERE id = ?", (*details, shot_id)
         )
+        if cursor.rowcount != 1:
+            # The shot's insert was dropped: no prefill from an edit of it.
+            raise sqlite3.IntegrityError(f"shot {shot_id} is not stored")
         _set_meta(connection, "last_dose", last_dose)
         _set_meta(connection, "last_bean", last_bean)
 

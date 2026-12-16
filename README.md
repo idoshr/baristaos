@@ -410,9 +410,14 @@ and it never reads, writes, renames or deletes the JSON files.
 The database runs in WAL mode (`synchronous=NORMAL`, a busy timeout), so
 the dashboard can read while a shot is written. It and its `-wal` and
 `-shm` files are mode `0600`. A shot is written once, as one transaction,
-when it is saved. A profile, tank or Visualizer file that would be the
-database, or its `-wal` or `-shm`, is refused at startup. `visualizer.json`
-is never stored in the database.
+when it is saved. Each commit is followed by a checkpoint that syncs it to
+the card, so a shot reported saved survives a power cut, as it does with
+the JSON files. A profile, tank, calibration or Visualizer file that would
+be the database, or its `-wal` or `-shm`, is refused at startup, and so is
+a Visualizer file that would be one of the JSON files kept for going back.
+A file at the database's path that is not a BaristaOS database, or one
+from a newer release, stops BaristaOS at startup and is left as it was.
+`visualizer.json` is never stored in the database.
 
 `MACHINE_PROFILE` chooses the machine. Leave it unset on a fresh
 install and the state is Machine not set: tank capacity is null and
@@ -785,7 +790,7 @@ when it is true.
 newest first, without curves) so the dashboard list updates on the poll it
 already does. While SQLite has no shots and the previous release's JSON
 files are still there, that block also has `before_upgrade`, with the
-`folder` they are in and the `setting` that switches back to them, for the
+`folders` they are in and the `setting` that switches back to them, for the
 empty history (see [Release notes](#release-notes)). `GET /api/shots` is
 that list on its own; `?limit=20` returns the newest 20 summaries and
 `count` is still the whole log. `?offset=20&limit=20` skips the newest 20

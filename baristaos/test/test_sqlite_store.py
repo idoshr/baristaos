@@ -15,7 +15,7 @@ from unittest import mock
 from baristaos import sqlite_store, storage
 from baristaos.bean_bags import BagSaveError, BeanBags
 from baristaos.reference_shots import ReferenceSaveError, ReferenceShots
-from baristaos.shot_history import ShotHistory
+from baristaos.shot_history import ShotHistory, ShotSaveError
 from baristaos.sqlite_store import (
     BUSY_TIMEOUT_MS,
     SCHEMA_VERSION,
@@ -24,6 +24,7 @@ from baristaos.sqlite_store import (
     SqliteReferenceShots,
     SqliteShotHistory,
     StorageError,
+    database_names,
 )
 from baristaos.test.test_channeling_guard import curve, drop_at
 from baristaos.visualizer import VisualizerSettings, credentials_from_body
@@ -236,15 +237,19 @@ class TestSchema(Scratch):
     def test_a_file_that_is_not_a_database_is_refused_and_left_alone(self):
         with open(self.path, "wb") as handle:
             handle.write(b"not a database, and not to be overwritten\n" * 50)
+        os.chmod(self.path, 0o644)
         with open(self.path, "rb") as handle:
             before = handle.read()
         with self.assertRaises(StorageError):
             Database(self.path)
         with open(self.path, "rb") as handle:
             self.assertEqual(handle.read(), before)
+        # Its mode too: only an accepted file is made 0600.
+        self.assertEqual(stat.S_IMODE(os.stat(self.path).st_mode), 0o644)
 
     def test_a_database_from_a_newer_release_is_refused_and_left_alone(self):
         self.execute("PRAGMA user_version = 99", "CREATE TABLE later (x)")
+        os.chmod(self.path, 0o644)
         with open(self.path, "rb") as handle:
             before = handle.read()
         with self.assertRaises(StorageError) as caught:
@@ -252,6 +257,23 @@ class TestSchema(Scratch):
         self.assertIn("newer release", str(caught.exception))
         with open(self.path, "rb") as handle:
             self.assertEqual(handle.read(), before)
+        self.assertEqual(stat.S_IMODE(os.stat(self.path).st_mode), 0o644)
+        for suffix in ("-wal", "-shm"):
+            self.assertFalse(os.path.exists(self.path + suffix), suffix)
+
+    def test_a_linked_database_keeps_its_wal_and_shm_beside_the_target(self):
+        target = os.path.join(self.dir, "elsewhere", "real.db")
+        os.makedirs(os.path.dirname(target))
+        os.symlink(target, self.path)
+        database = self.database()
+        history = self.sqlite_history(database)
+        record(history)
+        self.assertEqual(database.real_path, target)
+        for suffix in ("-wal", "-shm"):
+            self.assertTrue(os.path.exists(target + suffix), suffix)
+            self.assertFalse(os.path.exists(self.path + suffix), suffix)
+        for name in database_names(target):
+            self.assertEqual(stat.S_IMODE(os.stat(name).st_mode), 0o600, name)
 
     def test_the_visualizer_account_is_never_in_the_database(self):
         database = self.database()
@@ -406,6 +428,8 @@ class TestWrites(Scratch):
         self.assertEqual(len(inserts), 1)
         self.assertEqual(statements.count("BEGIN IMMEDIATE"), 1)
         self.assertEqual(statements.count("COMMIT"), 1)
+        # The commit is synced to disk before the shot counts as saved.
+        self.assertEqual(statements[-2:], ["COMMIT", "PRAGMA wal_checkpoint(PASSIVE)"])
         self.assertEqual(self.rows("SELECT COUNT(*) FROM shots"), [(1,)])
 
     def test_editing_a_shot_is_one_transaction(self):
@@ -416,7 +440,7 @@ class TestWrites(Scratch):
         database._writer.set_trace_callback(statements.append)
         history.update(1, {"dose": 18.0, "bean": "Kiambu", "rating": 5})
         self.assertEqual(statements[0], "BEGIN IMMEDIATE")
-        self.assertEqual(statements[-1], "COMMIT")
+        self.assertEqual(statements[-2:], ["COMMIT", "PRAGMA wal_checkpoint(PASSIVE)"])
         self.assertEqual(statements.count("BEGIN IMMEDIATE"), 1)
         self.assertTrue(any(sql.startswith("UPDATE shots") for sql in statements))
         self.assertEqual(
@@ -448,11 +472,18 @@ class TestWrites(Scratch):
             "CREATE TRIGGER refuse_refs BEFORE INSERT ON reference_settings "
             "BEGIN SELECT RAISE(ABORT, 'refused'); END",
         )
-        history.update(1, {"dose": 20.0, "bean": "Kiambu", "grind": None})
+        # The edit can never be written: it is refused and undone.
+        with self.assertRaises(ShotSaveError):
+            history.update(1, {"dose": 20.0, "bean": "Kiambu", "grind": None})
         self.assertEqual(
             self.rows("SELECT dose, bean, grind FROM shots WHERE id = 1"),
             [(18.0, None, "11")],
         )
+        live = history.get(1)
+        self.assertEqual((live["dose"], live["grind"]), (18.0, "11"))
+        self.assertNotIn("bean", live)
+        self.assertEqual(history.list_payload()["last_dose"], 18.0)
+        self.assertNotIn("last_bean", history.list_payload())
         self.assertEqual(history.wait_until_saved(1, 0.5), "saved")
         with self.assertRaises(BagSaveError):
             beans.edit(bag, {"weight_g": 500})
@@ -506,6 +537,76 @@ class TestWrites(Scratch):
         self.assertEqual(history.wait_until_saved(2, 2.0), "saved")
         self.assertEqual(history.wait_until_saved(1, 0.1), "failed")
         self.assertEqual(self.rows("SELECT id FROM shots"), [(2,)])
+
+    def test_an_edit_of_a_shot_that_was_never_stored_is_refused(self):
+        history = self.sqlite_history()
+        self.execute(
+            "CREATE TRIGGER refuse_one BEFORE INSERT ON shots WHEN NEW.id = 1 "
+            "BEGIN SELECT RAISE(ABORT, 'refused'); END"
+        )
+        record(history)
+        self.assertEqual(history.wait_until_saved(1, 0.5), "failed")
+        with self.assertRaises(ShotSaveError):
+            history.update(1, {"dose": 18.0, "bean": "Kiambu"})
+        # No prefill from a shot that is not stored, on disk or in memory.
+        self.assertEqual(self.rows("SELECT key FROM meta WHERE key LIKE 'last_%'"), [])
+        self.assertNotIn("dose", history.get(1))
+        self.assertNotIn("last_dose", history.list_payload())
+
+    def test_a_refused_edit_answers_503_and_the_page_keeps_the_saved_one(self):
+        history = self.sqlite_history()
+        record(history)
+        history.update(1, {"dose": 18.0})
+        self.execute(
+            "CREATE TRIGGER refuse_meta BEFORE INSERT ON meta "
+            "WHEN NEW.key = 'last_bean' BEGIN SELECT RAISE(ABORT, 'refused'); END"
+        )
+        client = self.server(history).app.test_client()
+        response = client.post(
+            "/api/shots/1", json={"dose": 20.0, "bean": "Kiambu"}, headers=HEADER
+        )
+        self.assertEqual(response.status_code, 503)
+        self.assertEqual(response.get_json(), {"error": "shot not saved"})
+        shown = client.get("/api/shots/1").get_json()
+        self.assertEqual(shown["dose"], 18.0)
+        self.assertNotIn("bean", shown)
+        # A plain edit goes through again once the disk takes it.
+        self.execute("DROP TRIGGER refuse_meta")
+        response = client.post("/api/shots/1", json={"dose": 19.0}, headers=HEADER)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(self.rows("SELECT dose FROM shots"), [(19.0,)])
+
+    def test_close_hands_a_stuck_writer_the_database_and_returns(self):
+        database = self.database()
+        history = self.sqlite_history(database)
+        real = database.transaction
+        entered = threading.Event()
+        release = threading.Event()
+
+        @contextmanager
+        def stuck():
+            entered.set()
+            release.wait(5.0)
+            with real() as connection:
+                yield connection
+
+        database.transaction = stuck
+        record(history, wait=False)
+        self.assertTrue(entered.wait(2.0))
+        history.flush = lambda timeout=5.0: ShotHistory.flush(history, 0.2)
+        started = time.monotonic()
+        with self.assertRaises(TimeoutError):
+            history.close()
+        self.assertLess(time.monotonic() - started, 1.5)
+        # Still the writer's: it is mid-transaction.
+        self.assertFalse(database.closed)
+        release.set()
+        deadline = time.monotonic() + 5.0
+        while not database.closed and time.monotonic() < deadline:
+            time.sleep(0.02)
+        self.assertTrue(database.closed)
+        # The shot it was writing was committed before it closed the file.
+        self.assertEqual(self.rows("SELECT COUNT(*) FROM shots"), [(1,)])
 
 
 class TestDerived(Scratch):
@@ -704,6 +805,87 @@ class TestTotalsAndBags(Scratch):
         self.assertEqual((count, reliable, omitted), (2, 36.0, 160.0))
 
 
+class TestWhileWritesWaitOrReadsFail(Scratch):
+    def failing_writes(self, database):
+        real = database.transaction
+        state = {"fail": True}
+
+        @contextmanager
+        def flaky():
+            if state["fail"]:
+                raise sqlite3.OperationalError("disk I/O error")
+            with real() as connection:
+                yield connection
+
+        database.transaction = flaky
+        return state
+
+    def test_today_counts_a_restamped_shot_while_its_write_waits(self):
+        database = self.database()
+        with mock.patch("baristaos.shot_history.clock_is_synced", return_value=False):
+            history = self.sqlite_history(database, now=lambda: 1000.0)
+            record(history)
+        today = time.localtime(NOW)[:3]
+        self.assertEqual(history.totals_on_local_day(today)[0], 0)
+        state = self.failing_writes(database)
+        # The clock steps to now: the re-stamp is queued, and fails for now.
+        history._shift_unsynced(NOW - 1000.0)
+        self.assertEqual(
+            self.rows("SELECT clock_synced FROM shots WHERE id = 1"), [(0,)]
+        )
+        count, reliable, omitted = history.totals_on_local_day(today)
+        self.assertEqual((count, reliable + omitted), (1, 36.0))
+        # Once it is written with the next change, SQL says the same.
+        state["fail"] = False
+        record(history)
+        history.flush()
+        self.assertEqual(
+            self.rows("SELECT clock_synced FROM shots WHERE id = 1"), [(1,)]
+        )
+        self.assertFalse(history._writes_pending())
+        self.assertEqual(history.totals_on_local_day(today)[:1], (1,))
+
+    def test_the_dose_prefill_is_read_with_the_usage(self):
+        database = self.database()
+        beans = SqliteBeanBags(database)
+        history = self.sqlite_history(database)
+        beans.add({"name": "Kiambu", "weight_g": 250})
+        history.link_bags(beans.active_id)
+        record(history)
+        history.update(1, {"dose": 18.0})
+        self.failing_writes(database)
+        # The 20 g edit is in memory, not yet in the rows the usage reads.
+        history.update(1, {"dose": 20.0})
+        usage, last_dose = history.bag_usage()
+        self.assertEqual(usage[1]["dosed_g"], 18.0)
+        self.assertEqual(last_dose, 18.0)
+
+    def test_status_still_answers_when_the_database_cannot_be_read(self):
+        database = self.database()
+        beans = SqliteBeanBags(database)
+        history = self.sqlite_history(database)
+        beans.add({"name": "Kiambu", "weight_g": 250})
+        history.link_bags(beans.active_id)
+        record(history)
+        history.update(1, {"dose": 18.0})
+        client = self.server(history, beans=beans).app.test_client()
+        self.assertEqual(client.get("/api/status").status_code, 200)
+        before = history.bag_usage()
+
+        @contextmanager
+        def unreadable():
+            raise sqlite3.OperationalError("disk I/O error")
+            yield  # pragma: no cover
+
+        database.reading = unreadable
+        # The last usage read is served, and the totals come from memory.
+        self.assertEqual(history.bag_usage(), before)
+        self.assertEqual(history.totals_on_local_day(time.localtime(NOW)[:3])[0], 1)
+        response = client.get("/api/status")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.get_json()["shots"]["count"], 1)
+
+
 class TestBackendSetting(Scratch):
     def test_sqlite_is_the_default_and_json_is_the_fallback(self):
         self.assertEqual(storage.storage_backend({}), "sqlite")
@@ -835,13 +1017,35 @@ class TestNothingImported(Scratch):
         self.assertEqual(shots["count"], 0)
         self.assertEqual(
             shots["before_upgrade"],
-            {"folder": "~/.baristaos", "setting": "STORAGE_BACKEND=json"},
+            {"folders": ["~/.baristaos"], "setting": "STORAGE_BACKEND=json"},
         )
         # /api/shots stays as it was.
         listed = server.app.test_client().get("/api/shots").get_json()
         self.assertEqual(listed, {"count": 0, "shots": []})
         record(stores.shot_history)
         self.assertNotIn("before_upgrade", server.status_payload()["shots"])
+
+    def test_the_note_names_each_folder_that_holds_an_old_file(self):
+        shots = os.path.join(self.dir, "shots", "shot_history.json")
+        refs = os.path.join(self.dir, "refs", "reference_shots.json")
+        beans = os.path.join(self.dir, "bags", "beans.json")
+        for folder in ("shots", "refs", "bags"):
+            os.makedirs(os.path.join(self.dir, folder))
+        # Only the bags file is left, in its own folder.
+        with open(beans + ".bak", "w") as handle:
+            handle.write("{}")
+        note = storage.before_upgrade_note(shots, refs, beans)
+        self.assertEqual(note["folders"], [os.path.dirname(beans)])
+        with open(shots, "w") as handle:
+            handle.write("{}")
+        note = storage.before_upgrade_note(shots, refs, beans)
+        self.assertEqual(
+            note["folders"], [os.path.dirname(shots), os.path.dirname(beans)]
+        )
+        # One folder is named once.
+        same = [os.path.join(self.dir, "shots", name) for name in ("a", "b")]
+        note = storage.before_upgrade_note(shots, *same)
+        self.assertEqual(note["folders"], [os.path.dirname(shots)])
 
     def test_no_old_files_no_note_and_never_on_json(self):
         paths = [
@@ -860,6 +1064,17 @@ class TestNothingImported(Scratch):
 
 
 class TestReferences(Scratch):
+    def test_an_id_no_row_can_hold_is_not_found(self):
+        history = self.sqlite_history()
+        record(history)
+        too_large = 2**63
+        self.assertEqual(history.beans_of([too_large, 1]), {1: None})
+        client = self.server(history).app.test_client()
+        for method in (client.post, client.delete):
+            response = method(f"/api/shots/{too_large}/reference", headers=HEADER)
+            self.assertEqual(response.status_code, 404, method)
+            self.assertEqual(response.get_json(), {"error": "shot not found"})
+
     def test_a_reference_to_a_stored_shot_not_in_memory_stays(self):
         database = self.database()
         history = self.sqlite_history(database)
@@ -953,6 +1168,74 @@ class TestClockStep(Scratch):
         )
 
 
+class _Workload:
+    """The threads of the concurrency test: one saves shots, the others
+    edit, read, change bags and references until it is done."""
+
+    SHOTS = 40
+
+    def __init__(self, test, history, references, beans, bag, client):
+        self.test = test
+        self.history = history
+        self.references = references
+        self.beans = beans
+        self.bag = bag
+        self.client = client
+        self.done = threading.Event()
+        self.errors: list = []
+        self.rounds = {name: 0 for name in self.WORKERS}
+
+    WORKERS = ("edit", "read", "read2", "bags", "refs")
+
+    def thread(self, name, start):
+        def run():
+            try:
+                start.wait()
+                if name == "commit":
+                    self.commit()
+                else:
+                    self.until_done(name)
+            except Exception as error:  # pragma: no cover - reported by the test
+                self.errors.append(error)
+            finally:
+                if name == "commit":
+                    self.done.set()
+
+        return threading.Thread(target=run, daemon=True)
+
+    def commit(self):
+        for _ in range(self.SHOTS):
+            record(self.history, plain_points(4.0), seconds=4.0, wait=False)
+
+    def until_done(self, name):
+        # At least one round each, and more while shots are saved.
+        step = getattr(self, name.rstrip("2"))
+        while True:
+            step(self.rounds[name] + 1)
+            self.rounds[name] += 1
+            if self.done.is_set():
+                return
+
+    def edit(self, index):
+        self.history.update(1, {"dose": 18.0 + index % 5, "note": f"n{index}"})
+
+    def read(self, index):
+        self.history.list_payload(limit=5, offset=1)
+        self.history.get(1)
+        self.history.totals_on_local_day(time.localtime(NOW)[:3])
+        self.test.assertEqual(self.client.get("/api/status").status_code, 200)
+        self.test.assertEqual(self.client.get("/api/shots/1").status_code, 200)
+
+    def bags(self, index):
+        self.beans.edit(self.bag, {"weight_g": 200 + index % 50})
+        self.history.bag_usage()
+
+    def refs(self, index):
+        self.references.set(1, None)
+        self.references.public(self.history.beans_of)
+        self.references.clear(1)
+
+
 class TestThreads(Scratch):
     def test_several_threads_read_and_write_at_once(self):
         database = self.database()
@@ -963,61 +1246,24 @@ class TestThreads(Scratch):
         bag = beans.add({"name": "Kiambu", "weight_g": 250})
         history.link_bags(beans.active_id)
         record(history)
-        errors = []
-        done = threading.Event()
-
-        def guarded(work):
-            def run():
-                try:
-                    work()
-                except Exception as error:  # pragma: no cover - reported below
-                    errors.append(error)
-
-            return run
-
-        def commit():
-            for _ in range(40):
-                record(history, plain_points(4.0), seconds=4.0, wait=False)
-            done.set()
-
-        def edit():
-            index = 0
-            while not done.is_set():
-                index += 1
-                history.update(1, {"dose": 18.0 + index % 5, "note": f"n{index}"})
-
-        def read():
-            client = server.app.test_client()
-            while not done.is_set():
-                history.list_payload(limit=5, offset=1)
-                history.get(1)
-                history.totals_on_local_day(time.localtime(NOW)[:3])
-                self.assertEqual(client.get("/api/status").status_code, 200)
-                self.assertEqual(client.get("/api/shots/1").status_code, 200)
-
-        def bags():
-            index = 0
-            while not done.is_set():
-                index += 1
-                beans.edit(bag, {"weight_g": 200 + index % 50})
-                history.bag_usage()
-
-        def refs():
-            while not done.is_set():
-                references.set(1, None)
-                references.public(history.beans_of)
-                references.clear(1)
-
-        threads = [
-            threading.Thread(target=guarded(work))
-            for work in (commit, edit, read, read, bags, refs)
-        ]
+        load = _Workload(
+            self, history, references, beans, bag, server.app.test_client()
+        )
+        names = load.WORKERS + ("commit",)
+        # Every thread starts together, so the work overlaps.
+        start = threading.Barrier(len(names), timeout=10)
+        threads = [load.thread(name, start) for name in names]
         for thread in threads:
             thread.start()
+        deadline = time.monotonic() + 60
         for thread in threads:
-            thread.join(60)
+            thread.join(max(deadline - time.monotonic(), 0))
+        load.done.set()
+        self.assertEqual([t for t in threads if t.is_alive()], [])
+        self.assertEqual(load.errors, [])
+        for name, count in load.rounds.items():
+            self.assertGreater(count, 0, name)
         history.flush()
-        self.assertEqual(errors, [])
         self.assertEqual(self.rows("PRAGMA integrity_check"), [("ok",)])
         self.assertEqual(self.rows("SELECT COUNT(*) FROM shots"), [(41,)])
         self.assertEqual(history.list_payload()["count"], 41)

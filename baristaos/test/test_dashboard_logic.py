@@ -3069,7 +3069,7 @@ class TestVisualizerPage:
 class TestHistoryUpgradeNote:
     """After the move to SQLite the empty history says where the old shots are."""
 
-    NOTE = {"folder": "~/.baristaos", "setting": "STORAGE_BACKEND=json"}
+    NOTE = {"folders": ["~/.baristaos"], "setting": "STORAGE_BACKEND=json"}
 
     def test_the_three_statements(self):
         lines = call("logic.historyUpgradeNote(%s)" % json.dumps(self.NOTE))
@@ -3085,8 +3085,23 @@ class TestHistoryUpgradeNote:
             re.search(r"\bpull", line, re.IGNORECASE) for line in lines
         ), lines
 
+    def test_each_folder_that_holds_an_old_file_is_named(self):
+        note = dict(self.NOTE, folders=["~/.baristaos", "/srv/bags"])
+        lines = call("logic.historyUpgradeNote(%s)" % json.dumps(note))
+        assert "in ~/.baristaos and /srv/bags, untouched." in lines[1]
+        note["folders"].append("/srv/refs")
+        lines = call("logic.historyUpgradeNote(%s)" % json.dumps(note))
+        assert "in ~/.baristaos, /srv/bags and /srv/refs, untouched." in lines[1]
+
     def test_nothing_without_old_files(self):
-        for value in ("null", "undefined", "{}", '{"setting": "STORAGE_BACKEND=json"}'):
+        for value in (
+            "null",
+            "undefined",
+            "{}",
+            '{"setting": "STORAGE_BACKEND=json"}',
+            '{"folders": []}',
+            '{"folder": "~/.baristaos"}',
+        ):
             assert call("logic.historyUpgradeNote(%s)" % value) is None
 
     def test_the_page_shows_it_in_the_empty_history(self):
@@ -3096,3 +3111,6 @@ class TestHistoryUpgradeNote:
         assert 'id="history-note"' in page
         assert "DashboardLogic.historyUpgradeNote(" in page
         assert "before_upgrade" in page
+        # A cached dashboard_logic.js from before the update has no note:
+        # the page checks for it rather than stop painting the status.
+        assert "typeof DashboardLogic.historyUpgradeNote !== 'function'" in page

@@ -681,7 +681,7 @@ for part in (serve.shot_history, serve.references, serve.beans):
     print("PATH", part.state_path)
 assert serve.shot_history._bag_source == serve.beans.active_id
 note = serve.shot_history.status_summary()["before_upgrade"]
-assert note == {"folder": "~/.baristaos", "setting": "STORAGE_BACKEND=json"}, note
+assert note == {"folders": ["~/.baristaos"], "setting": "STORAGE_BACKEND=json"}, note
 serve.shot_history.close()
 serve.tank.close()
 for sensor in devices:
@@ -872,6 +872,135 @@ print("one-database-ok")
             self.assertFalse((self.state / name).exists(), name)
         self.assertTrue((self.state / "baristaos.db").exists())
 
+    def test_no_calibration_file_is_the_database(self):
+        script = """
+import os
+
+import main
+from baristaos.state_home import expand_state_path
+
+database = expand_state_path("~/.baristaos/sim_baristaos.db")
+for web in ("true", "false"):
+    for suffix in ("", "-wal", "-shm"):
+        try:
+            main.build_from_env(
+                sim=True,
+                environ={"WEB_ENABLE": web, "FLOW_CALIBRATION_PATH": database + suffix},
+            )
+        except ValueError as error:
+            assert "calibration" in str(error), error
+        else:
+            raise AssertionError("the flow calibration was the database" + suffix)
+assert not os.path.exists(database), "the database was opened"
+# The other way round: a dashboard holds the database, then sensors are
+# built with a calibration file on it.
+devices, _, _, serve, _ = main.build_from_env(sim=True)
+for suffix in ("", "-wal"):
+    os.environ["FLOW_CALIBRATION_PATH"] = database + suffix
+    try:
+        main._claim_calibration_files()
+    except ValueError as error:
+        assert "database of an open dashboard" in str(error), error
+    else:
+        raise AssertionError("a calibration file took the open database")
+del os.environ["FLOW_CALIBRATION_PATH"]
+serve.shot_history.close()
+serve.tank.close()
+for sensor in devices:
+    stop = getattr(sensor, "stop", None)
+    if stop is not None:
+        stop()
+print("calibration-ok")
+"""
+        result = self._run(script, backend=None)
+        self.assertIn("calibration-ok", result.stdout)
+
+    def test_the_visualizer_file_is_never_a_json_file_kept_for_going_back(self):
+        script = """
+import os
+
+import main
+from baristaos.state_home import expand_state_path
+
+for name in (
+    "sim_shot_history.json",
+    "sim_shot_history.json.bak",
+    "sim_reference_shots.json",
+    "sim_beans.json.bak",
+):
+    path = expand_state_path("~/.baristaos/" + name)
+    try:
+        main.build_from_env(sim=True, environ={"VISUALIZER_STATE": path})
+    except ValueError as error:
+        assert "VISUALIZER_STATE" in str(error), error
+    else:
+        raise AssertionError("the Visualizer file was " + name)
+assert not os.path.exists(expand_state_path("~/.baristaos/sim_baristaos.db"))
+print("way-back-ok")
+"""
+        result = self._run(script, backend=None)
+        self.assertIn("way-back-ok", result.stdout)
+
+    def test_sqlite_does_not_read_shot_history_max(self):
+        script = """
+import main
+from baristaos.shot_history import ShotHistory
+
+devices, _, _, serve, _ = main.build_from_env(sim=True)
+assert serve.shot_history.max_shots == ShotHistory.MAX_SHOTS
+# Another value, or a bad one, is the same open dashboard.
+for value in ("7", "abc"):
+    _, _, _, again, _ = main.build_from_env(
+        sim=True, environ={"SHOT_HISTORY_MAX": value}
+    )
+    assert again is serve, value
+serve.shot_history.close()
+serve.tank.close()
+for sensor in devices:
+    stop = getattr(sensor, "stop", None)
+    if stop is not None:
+        stop()
+print("max-ok")
+"""
+        result = self._run(script, backend=None, SHOT_HISTORY_MAX="0")
+        self.assertIn("max-ok", result.stdout)
+
+    def test_a_shutdown_closes_the_database_and_a_rebuild_opens_it(self):
+        script = """
+import os
+
+from baristaos.app import BaristaOS
+
+histories = []
+
+def _shut_down(self, max_ticks=None, max_seconds=None):
+    # What run() does once its loop ends.
+    histories.append(self.shot_history)
+    self.shutdown()
+    return 0
+
+BaristaOS.run = _shut_down
+import main
+
+assert main.main(["--sim"]) == 0
+first = main.web_server
+assert main.main(["--sim"]) == 0
+assert main.web_server is not first, "the closed dashboard was reused"
+os.environ["WEB_ENABLE"] = "false"
+assert main.main(["--sim"]) == 0
+assert len(histories) == 3
+for history in histories:
+    assert history.closed, history
+    assert history.database.closed, history
+print("shutdown-ok")
+"""
+        result = self._run(script, backend=None)
+        self.assertIn("shutdown-ok", result.stdout)
+        self.assertEqual(
+            sorted(p.name for p in self.state.glob("sim_baristaos.db*")),
+            ["sim_baristaos.db"],
+        )
+
 
 class TestReferencePath(unittest.TestCase):
     def test_sim_has_its_own_file_and_the_variable_overrides_both(self):
@@ -939,6 +1068,22 @@ class TestDatabasePath(unittest.TestCase):
             frozenset({path, path + "-wal", path + "-shm"}),
         )
         self.assertEqual(main._database_names(None), frozenset())
+
+    def test_a_linked_database_counts_the_wal_and_shm_beside_its_target(self):
+        import main
+
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        folder = os.path.realpath(scratch.name)
+        os.mkdir(os.path.join(folder, "elsewhere"))
+        target = os.path.join(folder, "elsewhere", "real.db")
+        link = os.path.join(folder, "baristaos.db")
+        os.symlink(target, link)
+        names = main._database_names(link)
+        for name in (target, target + "-wal", target + "-shm"):
+            self.assertIn(name, names)
+        for name in (link + "-wal", link + "-shm"):
+            self.assertIn(name, names)
 
 
 class TestVisualizerPath(unittest.TestCase):

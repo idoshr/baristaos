@@ -464,10 +464,19 @@
 
   // The empty history right after the move to SQLite. The server sends
   // before_upgrade only while no shot is saved yet and the previous
-  // release's JSON files are still on the Pi: where they are, and the
-  // setting that switches back to them. Nothing is imported or restored.
+  // release's JSON files are still on the Pi: the folders they are in,
+  // and the setting that switches back to them. Nothing is imported or
+  // restored.
   function historyUpgradeNote(info) {
-    if (!info || typeof info.folder !== "string" || !info.folder) return null;
+    const folders =
+      info && Array.isArray(info.folders)
+        ? info.folders.filter((item) => typeof item === "string" && item)
+        : [];
+    if (!folders.length) return null;
+    const where =
+      folders.length === 1
+        ? folders[0]
+        : folders.slice(0, -1).join(", ") + " and " + folders[folders.length - 1];
     const setting =
       typeof info.setting === "string" && info.setting
         ? info.setting
@@ -475,7 +484,7 @@
     return [
       "After the upgrade, history starts empty.",
       "Your shots, reference shots and bean bags from before the upgrade are " +
-        "still in the old JSON files in " + info.folder + ", untouched.",
+        "still in the old JSON files in " + where + ", untouched.",
       "To see them again, set " + setting + " to switch back to the JSON " +
         "files: BaristaOS returns to the old data, and shots saved since the " +
         "upgrade won't show there. Or reinstall the previous release.",

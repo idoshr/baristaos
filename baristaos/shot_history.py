@@ -61,6 +61,14 @@ _PLAUSIBLE_WALL = 1_577_836_800.0
 _CLOCK_STEP_SECONDS = 30.0
 
 
+class ShotSaveError(RuntimeError):
+    """A change to a saved shot could not be written, and was undone.
+
+    Only the SQLite log raises it. The JSON log keeps the change in memory
+    and writes it with the whole file again on the next change.
+    """
+
+
 def clock_is_synced(wall: float) -> bool:
     """True when systemd has synced, or the clock is already past 2020.
 
@@ -736,7 +744,9 @@ class ShotHistory:
             self.flush()
         return stored
 
-    def _close_locked(self, seconds, ml, opened) -> Optional[dict]:
+    def _close_locked(
+        self, seconds: float, ml: float, opened: _OpenShot | None
+    ) -> Optional[dict]:
         """Finish the open curve into a new record. Call with ``_lock`` held.
 
         Takes the next id. Returns None, and keeps nothing, when nothing was

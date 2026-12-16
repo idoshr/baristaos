@@ -3061,7 +3061,12 @@ function renderRecent(block) {
   const recent = (block && block.recent) || [];
   const count = (block && block.count) || recent.length;
   // Empty right after the move to SQLite: say where the old shots are.
-  const upgradeNote = recent.length ? null : DashboardLogic.historyUpgradeNote(block && block.before_upgrade);
+  // Just after an update the page can run with the previous
+  // dashboard_logic.js from the cache, which has no historyUpgradeNote:
+  // no note then, rather than no status.
+  const upgradeNote = recent.length || typeof DashboardLogic.historyUpgradeNote !== 'function'
+    ? null
+    : DashboardLogic.historyUpgradeNote(block && block.before_upgrade);
   paintHistoryNote(upgradeNote);
   card.hidden = count === 0 && recent.length === 0 && !upgradeNote;
   const link = document.getElementById('all-shots');

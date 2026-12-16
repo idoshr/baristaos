@@ -16,7 +16,7 @@ from baristaos.bean_bags import BagError, BagNotFound, BagSaveError, BeanBags
 from baristaos.machine_profile import MachineProfileStore, ProfileError, global_settings
 from baristaos.machine_state import MachineStateClassifier
 from baristaos.reference_shots import ReferenceSaveError, ReferenceShots
-from baristaos.shot_history import ShotHistory
+from baristaos.shot_history import ShotHistory, ShotSaveError
 from baristaos.visualizer import (
     NoCurve,
     UploadError,
@@ -411,6 +411,10 @@ class StatusServer:
             shot = self.shot_history.update(shot_id, body)
         except ValueError as error:
             return jsonify({"error": str(error)}), 400
+        except ShotSaveError as error:
+            # The previous details stay in use, on disk and in memory.
+            print(error)
+            return jsonify({"error": "shot not saved"}), 503
         if shot is None:
             return jsonify({"error": "shot not found"}), 404
         return jsonify(shot)

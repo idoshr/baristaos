@@ -887,7 +887,12 @@ the account: `GET /api/visualizer` answers only `{"configured": true}` or
 Visualizer sends back has them taken out before it is shown.
 
 A simulated shot is not uploaded. A shot whose volume is suspect asks
-first, and its notes say the flow line may be wrong. Visualizer's own
+first, and its notes say the flow line may be wrong. A shot is uploaded
+only once it is saved in the shot file on the Pi, so Visualizer never
+keeps a shot the Pi could lose in a restart. A shot that has just
+finished waits up to 10 s for that write, which usually takes well under
+a second. If the write fails, the shot stays off Visualizer until the
+next shot or note is saved, and the file is still there to download. Visualizer's own
 limits come back as messages: a wrong password (401), an account that
 can't upload (403), a file it refused or the 30 shots a day limit (422),
 too many uploads (429), a timeout and no network. Visualizer matches an
@@ -936,9 +941,11 @@ file link: a shot can be lost in a restart before it reaches the disk,
 and its id then goes to the next shot, so a different `started_at` is
 refused (`shot_changed`) instead of sending or giving that one. What
 happened, **Try again** and the file link stay with the shot that was
-shared. A
-refusal before the upload answers `409`, a failed upload `502` (or `504`
-for a timeout), each with `error` and `reason`. `POST /api/visualizer` with
+shared. A refusal before the upload answers `409` (`not_saved` and
+`save_failed` when the shot isn't in the shot file yet), a failed upload
+`502` (or `504` for a timeout), each with `error` and `reason`. Each upload uses
+the account saved when it arrives, so a confirmation or **Try again**
+after a change uses the new one. `POST /api/visualizer` with
 `{"email", "password"}` or `{"token"}` saves the account, and `DELETE` on
 the same path removes it. The writes need the `X-Espresso-Dashboard: 1`
 header, and a save that isn't over HTTPS or from the Pi itself answers

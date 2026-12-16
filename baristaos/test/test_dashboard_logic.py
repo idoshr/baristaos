@@ -2771,6 +2771,10 @@ class TestVisualizerOutcome:
             "simulated": (409, True, False, False),
             "no_curve": (409, False, False, False),
             "shot_changed": (409, False, False, False),
+            # Still being written on the Pi: try again in a moment.
+            "not_saved": (409, True, False, True),
+            # The write failed: only the next change writes it again.
+            "save_failed": (409, True, False, False),
         }
         for reason, (status, file, settings, retry) in cases.items():
             outcome = self.outcome(

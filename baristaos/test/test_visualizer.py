@@ -24,6 +24,7 @@ import requests
 
 from baristaos import visualizer
 from baristaos.analog_sensor.pressure_analog_sensor import PressureAnalogSensor
+from baristaos.json_store import atomic_write_text as visualizer_atomic_write
 from baristaos.shot_history import ShotHistory
 from baristaos.test.test_status_server import FakeADC
 from baristaos.visualizer import (
@@ -1133,6 +1134,21 @@ class TestUploadRoute(ServerTestCase):
         self.assertNotIn("samples", sent)
         self.assertEqual(sent["app"]["data"]["settings"]["bean_type"], "Kiambu")
 
+    def test_a_second_try_uses_the_account_saved_now(self):
+        # A confirmation or Try again is a new request, and each one reads
+        # the account saved when it arrives.
+        self.save_account()
+        self.mock.answer(401)
+        self.assertEqual(self.post(76).status_code, 502)
+        self.assertEqual(
+            self.mock.requests[-1]["headers"]["Authorization"], f"Basic {BASIC}"
+        )
+        self.save_account({"token": TOKEN})
+        self.assertEqual(self.post(76).status_code, 200)
+        self.assertEqual(
+            self.mock.requests[-1]["headers"]["Authorization"], f"Bearer {TOKEN}"
+        )
+
     def test_an_empty_body_is_fine(self):
         self.save_account({"token": TOKEN})
         response = self.http.post("/api/shots/76/visualizer", headers=HEADER)
@@ -1259,6 +1275,123 @@ class TestUploadRoute(ServerTestCase):
             worker.join(10)
         self.assertFalse(worker.is_alive())
         self.assertEqual(answers[0].status_code, 200)
+
+
+class TestUploadWaitsForTheSave(ServerTestCase):
+    """A new shot goes to Visualizer only once it is in the file on the Pi."""
+
+    post = TestUploadRoute.post
+
+    def setUp(self):
+        super().setUp()
+        self.save_account()
+        self.server.VISUALIZER_SAVE_WAIT = 0.2
+        self.real_write = visualizer_atomic_write
+        self.gate = threading.Event()
+        self.gate.set()
+        self.failing = False
+        patcher = mock.patch(
+            "baristaos.shot_history.atomic_write_text", side_effect=self.write
+        )
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.addCleanup(self.gate.set)
+
+    def write(self, path, text):
+        self.assertTrue(self.gate.wait(10), "the writer was never let go")
+        if self.failing:
+            raise OSError("No space left on device")
+        self.real_write(path, text)
+
+    def new_shot(self, wait=False):
+        self.history.open()
+        for step in range(40):
+            self.history.sample(step * 0.25, 9.0, 1.1, 1.8)
+        return self.history.commit(10.0, 36.0, wait=wait)
+
+    def test_a_shot_still_being_written_is_not_sent_yet(self):
+        self.gate.clear()
+        shot = self.new_shot()
+        response = self.post(shot["id"], {"started_at": shot["started_at"]})
+        self.assertEqual(response.status_code, 409)
+        self.assertEqual(response.get_json()["reason"], "not_saved")
+        self.assertIn("Try again in a moment", response.get_json()["error"])
+        self.assertEqual(self.mock.requests, [])
+        # Once the write lands, the same request goes through.
+        self.gate.set()
+        response = self.post(shot["id"], {"started_at": shot["started_at"]})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(len(self.mock.requests), 1)
+
+    def test_the_upload_waits_for_a_write_that_lands_in_time(self):
+        self.server.VISUALIZER_SAVE_WAIT = 10.0
+        self.gate.clear()
+        shot = self.new_shot()
+        answers = []
+        worker = threading.Thread(
+            target=lambda: answers.append(
+                self.http.post(
+                    f"/api/shots/{shot['id']}/visualizer", json={}, headers=HEADER
+                )
+            )
+        )
+        worker.start()
+        try:
+            time.sleep(0.3)
+            # Still waiting, with nothing sent, and the log free meanwhile.
+            self.assertTrue(worker.is_alive())
+            self.assertEqual(self.mock.requests, [])
+            self.assertTrue(self.history._lock.acquire(timeout=0.5))
+            self.history._lock.release()
+        finally:
+            self.gate.set()
+            worker.join(10)
+        self.assertEqual(answers[0].status_code, 200)
+        on_disk = json.loads((self.tmp / "shots.json").read_text())
+        self.assertIn(shot["id"], [item["id"] for item in on_disk["shots"]])
+
+    def test_a_shot_whose_write_failed_stays_off_visualizer(self):
+        self.failing = True
+        with captured():
+            shot = self.new_shot(wait=True)
+        response = self.post(shot["id"])
+        self.assertEqual(response.status_code, 409)
+        self.assertEqual(response.get_json()["reason"], "save_failed")
+        self.assertIn("still there to download", response.get_json()["error"])
+        self.assertEqual(self.mock.requests, [])
+        self.assertEqual(
+            self.http.get(f"/api/shots/{shot['id']}/visualizer").status_code, 200
+        )
+        # The next write holds the whole log, so the shot can go after it.
+        self.failing = False
+        self.new_shot(wait=True)
+        self.assertEqual(self.post(shot["id"]).status_code, 200)
+
+    def test_a_start_time_that_moves_while_waiting_is_refused(self):
+        shot = self.new_shot(wait=True)
+        waited = self.history.wait_until_saved
+
+        def clock_step(shot_id, timeout):
+            with self.history._lock:
+                for item in self.history._shots:
+                    if item["id"] == shot_id:
+                        item["started_at"] = "2026-12-16T08:00:00+00:00"
+                        self.history._encoded.pop(shot_id, None)
+            return waited(shot_id, timeout)
+
+        self.history.wait_until_saved = clock_step
+        response = self.post(shot["id"], {"started_at": shot["started_at"]})
+        self.assertEqual(response.get_json()["reason"], "shot_changed")
+        self.assertEqual(self.mock.requests, [])
+
+    def test_refusals_that_need_no_wait_come_first(self):
+        self.gate.clear()
+        shot = self.new_shot()
+        self.http.delete("/api/visualizer", headers=HEADER)
+        started = time.monotonic()
+        response = self.post(shot["id"])
+        self.assertEqual(response.get_json()["reason"], "not_configured")
+        self.assertLess(time.monotonic() - started, 0.15)
 
 
 if __name__ == "__main__":

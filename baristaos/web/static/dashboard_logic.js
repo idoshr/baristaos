@@ -1735,7 +1735,10 @@
         url: null, offerFile: true, offerSettings: true, retry: false,
       };
     }
-    const again = ["timeout", "network", "rate_limited", "upstream"].indexOf(reason) >= 0;
+    // not_saved: the shot is still being written on the Pi, so a moment
+    // later it can go. save_failed waits for the next change to the history.
+    const again = ["timeout", "network", "rate_limited", "upstream", "not_saved"]
+      .indexOf(reason) >= 0;
     // shot_changed: the id is another shot's now, so its file is too.
     return {
       kind: "error",

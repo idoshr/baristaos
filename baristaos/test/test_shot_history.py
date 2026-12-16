@@ -6,6 +6,7 @@ import unittest
 from datetime import datetime, timedelta
 from unittest import mock
 
+from baristaos.json_store import atomic_write_text
 from baristaos.machine_state import MachineStateClassifier
 from baristaos.shot_history import DEFAULT_STATE_PATH, ShotHistory
 from baristaos.water_tank import WaterTank
@@ -290,7 +291,7 @@ class TestShotHistory(unittest.TestCase):
                     if not editor.is_alive() and not saved_dose.is_set():
                         editor.start()
                         saved_dose.wait(0.3)
-                    queue(payload)
+                    return queue(payload)
 
                 history._enqueue = enqueue
                 second = history.commit(2.0, 15.0)
@@ -748,6 +749,114 @@ class TestShotNotes(unittest.TestCase):
         self.assertEqual(status["shots"]["last_bean"], "Kenya")
         self.assertNotIn("dose", self.history.get(first["id"]))
         self.assertNotIn("dose", self.history.get(second["id"]))
+
+
+class TestSavedBeforeSharing(unittest.TestCase):
+    """wait_until_saved: a shot leaves the Pi only once it is in the file."""
+
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.path = os.path.join(directory.name, "shots.json")
+        self.real_write = atomic_write_text
+        self.gate = threading.Event()
+        self.gate.set()
+        self.failing = False
+        patcher = mock.patch(
+            "baristaos.shot_history.atomic_write_text", side_effect=self.write
+        )
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def write(self, path, text):
+        self.assertTrue(self.gate.wait(10), "the writer was never let go")
+        if self.failing:
+            raise OSError("No space left on device")
+        self.real_write(path, text)
+
+    def history(self, **kwargs):
+        history = ShotHistory(
+            state_path=self.path, now=lambda: 1_700_000_000.0, **kwargs
+        )
+        self.addCleanup(self.close, history)
+        return history
+
+    def close(self, history):
+        self.gate.set()
+        history.close()
+
+    def pull(self, history, wait=False):
+        history.open()
+        for step in range(9):
+            history.sample(step * 0.25, 9.0, 1.1, 1.4)
+        return history.commit(2.0, 20.0, wait=wait)
+
+    def test_a_shot_still_being_written_waits_and_is_then_saved(self):
+        history = self.history()
+        self.gate.clear()
+        shot = self.pull(history)
+        self.assertEqual(history.wait_until_saved(shot["id"], 0.05), "pending")
+        answers = []
+        waiter = threading.Thread(
+            target=lambda: answers.append(history.wait_until_saved(shot["id"], 10))
+        )
+        waiter.start()
+        # Waiting holds only the writer's condition: the render loop and
+        # every other reader can still take the log's lock.
+        self.assertTrue(history._lock.acquire(timeout=1))
+        history._lock.release()
+        self.assertEqual(len(history.list_payload()["shots"]), 1)
+        self.gate.set()
+        waiter.join(10)
+        self.assertEqual(answers, ["saved"])
+        with open(self.path, encoding="utf-8") as handle:
+            on_disk = json.load(handle)
+        self.assertEqual([item["id"] for item in on_disk["shots"]], [shot["id"]])
+
+    def test_a_failed_write_is_failed_until_a_later_write_holds_the_shot(self):
+        history = self.history()
+        self.failing = True
+        with mock.patch("builtins.print"):
+            first = self.pull(history, wait=True)
+        self.assertEqual(history.wait_until_saved(first["id"], 0.05), "failed")
+        self.assertFalse(os.path.exists(self.path))
+        # The next write holds the whole log, so the first shot with it.
+        self.failing = False
+        second = self.pull(history, wait=True)
+        self.assertEqual(history.wait_until_saved(first["id"], 0.05), "saved")
+        self.assertEqual(history.wait_until_saved(second["id"], 0.05), "saved")
+
+    def test_a_failed_write_with_another_on_its_way_still_waits(self):
+        history = self.history()
+        self.failing = True
+        with mock.patch("builtins.print"):
+            first = self.pull(history, wait=True)
+        self.failing = False
+        self.gate.clear()
+        second = self.pull(history)
+        self.assertEqual(history.wait_until_saved(first["id"], 0.05), "pending")
+        self.gate.set()
+        self.assertEqual(history.wait_until_saved(first["id"], 10), "saved")
+        self.assertEqual(history.wait_until_saved(second["id"], 10), "saved")
+
+    def test_a_shot_read_from_the_file_is_saved(self):
+        history = self.history()
+        shot = self.pull(history, wait=True)
+        history.close()
+        again = self.history()
+        self.assertEqual(again.get(shot["id"])["started_at"], shot["started_at"])
+        self.gate.clear()
+        self.assertEqual(again.wait_until_saved(shot["id"], 0), "saved")
+
+    def test_with_no_file_there_is_nothing_to_wait_for(self):
+        history = ShotHistory(state_path=None, now=lambda: 1_700_000_000.0)
+        shot = self.pull(history)
+        self.assertEqual(history.wait_until_saved(shot["id"], 0), "saved")
+
+    def test_shots_that_fall_off_the_log_are_forgotten(self):
+        history = self.history(max_shots=2)
+        shots = [self.pull(history, wait=True) for _ in range(4)]
+        self.assertEqual(sorted(history._queued_in), [shots[2]["id"], shots[3]["id"]])
 
 
 if __name__ == "__main__":

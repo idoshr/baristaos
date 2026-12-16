@@ -91,6 +91,9 @@ class StatusServer:
     # How many saved shots the status payload carries. Curves stay on
     # GET /api/shots/<id> so the one-second poll stays small.
     RECENT_SHOTS = 12
+    # How long an upload waits for a new shot to reach the file on disk
+    # before it answers not_saved. Visualizer then waits its own 20 s at most.
+    VISUALIZER_SAVE_WAIT = 10.0
 
     def __init__(
         self,
@@ -610,19 +613,10 @@ class StatusServer:
         """
         if request.headers.get("X-Espresso-Dashboard") != "1":
             return jsonify({"error": "missing dashboard header"}), 403
-        body = request.get_json(silent=True) if request.get_data() else {}
-        if not isinstance(body, dict):
-            return jsonify({"error": "expected an object"}), 400
-        extra = set(body) - {"confirm_suspect", "started_at"}
-        if extra:
-            names = ", ".join(sorted(str(name) for name in extra))
-            return jsonify({"error": f"unknown fields: {names}"}), 400
-        confirmed = body.get("confirm_suspect", False)
-        if not isinstance(confirmed, bool):
-            return jsonify({"error": "confirm_suspect must be true or false"}), 400
-        seen = body.get("started_at")
-        if seen is not None and not isinstance(seen, str):
-            return jsonify({"error": "started_at must be a string"}), 400
+        asked = _upload_request()
+        if isinstance(asked, str):
+            return jsonify({"error": asked}), 400
+        confirmed, seen = asked
         shot = self.shot_history.get(shot_id)
         if shot is None:
             return jsonify({"error": "shot not found"}), 404
@@ -643,6 +637,9 @@ class StatusServer:
         # Asked only once the shot could be sent at all.
         if shot.get("volume_suspect") is True and not confirmed:
             return _visualizer_refusal("volume_suspect")
+        unsaved = self._unsaved_refusal(shot)
+        if unsaved is not None:
+            return unsaved
         try:
             result = self.visualizer_client.upload(payload, credentials)
         except UploadError as error:
@@ -652,6 +649,29 @@ class StatusServer:
             return jsonify({"error": error.message, "reason": error.reason}), status
         print(f"Uploaded shot {shot_id} to Visualizer")
         return jsonify(result.public())
+
+    def _unsaved_refusal(self, shot: dict):
+        """The refusal for a shot not yet in the file on the Pi, or None.
+
+        Visualizer keeps what it is sent, so a shot goes only once it is in
+        the file: one the Pi then loses in a restart is never left on
+        Visualizer alone. A new shot's write is usually done well within a
+        second. This waits on the history's writer, never on a lock the
+        render loop takes.
+        """
+        saved = self.shot_history.wait_until_saved(
+            shot["id"], self.VISUALIZER_SAVE_WAIT
+        )
+        if saved == "failed":
+            return _visualizer_refusal("save_failed")
+        if saved != "saved":
+            return _visualizer_refusal("not_saved")
+        # A clock step can move the start time while this waited. The file
+        # was made from the record before it, so the page reads it afresh.
+        again = self.shot_history.get(shot["id"])
+        if again is None or again.get("started_at") != shot.get("started_at"):
+            return _visualizer_refusal("shot_changed")
+        return None
 
     def _machine_profiles(self):
         """Built-in models plus the saved custom values."""
@@ -1180,7 +1200,35 @@ _VISUALIZER_REFUSALS = {
         "This shot changed on the machine since the page showed it. Open it "
         "again from the list, then share it.",
     ),
+    "not_saved": (
+        409,
+        "This shot is still being saved on the machine, so it isn't on "
+        "Visualizer yet. Try again in a moment.",
+    ),
+    "save_failed": (
+        409,
+        "The machine couldn't save this shot to its storage, so it stays off "
+        "Visualizer for now. Saving the next shot or a note tries again. The "
+        "file is still there to download.",
+    ),
 }
+
+
+def _upload_request():
+    """(confirm_suspect, started_at) from an upload's body, or what is wrong."""
+    body = request.get_json(silent=True) if request.get_data() else {}
+    if not isinstance(body, dict):
+        return "expected an object"
+    extra = set(body) - {"confirm_suspect", "started_at"}
+    if extra:
+        return "unknown fields: " + ", ".join(sorted(str(name) for name in extra))
+    confirmed = body.get("confirm_suspect", False)
+    if not isinstance(confirmed, bool):
+        return "confirm_suspect must be true or false"
+    seen = body.get("started_at")
+    if seen is not None and not isinstance(seen, str):
+        return "started_at must be a string"
+    return confirmed, seen
 
 
 def _visualizer_refusal(reason: str):

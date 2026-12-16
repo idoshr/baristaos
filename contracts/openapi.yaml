@@ -333,7 +333,10 @@ paths:
         saved when the request arrives. Simulated shots are refused. A shot whose volume is
         suspect needs confirm_suspect. The dashboard sends the started_at it
         showed, so a newer shot that took the id after a restart is never
-        sent in its place.
+        sent in its place. A shot is sent only once it is in the shot file
+        on the Pi, so Visualizer never keeps a shot the Pi could lose in a
+        restart: the request waits up to 10 s for a new shot's write, then
+        answers not_saved, or save_failed when the write failed.
       parameters:
         - $ref: "#/components/parameters/DashboardHeader"
       requestBody:
@@ -471,8 +474,11 @@ components:
       description: >-
         Nothing was sent to Visualizer. reason says why: no account is saved
         (not_configured), the shot is simulated, its volume is suspect and
-        confirm_suspect was not sent, it has no curve (no_curve), or its
-        started_at is not the one sent (shot_changed).
+        confirm_suspect was not sent, it has no curve (no_curve), its
+        started_at is not the one sent (shot_changed), it is still being
+        written to the shot file on the Pi (not_saved, try again in a
+        moment), or that write failed (save_failed, written again with the
+        next change to the history).
       content:
         application/json:
           schema:
@@ -857,6 +863,8 @@ components:
             - volume_suspect
             - no_curve
             - shot_changed
+            - not_saved
+            - save_failed
             - auth
             - forbidden
             - daily_limit

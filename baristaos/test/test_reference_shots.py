@@ -15,6 +15,7 @@ from baristaos.reference_shots import (
     ReferenceSaveError,
     ReferenceShots,
     bean_key,
+    saved_shot_ids,
 )
 from baristaos.shot_history import ShotHistory
 from baristaos.water_tank import WaterTank
@@ -204,6 +205,24 @@ class TestReferenceStore(unittest.TestCase):
         self.assertEqual(write.call_count, 1)
         self.assertEqual(public["beans"], {"kenya": 76})
         self.assertEqual(self._disk()["beans"], {"kenya": 76})
+
+    def test_the_saved_ids_are_read_without_touching_the_file(self):
+        self.assertEqual(saved_shot_ids(None), set())
+        self.assertEqual(saved_shot_ids(self.path), set())
+        store = ReferenceShots(state_path=self.path)
+        store.set(76, "Kenya")
+        store.set(78, None)
+        # The .bak holds the earlier write; both files count.
+        store.set(80, "Kenya")
+        self.assertEqual(saved_shot_ids(self.path), {76, 78, 80})
+        with open(self.path, "w", encoding="utf-8") as handle:
+            handle.write("{not json")
+        self.assertEqual(saved_shot_ids(self.path), {76, 78})
+        with open(self.path, encoding="utf-8") as handle:
+            self.assertEqual(handle.read(), "{not json")
+        self.assertEqual(
+            [name for name in os.listdir(self.directory) if ".corrupt-" in name], []
+        )
 
     def test_a_reference_whose_bean_changed_is_cleared(self):
         store = ReferenceShots(state_path=self.path)

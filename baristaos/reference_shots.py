@@ -100,6 +100,27 @@ def _parse(payload) -> dict:
     }
 
 
+def saved_shot_ids(state_path: Optional[str]) -> set:
+    """Every shot id the reference file or its ``.bak`` names, read only.
+
+    For a run without the dashboard, which does not own the file: nothing
+    is moved aside or written, and a file that cannot be read names none.
+    """
+    path = expand_state_path(state_path) if state_path else None
+    ids: set = set()
+    if not path:
+        return ids
+    for name in (path, path + ".bak"):
+        try:
+            loaded = _parse(load_json(name))
+        except (OSError, ValueError, TypeError):
+            continue
+        ids.update(loaded["beans"].values())
+        if loaded["default"] is not None:
+            ids.add(loaded["default"])
+    return ids
+
+
 class ReferenceShots:
     """Reference shot ids by bean, the default reference, and the live setting.
 

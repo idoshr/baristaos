@@ -462,6 +462,26 @@
     };
   }
 
+  // The empty history right after the move to SQLite. The server sends
+  // before_upgrade only while no shot is saved yet and the previous
+  // release's JSON files are still on the Pi: where they are, and the
+  // setting that switches back to them. Nothing is imported or restored.
+  function historyUpgradeNote(info) {
+    if (!info || typeof info.folder !== "string" || !info.folder) return null;
+    const setting =
+      typeof info.setting === "string" && info.setting
+        ? info.setting
+        : "STORAGE_BACKEND=json";
+    return [
+      "After the upgrade, history starts empty.",
+      "Your shots, reference shots and bean bags from before the upgrade are " +
+        "still in the old JSON files in " + info.folder + ", untouched.",
+      "To see them again, set " + setting + " to switch back to the JSON " +
+        "files: BaristaOS returns to the old data, and shots saved since the " +
+        "upgrade won't show there. Or reinstall the previous release.",
+    ];
+  }
+
   // About 9 px bars with 4 px gaps. Extra samples are grouped so the
   // row stays that wide instead of turning into hairlines.
   function flowBars(values, width) {
@@ -1894,6 +1914,7 @@
     lastShotLine: lastShotLine,
     recentRowsThatFit: recentRowsThatFit,
     allShotsLink: allShotsLink,
+    historyUpgradeNote: historyUpgradeNote,
     flowBars: flowBars,
     staleTagText: staleTagText,
     offlineMessage: offlineMessage,

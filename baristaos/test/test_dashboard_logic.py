@@ -3064,3 +3064,35 @@ class TestVisualizerPage:
             "async function removeVisualizerAccount(",
         ):
             assert "visualizerRead += 1;" in self._function(name)
+
+
+class TestHistoryUpgradeNote:
+    """After the move to SQLite the empty history says where the old shots are."""
+
+    NOTE = {"folder": "~/.baristaos", "setting": "STORAGE_BACKEND=json"}
+
+    def test_the_three_statements(self):
+        lines = call("logic.historyUpgradeNote(%s)" % json.dumps(self.NOTE))
+        assert lines[0] == "After the upgrade, history starts empty."
+        assert "shots, reference shots and bean bags" in lines[1]
+        assert "~/.baristaos" in lines[1]
+        assert "untouched" in lines[1]
+        assert "STORAGE_BACKEND=json" in lines[2]
+        assert "won't show there" in lines[2]
+        assert "reinstall the previous release" in lines[2]
+        assert len(lines) == 3
+        assert not any(
+            re.search(r"\bpull", line, re.IGNORECASE) for line in lines
+        ), lines
+
+    def test_nothing_without_old_files(self):
+        for value in ("null", "undefined", "{}", '{"setting": "STORAGE_BACKEND=json"}'):
+            assert call("logic.historyUpgradeNote(%s)" % value) is None
+
+    def test_the_page_shows_it_in_the_empty_history(self):
+        page = (
+            Path(__file__).resolve().parents[1] / "web" / "static" / "index.html"
+        ).read_text(encoding="utf-8")
+        assert 'id="history-note"' in page
+        assert "DashboardLogic.historyUpgradeNote(" in page
+        assert "before_upgrade" in page

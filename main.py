@@ -11,17 +11,24 @@ from baristaos.analog_sensor.pressure_analog_sensor import (
 from baristaos.analog_sensor.water_flow_sensor import WaterFlowAnalogSensor
 from baristaos.app import BaristaOS
 from baristaos.bean_bags import DEFAULT_STATE_PATH as DEFAULT_BEANS_PATH
-from baristaos.bean_bags import BeanBags
 from baristaos.channeling_guard import thresholds_from_env as channeling_from_env
 from baristaos.flow_calibration import calibration_path, load_pulses_per_liter
 from baristaos.machine_profile import DEFAULT_STATE_PATH as DEFAULT_MACHINE_PROFILE_PATH
 from baristaos.machine_profile import MachineProfileStore
 from baristaos.machine_state import MachineStateClassifier
 from baristaos.reference_shots import DEFAULT_STATE_PATH as DEFAULT_REFERENCE_PATH
-from baristaos.reference_shots import ReferenceShots
 from baristaos.shot_history import DEFAULT_STATE_PATH as DEFAULT_SHOT_HISTORY_PATH
 from baristaos.shot_history import ShotHistory
+from baristaos.sqlite_store import SqliteShotHistory, database_names
 from baristaos.state_home import expand_state_path
+from baristaos.storage import (
+    SQLITE,
+    database_path,
+    open_shot_history,
+    open_stores,
+    saved_bag_source,
+    storage_backend,
+)
 from baristaos.utils import strtobool
 from baristaos.visualizer import DEFAULT_STATE_PATH as DEFAULT_VISUALIZER_PATH
 from baristaos.visualizer import VisualizerSettings
@@ -148,10 +155,87 @@ def _link_saved_bag(history, sim):
     """Link new shots to the bag chosen on the dashboard, while it is off.
 
     Read only: with the dashboard off nothing changes the bags. The shots
-    still count against the bag once the dashboard is back. The path was
-    checked by ``_check_saved_bag_file`` before anything was opened.
+    still count against the bag once the dashboard is back. With SQLite the
+    bags are in the database; with JSON the path was checked by
+    ``_check_saved_bag_file`` before anything was opened.
     """
-    history.link_bags(BeanBags(state_path=_beans_path(sim)).active_id)
+    history.link_bags(saved_bag_source(history, _beans_path(sim)))
+
+
+def _database_path(sim) -> str:
+    """The SQLite database: in the shot history file's folder."""
+    return database_path(_state_paths(sim)[2], sim)
+
+
+def _database_names(path: Optional[str]) -> FrozenSet[str]:
+    """Every name the database on ``path`` uses: the file, ``-wal`` and ``-shm``.
+
+    Resolved the way ``_state_names`` resolves a store's file.
+    """
+    names = set()
+    if path:
+        for name in database_names(expand_state_path(path)):
+            names.add(os.path.realpath(name))
+            folder, entry = os.path.split(name)
+            names.add(os.path.join(os.path.realpath(folder), entry))
+    return frozenset(names)
+
+
+def _check_database_file(own: FrozenSet[str], path: str) -> None:
+    """Refuse a database that is a state file, here or in an open dashboard.
+
+    ``own`` is every name this machine's profile and tank write. The
+    database is in the shot history's folder, so a profile or tank file
+    there named like it, or like its ``-wal`` or ``-shm``, would be written
+    over. Another open dashboard's database or files are refused the same
+    way: one writer per file.
+    """
+    names = _database_names(path)
+    if names & own:
+        raise ValueError(
+            f"The database {_state_file(path)} (SHOT_HISTORY_STATE's folder) is "
+            "also a state file of this machine, counting its -wal and -shm "
+            "and each file's .bak"
+        )
+    for other in _web_servers.values():
+        if names & _server_names(other):
+            raise ValueError(
+                f"The database {_state_file(path)} is already open by a dashboard "
+                "on other state files"
+            )
+    _check_open_databases(own)
+
+
+def _check_open_databases(own: FrozenSet[str]) -> None:
+    """Refuse a state file that is an open dashboard's database.
+
+    ``own`` is every name this machine's stores write. The ``-wal`` and
+    ``-shm`` beside a database count too.
+    """
+    for other in _web_servers.values():
+        history = other.shot_history
+        if isinstance(history, SqliteShotHistory):
+            if own & _database_names(history.state_path):
+                raise ValueError(
+                    f"A state file of this machine is the database "
+                    f"{_state_file(history.state_path)} of an open dashboard, "
+                    "counting its -wal and -shm"
+                )
+
+
+def _check_dashboard_off_files(sim) -> None:
+    """Check the files a machine without the dashboard opens, before any opens.
+
+    Also refuses a bad ``STORAGE_BACKEND``.
+    """
+    profile_path, tank_path, shot_path = _state_paths(sim)
+    if storage_backend() == SQLITE:
+        _check_database_file(_state_names(profile_path, tank_path), _database_path(sim))
+    else:
+        _check_saved_bag_file(sim)
+        _check_open_databases(
+            _state_names(profile_path, tank_path, shot_path, _beans_path(sim))
+        )
 
 
 def _check_saved_bag_file(sim) -> None:
@@ -170,6 +254,7 @@ def _check_saved_bag_file(sim) -> None:
 
 
 def _shot_history_max():
+    """The JSON log's cap. SQLite keeps every shot and does not use it."""
     return int(os.environ.get("SHOT_HISTORY_MAX", ShotHistory.MAX_SHOTS))
 
 
@@ -183,28 +268,36 @@ def build_web_server(sim=False):
     run never opens the real profile, tank or shot history. A process gets
     one open server per set of state files: a second call returns the first,
     so two tank or shot-history writers never share a file. A second call
-    with a different WEB_HOST, WEB_PORT, SHOT_HISTORY_MAX,
+    with a different STORAGE_BACKEND, WEB_HOST, WEB_PORT, SHOT_HISTORY_MAX,
     REFERENCE_SHOTS_STATE, BEAN_BAGS_STATE, VISUALIZER_STATE or CHANNELING_*
     threshold raises ``ValueError`` rather than quietly returning a server
     without them. So does a reference, bean bags or Visualizer file that
     shares a name with a state file, this server's or another open one's,
     counting the ``.bak`` each store keeps beside its file: a write to one
-    would replace the other. A Visualizer file is not a calibration file of
+    would replace the other. With SQLite, the database and its ``-wal`` and
+    ``-shm`` count as state files, and the reference and bean bags files
+    are not used. A Visualizer file is not a calibration file of
     this build or an earlier one either. Two dashboards may share a
     Visualizer file: it is read on each use, never cached.
     Once that server's stores are closed (the app shut down), a call builds a
     new one.
     """
     # Parse settings before anything opens a file or starts a writer.
+    backend = storage_backend()
     host = os.environ.get("WEB_HOST", "0.0.0.0")
     port = int(os.environ.get("WEB_PORT", 8080))
     max_shots = _shot_history_max()
     channeling = channeling_from_env()
     profile_path, tank_path, shot_path = _state_paths(sim)
     reference_path = _reference_path(sim)
-    reference_file = _state_file(reference_path)
     beans_path = _beans_path(sim)
-    beans_file = _state_file(beans_path)
+    db_path = _database_path(sim) if backend == SQLITE else None
+    if db_path is not None:
+        # The references and bags are in the database.
+        reference_file = beans_file = _state_file(db_path)
+    else:
+        reference_file = _state_file(reference_path)
+        beans_file = _state_file(beans_path)
     visualizer_path = _visualizer_path(sim)
     visualizer_file = _state_file(visualizer_path)
     key = tuple(
@@ -219,6 +312,7 @@ def build_web_server(sim=False):
         # The shot log caches each shot's channeling flag, so other
         # thresholds need their own log, not new values on this one.
         wanted = (
+            backend,
             host,
             port,
             max_shots,
@@ -228,6 +322,7 @@ def build_web_server(sim=False):
             channeling,
         )
         held = (
+            _server_backend(cached),
             cached.host,
             cached.port,
             _server_max_shots(cached),
@@ -239,31 +334,35 @@ def build_web_server(sim=False):
         if wanted != held:
             raise ValueError(
                 "a dashboard on these state files is already open with "
-                "WEB_HOST, WEB_PORT, SHOT_HISTORY_MAX, REFERENCE_SHOTS_STATE, "
-                "BEAN_BAGS_STATE, VISUALIZER_STATE, CHANNELING_* = "
-                f"{held}, not {wanted}"
+                "STORAGE_BACKEND, WEB_HOST, WEB_PORT, SHOT_HISTORY_MAX, "
+                "REFERENCE_SHOTS_STATE, BEAN_BAGS_STATE, VISUALIZER_STATE, "
+                f"CHANNELING_* = {held}, not {wanted}"
             )
         return cached
-    # One writer per file: no name the reference or bean bags store writes
-    # is a name another store writes, here or in another open dashboard.
-    _check_dashboard_files(
-        _state_names(profile_path, tank_path, shot_path),
-        (
-            ("REFERENCE_SHOTS_STATE", reference_path),
-            ("BEAN_BAGS_STATE", beans_path),
-        ),
-    )
+    if db_path is not None:
+        # The shot log, references and bags are one database. No profile
+        # or tank file here, or in another open dashboard, may be it.
+        _check_database_file(_state_names(profile_path, tank_path), db_path)
+        own = _state_names(profile_path, tank_path) | _database_names(db_path)
+    else:
+        # One writer per file: no name the reference or bean bags store
+        # writes is a name another store writes, here or in another open
+        # dashboard.
+        _check_dashboard_files(
+            _state_names(profile_path, tank_path, shot_path),
+            (
+                ("REFERENCE_SHOTS_STATE", reference_path),
+                ("BEAN_BAGS_STATE", beans_path),
+            ),
+        )
+        own = _state_names(
+            profile_path, tank_path, shot_path, reference_path, beans_path
+        )
+        _check_open_databases(own)
     # Remove deletes the Visualizer file, so it is never a store's file or
     # a calibration file either.
     _check_visualizer_file(
-        _state_names(
-            profile_path,
-            tank_path,
-            shot_path,
-            reference_path,
-            beans_path,
-            *(path for _, path in _calibration_files()),
-        ),
+        own | _state_names(*(path for _, path in _calibration_files())),
         visualizer_path,
     )
     profiles = MachineProfileStore(
@@ -274,13 +373,16 @@ def build_web_server(sim=False):
     )
     # Stop the writers already started if a later step raises.
     with ExitStack() as cleanup:
-        history = ShotHistory(
-            state_path=shot_path,
+        stores = open_stores(
+            backend,
+            shot_path,
+            reference_path,
+            beans_path,
+            sim,
             max_shots=max_shots,
-            simulated=sim,
             channeling=channeling,
         )
-        cleanup.callback(history.close)
+        cleanup.callback(stores.close)
         tank = WaterTank(
             capacity_ml=_profile_capacity(profiles),
             state_path=tank_path,
@@ -291,9 +393,9 @@ def build_web_server(sim=False):
             port=port,
             tank=tank,
             profiles=profiles,
-            shot_history=history,
-            references=ReferenceShots(state_path=reference_path),
-            beans=BeanBags(state_path=beans_path),
+            shot_history=stores.shot_history,
+            references=stores.references,
+            beans=stores.beans,
             visualizer=VisualizerSettings(state_path=visualizer_path),
         )
         cleanup.pop_all()
@@ -331,12 +433,7 @@ def _check_dashboard_files(own: FrozenSet[str], stores) -> None:
             attribute: getattr(other, attribute).state_path
             for attribute, _ in _DASHBOARD_STORES
         }
-        taken = _state_names(
-            other.profiles.state_path,
-            other.tank.state_path,
-            other.shot_history.state_path,
-            *theirs.values(),
-        )
+        taken = _server_names(other)
         for (variable, path), (attribute, label) in zip(stores, _DASHBOARD_STORES):
             if _state_names(path) & taken:
                 raise ValueError(
@@ -372,15 +469,7 @@ def _check_visualizer_file(own: FrozenSet[str], path: str) -> None:
             "sensors built in this process, counting each file's .bak"
         )
     for other in _web_servers.values():
-        taken = _state_names(
-            other.profiles.state_path,
-            other.tank.state_path,
-            other.shot_history.state_path,
-            *(
-                getattr(other, attribute).state_path
-                for attribute, _ in _DASHBOARD_STORES
-            ),
-        )
+        taken = _server_names(other)
         if names & taken:
             raise ValueError(
                 f"VISUALIZER_STATE {_state_file(path)} is already open "
@@ -456,6 +545,23 @@ def _state_names(*paths: Optional[str]) -> FrozenSet[str]:
                 folder, entry = os.path.split(name)
                 names.add(os.path.join(os.path.realpath(folder), entry))
     return frozenset(names)
+
+
+def _server_names(server: StatusServer) -> FrozenSet[str]:
+    """Every name an open dashboard's stores write, its database included."""
+    names = _state_names(
+        server.profiles.state_path,
+        server.tank.state_path,
+        server.shot_history.state_path,
+        *(getattr(server, attribute).state_path for attribute, _ in _DASHBOARD_STORES),
+    )
+    if isinstance(server.shot_history, SqliteShotHistory):
+        names |= _database_names(server.shot_history.state_path)
+    return names
+
+
+def _server_backend(server: StatusServer) -> str:
+    return SQLITE if isinstance(server.shot_history, SqliteShotHistory) else "json"
 
 
 def _web_server_is_closed(server: StatusServer) -> bool:
@@ -639,7 +745,7 @@ def build_from_env(environ=None, sim=None, recorder=None):
         # opened or sampler thread started.
         serve = build_web_server(sim=sim) if _web_enabled() else None
         if serve is None:
-            _check_saved_bag_file(sim)
+            _check_dashboard_off_files(sim)
         if sim:
             from baristaos.sim.machine import SimulatedMachine
             from baristaos.sim.sensors import SimDHT
@@ -731,10 +837,11 @@ def main(argv=None):
                 capacity_ml=_profile_capacity(profiles),
                 state_path=tank_path,
             )
-            history = ShotHistory(
-                state_path=shot_path,
+            history = open_shot_history(
+                storage_backend(),
+                shot_path,
+                sim,
                 max_shots=_shot_history_max(),
-                simulated=sim,
                 channeling=channeling_from_env(),
             )
             _link_saved_bag(history, sim)

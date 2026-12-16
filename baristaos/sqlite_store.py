@@ -1,0 +1,1157 @@
+"""The shot log, the reference shots and the bean bags in one SQLite file.
+
+The database is ``baristaos.db`` in the shot history's folder
+(``~/.baristaos`` by default), and ``sim_baristaos.db`` in the simulator.
+It uses the standard library ``sqlite3`` only: nothing to install, and
+nothing to compile on the Pi's armv7.
+
+Nothing is imported from the JSON files. A new database starts empty.
+``shot_history.json``, ``reference_shots.json``, ``beans.json``, their
+backups and any quarantined copies are never read, written, renamed or
+deleted here. ``visualizer.json`` stays its own file and is never stored.
+
+The database runs in WAL mode with ``synchronous=NORMAL`` and a busy
+timeout, and it and its ``-wal`` and ``-shm`` files are mode 0600. Writes
+go through one connection and reads through another, each behind its own
+lock: Flask serves from several threads, and a status poll can read while
+a shot is written.
+
+Shots are kept for good. The log is not capped, so nothing falls off and
+nothing is added to ``retired_bags``. That table stays, and a tally in it
+is still counted, so a bag total stays right when one is there.
+
+Only the summaries are held in memory, with the curves of the newest few
+shots and of any shot not written yet. Any other curve is read from
+``samples_json`` when a request needs it. Bag usage and today's totals are
+SQL aggregates. ``volume_suspect``, ``possible_channeling`` and
+``channeling_at`` are worked out when a shot is served, and kept in memory
+only: the database never stores them.
+
+A saved shot is one transaction, written once on the background writer,
+as the JSON log is. Samples are never written while a shot runs.
+"""
+
+import json
+import os
+import sqlite3
+import threading
+from contextlib import contextmanager
+from datetime import date, timedelta
+from typing import Callable, Dict, Iterator, List, Optional, Sequence
+
+from baristaos.bean_bags import FILE_VERSION as BEANS_FILE_VERSION
+from baristaos.bean_bags import RECENT_DOSES, BagSaveError, BeanBags
+from baristaos.bean_bags import _parse as _parse_beans
+from baristaos.channeling_guard import ChannelingThresholds, channeling_fields
+from baristaos.json_store import dumps_compact
+from baristaos.reference_shots import ReferenceSaveError, ReferenceShots
+from baristaos.reference_shots import _parse as _parse_references
+from baristaos.shot_history import (
+    _DETAIL_FIELDS,
+    ShotHistory,
+    _bag_id,
+    _clean_details,
+    _empty_usage,
+    _memory_from_disk,
+    _newest,
+    _parse_sample,
+    _public_shot,
+    _retired_from_disk,
+    _shift_stamp,
+    _shot_from_disk,
+)
+from baristaos.state_home import expand_state_path
+from baristaos.volume_guard import shot_volume_suspect
+
+DATABASE_NAME = "baristaos.db"
+SIM_DATABASE_NAME = "sim_baristaos.db"
+# Every name SQLite keeps the database under while it is open.
+DATABASE_SUFFIXES = ("", "-wal", "-shm")
+# Bump when a table changes. PRAGMA user_version holds it for a migration.
+SCHEMA_VERSION = 1
+BUSY_TIMEOUT_MS = 5000
+FILE_MODE = 0o600
+# Ids per ``IN (...)`` query. Older SQLite builds allow 999 parameters.
+_CHUNK = 100
+
+_SCHEMA = (
+    """CREATE TABLE IF NOT EXISTS meta (
+        key TEXT PRIMARY KEY,
+        value
+    )""",
+    """CREATE TABLE IF NOT EXISTS shots (
+        id INTEGER PRIMARY KEY,
+        started_at TEXT NOT NULL,
+        seconds REAL NOT NULL,
+        ml REAL NOT NULL,
+        peak_head_bar REAL,
+        peak_boiler_bar REAL,
+        peak_flow_mls REAL,
+        clock_synced INTEGER NOT NULL,
+        simulated INTEGER NOT NULL,
+        dose REAL,
+        bean TEXT,
+        grind TEXT,
+        note TEXT,
+        rating INTEGER,
+        bean_bag_id INTEGER,
+        samples_json TEXT NOT NULL
+    )""",
+    "CREATE INDEX IF NOT EXISTS shots_started_at ON shots (started_at)",
+    "CREATE INDEX IF NOT EXISTS shots_bean_bag_id ON shots (bean_bag_id)",
+    """CREATE TABLE IF NOT EXISTS retired_bags (
+        bag_id INTEGER PRIMARY KEY,
+        dosed_g REAL NOT NULL,
+        dosed_shots INTEGER NOT NULL,
+        undosed_shots INTEGER NOT NULL,
+        recent_doses_json TEXT NOT NULL
+    )""",
+    """CREATE TABLE IF NOT EXISTS reference_shots (
+        bean_key TEXT PRIMARY KEY,
+        shot_id INTEGER NOT NULL
+    )""",
+    """CREATE TABLE IF NOT EXISTS reference_settings (
+        default_id INTEGER,
+        live_overlay INTEGER NOT NULL
+    )""",
+    """CREATE TABLE IF NOT EXISTS bean_bags (
+        id INTEGER PRIMARY KEY,
+        name TEXT NOT NULL,
+        roaster TEXT,
+        roast_date TEXT,
+        weight_g REAL NOT NULL,
+        open_date TEXT,
+        archived INTEGER NOT NULL
+    )""",
+    """CREATE TABLE IF NOT EXISTS bean_settings (
+        next_id INTEGER NOT NULL,
+        active_id INTEGER,
+        low_shots INTEGER NOT NULL
+    )""",
+)
+
+_SHOT_COLUMNS = (
+    "id",
+    "started_at",
+    "seconds",
+    "ml",
+    "peak_head_bar",
+    "peak_boiler_bar",
+    "peak_flow_mls",
+    "clock_synced",
+    "simulated",
+    "dose",
+    "bean",
+    "grind",
+    "note",
+    "rating",
+    "bean_bag_id",
+)
+_INSERT_SHOT = (
+    f"INSERT INTO shots ({', '.join(_SHOT_COLUMNS)}, samples_json) "
+    f"VALUES ({', '.join('?' * (len(_SHOT_COLUMNS) + 1))})"
+)
+# A dose of 0 or none leaves the bag's amount as it is, as in the JSON log.
+_BAG_TOTALS = """
+    SELECT bean_bag_id,
+           TOTAL(CASE WHEN dose > 0 THEN dose ELSE 0 END),
+           SUM(CASE WHEN dose > 0 THEN 1 ELSE 0 END),
+           SUM(CASE WHEN dose > 0 THEN 0 ELSE 1 END)
+    FROM shots
+    WHERE bean_bag_id IS NOT NULL
+    GROUP BY bean_bag_id
+"""
+_BAG_RECENT = """
+    SELECT bean_bag_id, dose FROM (
+        SELECT bean_bag_id, dose, id,
+               ROW_NUMBER() OVER (PARTITION BY bean_bag_id ORDER BY id DESC) AS n
+        FROM shots
+        WHERE bean_bag_id IS NOT NULL AND dose > 0
+    )
+    WHERE n <= ?
+    ORDER BY bean_bag_id, id
+"""
+# The stamp's own date is at most two days from the local one, so the
+# text range lets the started_at index narrow the rows before the exact
+# local-day test. SQLite's 'localtime' is the C library's, as Python's is.
+_ON_LOCAL_DAY = (
+    "started_at >= ? AND started_at < ? AND date(started_at, 'localtime') = ?"
+)
+
+# A write that can never succeed. It is dropped, so later writes still go.
+_PERMANENT = (
+    sqlite3.IntegrityError,
+    sqlite3.ProgrammingError,
+    sqlite3.InterfaceError,
+    sqlite3.DataError,
+    TypeError,
+    ValueError,
+)
+
+
+class StorageError(RuntimeError):
+    """The database could not be opened or read. Nothing in it was changed."""
+
+
+def database_names(path: str) -> tuple:
+    """The database file and the ``-wal`` and ``-shm`` files beside it."""
+    return tuple(path + suffix for suffix in DATABASE_SUFFIXES)
+
+
+def _chunks(items: Sequence, size: int = _CHUNK) -> Iterator[list]:
+    for start in range(0, len(items), size):
+        yield list(items[start : start + size])
+
+
+def _marks(count: int) -> str:
+    return ", ".join("?" * count)
+
+
+def _create_private(path: str) -> None:
+    """Create the database file as 0600, or make an existing one 0600."""
+    fd = os.open(path, os.O_RDWR | os.O_CREAT, FILE_MODE)
+    try:
+        os.fchmod(fd, FILE_MODE)
+    finally:
+        os.close(fd)
+
+
+class Database:
+    """One SQLite file: a write connection and a read connection.
+
+    Each connection has its own lock, so one thread uses it at a time.
+    :meth:`transaction` is the only way to write, and it either commits
+    everything inside it or leaves the previous rows. Opening refuses a
+    file that is not a database, or a database from a newer release,
+    without changing it.
+    """
+
+    def __init__(self, path: str):
+        self.path = expand_state_path(path)
+        self._write_lock = threading.Lock()
+        self._read_lock = threading.Lock()
+        self._closed = False
+        writer = None
+        reader = None
+        try:
+            os.makedirs(os.path.dirname(self.path) or ".", exist_ok=True)
+            _create_private(self.path)
+            writer = self._connect()
+            self._prepare(writer)
+            reader = self._connect()
+            self.secure_files()
+        except (OSError, sqlite3.Error) as error:
+            for connection in (reader, writer):
+                if connection is not None:
+                    connection.close()
+            raise StorageError(
+                f"Could not open the database {self.path}: {error}"
+            ) from error
+        except BaseException:
+            for connection in (reader, writer):
+                if connection is not None:
+                    connection.close()
+            raise
+        self._writer = writer
+        self._reader = reader
+
+    @property
+    def closed(self) -> bool:
+        return self._closed
+
+    def _connect(self) -> sqlite3.Connection:
+        # isolation_level=None: no implicit transactions. Writes open their
+        # own with BEGIN IMMEDIATE in transaction().
+        connection = sqlite3.connect(
+            self.path,
+            timeout=BUSY_TIMEOUT_MS / 1000,
+            isolation_level=None,
+            check_same_thread=False,
+        )
+        try:
+            connection.execute(f"PRAGMA busy_timeout = {BUSY_TIMEOUT_MS}")
+            # Per connection. NORMAL in WAL mode cannot corrupt the file; a
+            # power cut can lose the last commits, not the ones before them.
+            connection.execute("PRAGMA synchronous = NORMAL")
+        except BaseException:
+            connection.close()
+            raise
+        return connection
+
+    def _prepare(self, connection: sqlite3.Connection) -> None:
+        """WAL mode, then the tables. A newer schema is refused, not changed."""
+        version = connection.execute("PRAGMA user_version").fetchone()[0]
+        if version > SCHEMA_VERSION:
+            raise StorageError(
+                f"The database {self.path} is from a newer release "
+                f"(schema {version}; this release reads {SCHEMA_VERSION})"
+            )
+        mode = connection.execute("PRAGMA journal_mode = WAL").fetchone()[0]
+        if str(mode).lower() != "wal":
+            raise StorageError(f"The database {self.path} cannot use WAL mode")
+        connection.execute("BEGIN IMMEDIATE")
+        try:
+            for statement in _SCHEMA:
+                connection.execute(statement)
+            connection.execute(
+                "INSERT OR REPLACE INTO meta (key, value) VALUES ('schema_version', ?)",
+                (SCHEMA_VERSION,),
+            )
+            connection.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+            connection.execute("COMMIT")
+        except BaseException:
+            if connection.in_transaction:
+                connection.execute("ROLLBACK")
+            raise
+
+    def secure_files(self) -> None:
+        """Make the database and its ``-wal`` and ``-shm`` files 0600.
+
+        SQLite gives the ``-wal`` and ``-shm`` files the database's mode as
+        it creates them. This makes sure of it.
+        """
+        for name in database_names(self.path):
+            try:
+                os.chmod(name, FILE_MODE)
+            except FileNotFoundError:
+                pass
+
+    @contextmanager
+    def transaction(self) -> Iterator[sqlite3.Connection]:
+        """One write transaction. An error inside it leaves the previous rows."""
+        with self._write_lock:
+            connection = self._writer
+            connection.execute("BEGIN IMMEDIATE")
+            try:
+                yield connection
+                connection.execute("COMMIT")
+            except BaseException:
+                if connection.in_transaction:
+                    try:
+                        connection.execute("ROLLBACK")
+                    except sqlite3.Error as error:
+                        print(f"Could not roll back {self.path}: {error}")
+                raise
+
+    @contextmanager
+    def reading(self) -> Iterator[sqlite3.Connection]:
+        """Several reads that see the same committed rows."""
+        with self._read_lock:
+            connection = self._reader
+            connection.execute("BEGIN")
+            try:
+                yield connection
+            finally:
+                if connection.in_transaction:
+                    connection.execute("COMMIT")
+
+    def read(self, sql: str, params: Sequence = ()) -> list:
+        """The rows of one query."""
+        with self._read_lock:
+            return self._reader.execute(sql, params).fetchall()
+
+    def close(self) -> None:
+        """Close both connections. The last one to close folds in the WAL."""
+        with self._write_lock, self._read_lock:
+            if self._closed:
+                return
+            self._closed = True
+            self._reader.close()
+            self._writer.close()
+
+
+def _samples_from_json(text) -> list:
+    """A stored curve, point by point. An unreadable one is an empty curve."""
+    try:
+        raw = json.loads(text)
+    except (TypeError, ValueError) as error:
+        print(f"Ignoring an unreadable shot curve: {error}")
+        return []
+    if not isinstance(raw, list):
+        return []
+    samples = []
+    for item in raw:
+        point = _parse_sample(item)
+        if point is not None:
+            samples.append(point)
+    return samples
+
+
+def _shot_row(shot: dict, samples: list) -> tuple:
+    """The ``shots`` row for a record, curve included."""
+    values = []
+    for column in _SHOT_COLUMNS:
+        value = shot.get(column)
+        if column in ("clock_synced", "simulated"):
+            value = 1 if value is True else 0
+        values.append(value)
+    values.append(dumps_compact(samples))
+    return tuple(values)
+
+
+def _set_meta(connection: sqlite3.Connection, key: str, value) -> None:
+    if value is None:
+        connection.execute("DELETE FROM meta WHERE key = ?", (key,))
+    else:
+        connection.execute(
+            "INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)", (key, value)
+        )
+
+
+class SqliteShotHistory(ShotHistory):
+    """The shot log on SQLite. Every shot is kept: there is no cap.
+
+    The API is :class:`ShotHistory`'s. The live curve, the background
+    writer and its ``flush`` and ``wait_until_saved`` work the same way;
+    what the writer runs is a queue of transactions instead of a whole
+    file. A transaction that fails is tried again, in order, when the next
+    change is queued, as the JSON log writes its file again.
+
+    ``max_shots`` is kept for the settings check in ``main.py`` and is not
+    a cap here. ``before_upgrade`` is set by ``storage.open_stores`` when
+    the JSON files of the previous release are still there: the empty
+    history then says where they are.
+    """
+
+    # Curves held in memory besides the ones not written yet. The status
+    # poll shows twelve shots.
+    RECENT_CURVES = 12
+    # How long a total waits for queued writes, so it counts the newest
+    # shot. A disk that hangs longer is not waited for.
+    SETTLE_SECONDS = 1.0
+
+    def __init__(
+        self,
+        database: Database,
+        max_shots: int = ShotHistory.MAX_SHOTS,
+        sample_interval: float = ShotHistory.SAMPLE_INTERVAL,
+        max_samples: int = ShotHistory.MAX_SAMPLES,
+        now: Optional[Callable[[], float]] = None,
+        simulated: bool = False,
+        channeling: Optional[ChannelingThresholds] = None,
+    ):
+        self.database = database
+        # True once the shots were read. A database that cannot be read
+        # raises instead, so a running log has always loaded.
+        self.loaded = False
+        self.before_upgrade: Optional[dict] = None
+        # Shot id -> its summary, the same dicts as in _shots.
+        self._index: Dict[int, dict] = {}
+        # Shot id -> its curve: the newest few, and any not written yet.
+        self._curves: Dict[int, list] = {}
+        # Shot id -> volume_suspect and the channeling keys, as served.
+        self._derived: Dict[int, dict] = {}
+        # (generation, transaction) waiting for the writer, oldest first.
+        self._ops: List[tuple] = []
+        # Generations dropped because they could never be written.
+        self._dropped: set = set()
+        super().__init__(
+            state_path=database.path,
+            max_shots=max_shots,
+            sample_interval=sample_interval,
+            max_samples=max_samples,
+            now=now,
+            simulated=simulated,
+            channeling=channeling,
+        )
+
+    # -- loading ----------------------------------------------------------
+
+    def _load(self) -> None:
+        """Read the summaries, not the curves. Nothing is trimmed."""
+        columns = ", ".join(_SHOT_COLUMNS)
+        try:
+            with self.database.reading() as connection:
+                meta = dict(connection.execute("SELECT key, value FROM meta"))
+                retired = connection.execute(
+                    "SELECT bag_id, dosed_g, dosed_shots, undosed_shots, "
+                    "recent_doses_json FROM retired_bags"
+                ).fetchall()
+                rows = connection.execute(
+                    f"SELECT {columns} FROM shots ORDER BY id"
+                ).fetchall()
+                highest = connection.execute("SELECT MAX(id) FROM shots").fetchone()[0]
+        except sqlite3.Error as error:
+            raise StorageError(
+                f"Could not read the shots in {self.state_path}: {error}"
+            ) from error
+        shots = []
+        for row in rows:
+            shot = self._summary_from_row(row)
+            if shot is not None:
+                shots.append(shot)
+        self._shots = shots
+        self._index = {shot["id"]: shot for shot in shots}
+        next_id = meta.get("next_id")
+        if isinstance(next_id, bool) or not isinstance(next_id, int) or next_id < 1:
+            next_id = 1
+        self._next_id = max(next_id, (highest or 0) + 1)
+        self._last_dose, self._last_bean = _memory_from_disk(
+            {"last_dose": meta.get("last_dose"), "last_bean": meta.get("last_bean")}
+        )
+        self._retired = _retired_from_disk(_retired_payload(retired))
+        self.loaded = True
+        newest = [shot["id"] for shot in _newest(shots, self.RECENT_CURVES)]
+        try:
+            self._curves = self._read_curves(newest)
+        except sqlite3.Error as error:
+            raise StorageError(
+                f"Could not read the shots in {self.state_path}: {error}"
+            ) from error
+        for shot_id, samples in self._curves.items():
+            self._derived[shot_id] = self._derive(self._index[shot_id], samples)
+
+    def _summary_from_row(self, row: tuple) -> Optional[dict]:
+        raw = dict(zip(_SHOT_COLUMNS, row))
+        raw["clock_synced"] = raw["clock_synced"] == 1
+        raw["simulated"] = raw["simulated"] == 1
+        raw["samples"] = []
+        try:
+            shot = _shot_from_disk(raw)
+        except (TypeError, ValueError) as error:
+            print(f"Ignoring unreadable shot in {self.state_path}: {error}")
+            return None
+        del shot["samples"]
+        return shot
+
+    def _read_curves(self, ids: Sequence[int]) -> Dict[int, list]:
+        """Curves from ``samples_json``, a chunk of ids per query."""
+        curves: Dict[int, list] = {}
+        for chunk in _chunks(ids):
+            rows = self.database.read(
+                f"SELECT id, samples_json FROM shots WHERE id IN ({_marks(len(chunk))})",
+                chunk,
+            )
+            for shot_id, text in rows:
+                curves[shot_id] = _samples_from_json(text)
+        return curves
+
+    # -- derived keys -----------------------------------------------------
+
+    def _derive(self, shot: dict, samples: list) -> dict:
+        """volume_suspect and the channeling keys, from the shot's curve."""
+        suspect = shot_volume_suspect(shot.get("ml"), samples)
+        derived = {"volume_suspect": suspect}
+        derived.update(
+            channeling_fields(
+                samples,
+                shot.get("seconds"),
+                volume_suspect=suspect,
+                thresholds=self.channeling,
+            )
+        )
+        return derived
+
+    def _derive_all(self, picked: List[dict]) -> Dict[int, dict]:
+        """The derived keys of ``picked``, read from curves only when needed.
+
+        Call without ``_lock``. A curve not in memory is read from the
+        database, a chunk at a time, and dropped once its keys are known.
+        """
+        with self._lock:
+            known = {
+                shot["id"]: self._derived[shot["id"]]
+                for shot in picked
+                if shot["id"] in self._derived
+            }
+            held = {
+                shot["id"]: self._curves[shot["id"]]
+                for shot in picked
+                if shot["id"] not in known and shot["id"] in self._curves
+            }
+        fresh: Dict[int, dict] = {}
+        stored = []
+        for shot in picked:
+            if shot["id"] in known:
+                continue
+            if shot["id"] in held:
+                fresh[shot["id"]] = self._derive(shot, held[shot["id"]])
+            else:
+                stored.append(shot)
+        for chunk in _chunks(stored):
+            curves = self._read_curves([shot["id"] for shot in chunk])
+            for shot in chunk:
+                fresh[shot["id"]] = self._derive(shot, curves.get(shot["id"], []))
+        if fresh:
+            with self._lock:
+                self._derived.update(fresh)
+            known.update(fresh)
+        return known
+
+    def _present(self, shot: dict, derived: dict, samples: Optional[list]) -> dict:
+        """The API's copy of a summary, with its curve when ``samples`` is given."""
+        channeling = {
+            key: value for key, value in derived.items() if key != "volume_suspect"
+        }
+        record = dict(shot, samples=samples if samples is not None else [])
+        return _public_shot(
+            record, samples is not None, channeling, derived["volume_suspect"]
+        )
+
+    def _summaries(self, picked: List[dict]) -> list:
+        derived = self._derive_all(picked)
+        return [self._present(shot, derived[shot["id"]], None) for shot in picked]
+
+    def _full(self, shot: dict) -> dict:
+        """One shot with its curve: from memory, or read from the database."""
+        shot_id = shot["id"]
+        with self._lock:
+            samples = self._curves.get(shot_id)
+            derived = self._derived.get(shot_id)
+        if samples is None:
+            samples = self._read_curves([shot_id]).get(shot_id)
+            if samples is None:
+                print(f"Shot {shot_id} has no curve in {self.state_path}")
+                samples = []
+        if derived is None:
+            derived = self._derive(shot, samples)
+            with self._lock:
+                self._derived[shot_id] = derived
+        return self._present(shot, derived, samples)
+
+    # -- reads ------------------------------------------------------------
+
+    def get(self, shot_id: int) -> Optional[dict]:
+        """One shot with its curve. The curve is read on demand."""
+        with self._lock:
+            shot = self._index.get(shot_id)
+            if shot is None:
+                return None
+            shot = dict(shot)
+        return self._full(shot)
+
+    def list_payload(self, limit: Optional[int] = None, offset: int = 0) -> dict:
+        """``GET /api/shots``: summaries newest first, ``offset`` and ``limit``."""
+        with self._lock:
+            picked = [dict(shot) for shot in _newest(self._shots, limit, offset)]
+            payload = self._with_memory({"count": len(self._shots)})
+        payload["shots"] = self._summaries(picked)
+        return payload
+
+    def status_summary(self, limit: int = 12) -> dict:
+        """The newest summaries for ``GET /api/status``.
+
+        With no shots yet and the previous release's JSON files still
+        there, ``before_upgrade`` says where they are, for the empty history.
+        """
+        with self._lock:
+            self._trim_curves_locked()
+            picked = [dict(shot) for shot in _newest(self._shots, limit)]
+            count = len(self._shots)
+            payload = self._with_memory({"count": count})
+        payload["recent"] = self._summaries(picked)
+        if count == 0 and self.before_upgrade:
+            payload["before_upgrade"] = dict(self.before_upgrade)
+        return payload
+
+    def beans_of(self, shot_ids) -> dict:
+        """The bean of each stored shot, from memory or else the database.
+
+        A reference whose shot is stored stays, whether or not that shot's
+        curve is in memory. Only an id the database does not hold is left
+        out.
+        """
+        wanted = set(shot_ids)
+        with self._lock:
+            found = {
+                shot_id: self._index[shot_id].get("bean")
+                for shot_id in wanted
+                if shot_id in self._index
+            }
+        rest = sorted(shot_id for shot_id in wanted if shot_id not in found)
+        for chunk in _chunks(rest):
+            rows = self.database.read(
+                f"SELECT id, bean FROM shots WHERE id IN ({_marks(len(chunk))})", chunk
+            )
+            for shot_id, bean in rows:
+                found[shot_id] = bean
+        return found
+
+    def bag_usage(self) -> tuple:
+        """Doses by bean bag, summed in SQL, plus any retired tally."""
+        self._settle()
+        with self.database.reading() as connection:
+            retired = connection.execute(
+                "SELECT bag_id, dosed_g, dosed_shots, undosed_shots, "
+                "recent_doses_json FROM retired_bags"
+            ).fetchall()
+            totals = connection.execute(_BAG_TOTALS).fetchall()
+            recent = connection.execute(_BAG_RECENT, (RECENT_DOSES,)).fetchall()
+        usage: dict = {}
+        for bag_id, tally in _retired_from_disk(_retired_payload(retired)).items():
+            usage[bag_id] = dict(tally, recent_doses=list(tally["recent_doses"]))
+        for raw_id, grams, dosed, undosed in totals:
+            bag_id = _bag_id(raw_id)
+            if bag_id is None:
+                continue
+            entry = usage.get(bag_id)
+            if entry is None:
+                entry = usage[bag_id] = _empty_usage()
+            entry["dosed_g"] += grams
+            entry["dosed_shots"] += dosed
+            entry["undosed_shots"] += undosed
+        for raw_id, dose in recent:
+            entry = usage.get(_bag_id(raw_id))
+            if entry is not None:
+                entry["recent_doses"].append(dose)
+        for entry in usage.values():
+            entry["dosed_g"] = round(entry["dosed_g"], 1)
+        with self._lock:
+            return usage, self._last_dose
+
+    def totals_on_local_day(self, day_stamp) -> tuple:
+        """Shots, reliable volume and suspect volume on one local day, in SQL.
+
+        Only that day's curves are read, and only for a shot whose
+        ``volume_suspect`` is not known yet.
+        """
+        try:
+            wanted = date(*(int(part) for part in tuple(day_stamp)[:3]))
+        except (TypeError, ValueError):
+            return 0, 0.0, 0.0
+        self._settle()
+        params = (
+            (wanted - timedelta(days=2)).isoformat(),
+            (wanted + timedelta(days=3)).isoformat(),
+            wanted.isoformat(),
+        )
+        with self.database.reading() as connection:
+            rows = connection.execute(
+                f"SELECT id FROM shots WHERE {_ON_LOCAL_DAY}", params
+            ).fetchall()
+            suspects = self._suspect_ids(connection, [row[0] for row in rows])
+            marks = _marks(len(suspects))
+            count, reliable, omitted = connection.execute(
+                "SELECT COUNT(*), "
+                f"TOTAL(CASE WHEN id IN ({marks}) THEN 0 ELSE ml END), "
+                f"TOTAL(CASE WHEN id IN ({marks}) THEN ml ELSE 0 END) "
+                f"FROM shots WHERE {_ON_LOCAL_DAY}",
+                (*suspects, *suspects, *params),
+            ).fetchone()
+        return int(count), float(reliable), float(omitted)
+
+    def _suspect_ids(self, connection: sqlite3.Connection, ids: list) -> list:
+        """Which of ``ids`` have a suspect volume. Reads only unknown curves."""
+        with self._lock:
+            known = {
+                shot_id: self._derived[shot_id]["volume_suspect"]
+                for shot_id in ids
+                if shot_id in self._derived
+            }
+            held = {
+                shot_id: self._curves[shot_id]
+                for shot_id in ids
+                if shot_id not in known and shot_id in self._curves
+            }
+            summaries = {
+                shot_id: dict(self._index[shot_id])
+                for shot_id in ids
+                if shot_id not in known and shot_id in self._index
+            }
+        fresh = {}
+        for shot_id in ids:
+            if shot_id in known:
+                continue
+            samples = held.get(shot_id)
+            if samples is None:
+                row = connection.execute(
+                    "SELECT ml, samples_json FROM shots WHERE id = ?", (shot_id,)
+                ).fetchone()
+                samples = _samples_from_json(row[1]) if row else []
+                ml = row[0] if row else None
+            else:
+                ml = summaries.get(shot_id, {}).get("ml")
+            shot = summaries.get(shot_id)
+            if shot is None:
+                known[shot_id] = shot_volume_suspect(ml, samples)
+                continue
+            fresh[shot_id] = self._derive(shot, samples)
+            known[shot_id] = fresh[shot_id]["volume_suspect"]
+        if fresh:
+            with self._lock:
+                self._derived.update(fresh)
+        return sorted(shot_id for shot_id, suspect in known.items() if suspect)
+
+    def _settle(self) -> None:
+        """Wait a moment for queued writes, so SQL sees the newest shot."""
+        try:
+            self.flush(timeout=self.SETTLE_SECONDS)
+        except TimeoutError:
+            pass
+
+    # -- writes -----------------------------------------------------------
+
+    def _keep_locked(self, shot: dict) -> dict:
+        """Add a finished shot and queue its one insert. Nothing is trimmed."""
+        samples = shot.pop("samples")
+        self._shots.append(shot)
+        self._index[shot["id"]] = shot
+        self._curves[shot["id"]] = samples
+        derived = self._derive(shot, samples)
+        self._derived[shot["id"]] = derived
+        self._queued_in[shot["id"]] = self._enqueue_op(
+            _insert_shot(_shot_row(shot, samples), self._next_id)
+        )
+        self._trim_curves_locked()
+        return self._present(shot, derived, samples)
+
+    def update(self, shot_id: int, fields: dict) -> Optional[dict]:
+        """Replace the optional notes on one shot, in one transaction.
+
+        The same rules as :meth:`ShotHistory.update`. The shot's five detail
+        columns and the remembered dose and bean are written together.
+        """
+        unknown = sorted(set(fields) - set(_DETAIL_FIELDS))
+        if unknown:
+            raise ValueError("unknown fields: " + ", ".join(unknown))
+        cleaned = _clean_details(fields)
+        with self._lock:
+            shot = self._index.get(shot_id)
+            if shot is None:
+                return None
+            for key, value in cleaned.items():
+                if value is None:
+                    shot.pop(key, None)
+                else:
+                    shot[key] = value
+            if cleaned.get("dose") is not None:
+                self._last_dose = cleaned["dose"]
+            if cleaned.get("bean"):
+                self._last_bean = cleaned["bean"]
+            details = tuple(shot.get(key) for key in _DETAIL_FIELDS)
+            self._enqueue_op(
+                _update_details(shot_id, details, self._last_dose, self._last_bean)
+            )
+            picked = dict(shot)
+        self.flush()
+        return self._full(picked)
+
+    def _shift_unsynced(self, seconds: float) -> None:
+        """Re-stamp unsynced shots in memory and in every stored row."""
+        with self._lock:
+            for shot in self._shots:
+                if shot.get("clock_synced", True):
+                    continue
+                try:
+                    shot["started_at"] = _shift_stamp(shot["started_at"], seconds)
+                except ValueError:
+                    continue
+                shot["clock_synced"] = True
+            active = self._active
+            if active is not None and not active.clock_synced:
+                active.started_at = _shift_stamp(active.started_at, seconds)
+                active.clock_synced = True
+            # Every unsynced row, whether or not its summary is in memory.
+            self._enqueue_op(_shift_stored(seconds))
+
+    def _trim_curves_locked(self) -> None:
+        """Keep the newest curves and any not written yet. Hold ``_lock``."""
+        with self._cv:
+            saved = self._saved
+            dropped = set(self._dropped)
+        for shot_id, needed in list(self._queued_in.items()):
+            # Written: wait_until_saved needs no entry for it any more.
+            if needed <= saved and needed not in dropped:
+                del self._queued_in[shot_id]
+        if len(self._curves) <= self.RECENT_CURVES:
+            return
+        held = sorted(self._curves)
+        keep = set(held[max(len(held) - self.RECENT_CURVES, 0) :])
+        for shot_id in list(self._curves):
+            if shot_id not in keep and shot_id not in self._queued_in:
+                del self._curves[shot_id]
+
+    def wait_until_saved(self, shot_id: int, timeout: float) -> str:
+        """As :meth:`ShotHistory.wait_until_saved`, with dropped writes failed."""
+        with self._lock:
+            needed = self._queued_in.get(shot_id)
+        status = super().wait_until_saved(shot_id, timeout)
+        if needed is not None:
+            with self._cv:
+                if needed in self._dropped:
+                    return "failed"
+        return status
+
+    def close(self) -> None:
+        """Flush, stop the writer, and close the database."""
+        try:
+            super().close()
+        finally:
+            self.database.close()
+
+    def _enqueue_op(self, op: Callable[[sqlite3.Connection], None]) -> int:
+        """Queue one transaction. Call with ``_lock`` held, as ``_enqueue``."""
+        with self._cv:
+            self._generation += 1
+            self._ops.append((self._generation, op))
+            self._cv.notify()
+            return self._generation
+
+    def _write_loop(self) -> None:
+        """Run queued transactions in order, each on its own.
+
+        A transaction that fails stays at the front, with the ones after
+        it, until the next change is queued: the order never changes, and
+        a full or failing disk is not retried in a loop. One that can never
+        succeed is dropped so the rest still go.
+        """
+        while True:
+            with self._cv:
+                while not self._stop and not self._has_new_ops():
+                    self._cv.wait()
+                if not self._has_new_ops():
+                    return
+                batch = list(self._ops)
+            done = None
+            dropped = []
+            for generation, op in batch:
+                try:
+                    with self.database.transaction() as connection:
+                        op(connection)
+                except _PERMANENT as error:
+                    print(f"Dropping a shot history write that cannot succeed: {error}")
+                    dropped.append(generation)
+                except Exception as error:
+                    # Anything: a dead writer would leave every later shot
+                    # unsaved and every flush() timing out.
+                    print(f"Could not save shot history to {self.state_path}: {error}")
+                    break
+                done = generation
+            with self._cv:
+                if done is not None:
+                    self._ops = [item for item in self._ops if item[0] > done]
+                    self._saved = done
+                self._dropped.update(dropped)
+                self._written = batch[-1][0]
+                self._cv.notify_all()
+
+    def _has_new_ops(self) -> bool:
+        # Ops at or before _written were tried and failed: they wait for a
+        # newer change before they are tried again.
+        return bool(self._ops) and self._generation > self._written
+
+
+def _retired_payload(rows: list) -> dict:
+    """``retired_bags`` rows in the JSON log's shape, for the same parser."""
+    payload = {}
+    for bag_id, grams, dosed, undosed, recent_text in rows:
+        try:
+            recent = json.loads(recent_text)
+        except (TypeError, ValueError):
+            recent = []
+        payload[bag_id] = {
+            "dosed_g": grams,
+            "dosed_shots": dosed,
+            "undosed_shots": undosed,
+            "recent_doses": recent,
+        }
+    return payload
+
+
+def _insert_shot(row: tuple, next_id: int) -> Callable[[sqlite3.Connection], None]:
+    def op(connection: sqlite3.Connection) -> None:
+        connection.execute(_INSERT_SHOT, row)
+        _set_meta(connection, "next_id", next_id)
+
+    return op
+
+
+def _update_details(
+    shot_id: int, details: tuple, last_dose, last_bean
+) -> Callable[[sqlite3.Connection], None]:
+    assignments = ", ".join(f"{key} = ?" for key in _DETAIL_FIELDS)
+
+    def op(connection: sqlite3.Connection) -> None:
+        connection.execute(
+            f"UPDATE shots SET {assignments} WHERE id = ?", (*details, shot_id)
+        )
+        _set_meta(connection, "last_dose", last_dose)
+        _set_meta(connection, "last_bean", last_bean)
+
+    return op
+
+
+def _shift_stored(seconds: float) -> Callable[[sqlite3.Connection], None]:
+    def op(connection: sqlite3.Connection) -> None:
+        rows = connection.execute(
+            "SELECT id, started_at FROM shots WHERE clock_synced = 0"
+        ).fetchall()
+        for shot_id, stamp in rows:
+            try:
+                moved = _shift_stamp(stamp, seconds)
+            except (TypeError, ValueError):
+                continue
+            connection.execute(
+                "UPDATE shots SET started_at = ?, clock_synced = 1 WHERE id = ?",
+                (moved, shot_id),
+            )
+
+    return op
+
+
+class SqliteReferenceShots(ReferenceShots):
+    """The reference shots in the ``reference_shots`` and
+    ``reference_settings`` tables. The API is :class:`ReferenceShots`'s.
+
+    A change is one transaction that replaces both tables. A failed one
+    leaves the previous rows, and the previous references stay in use.
+    """
+
+    def __init__(self, database: Database):
+        super().__init__(state_path=None)
+        self.database = database
+        self.state_path = database.path
+        try:
+            loaded = self._read_stored()
+        except sqlite3.Error as error:
+            raise StorageError(
+                f"Could not read the reference shots in {self.state_path}: {error}"
+            ) from error
+        self._beans = loaded["beans"]
+        self._default = loaded["default"]
+        self._live_overlay = loaded["live_overlay"]
+
+    def _read_stored(self) -> dict:
+        with self.database.reading() as connection:
+            beans = connection.execute(
+                "SELECT bean_key, shot_id FROM reference_shots"
+            ).fetchall()
+            settings = connection.execute(
+                "SELECT default_id, live_overlay FROM reference_settings LIMIT 1"
+            ).fetchone()
+        payload: dict = {"beans": dict(beans)}
+        if settings is not None:
+            payload["default"] = settings[0]
+            payload["live_overlay"] = {0: False, 1: True}.get(settings[1], True)
+        parsed = _parse_references(payload)
+        parsed["beans"] = dict(sorted(parsed["beans"].items()))
+        return parsed
+
+    def _save_locked(self) -> None:
+        try:
+            with self.database.transaction() as connection:
+                connection.execute("DELETE FROM reference_shots")
+                connection.executemany(
+                    "INSERT INTO reference_shots (bean_key, shot_id) VALUES (?, ?)",
+                    sorted(self._beans.items()),
+                )
+                connection.execute("DELETE FROM reference_settings")
+                connection.execute(
+                    "INSERT INTO reference_settings (default_id, live_overlay) "
+                    "VALUES (?, ?)",
+                    (self._default, 1 if self._live_overlay else 0),
+                )
+        except sqlite3.Error as error:
+            raise ReferenceSaveError(
+                f"Could not save reference shots to {self.state_path}: {error}"
+            ) from error
+        self._unsaved = False
+
+    def _file_holds_locked(self) -> Optional[bool]:
+        """Whether the database holds the references in memory. None: unreadable."""
+        try:
+            return self._read_stored() == self._payload_locked()
+        except (sqlite3.Error, ValueError):
+            return None
+
+
+class SqliteBeanBags(BeanBags):
+    """The bean bags in the ``bean_bags`` and ``bean_settings`` tables.
+
+    The API is :class:`BeanBags`'s. A change is one transaction that
+    replaces both tables, so a bag and the settings move together. A failed
+    one leaves the previous rows, and the previous bags stay in use. How
+    much is left is worked out from the shots' doses, in SQL.
+    """
+
+    def __init__(self, database: Database, today: Optional[Callable[[], date]] = None):
+        super().__init__(state_path=None, today=today)
+        self.database = database
+        self.state_path = database.path
+        try:
+            loaded = self._read_stored()
+        except sqlite3.Error as error:
+            raise StorageError(
+                f"Could not read the bean bags in {self.state_path}: {error}"
+            ) from error
+        self._bags = loaded["bags"]
+        self._next_id = loaded["next_id"]
+        self._active_id = loaded["active_id"]
+        self._low_shots = loaded["low_shots"]
+        self._published_active = self._active_id
+
+    def _read_stored(self) -> dict:
+        with self.database.reading() as connection:
+            rows = connection.execute(
+                "SELECT id, name, roaster, roast_date, weight_g, open_date, archived "
+                "FROM bean_bags ORDER BY id"
+            ).fetchall()
+            settings = connection.execute(
+                "SELECT next_id, active_id, low_shots FROM bean_settings LIMIT 1"
+            ).fetchone()
+        payload: dict = {
+            "version": BEANS_FILE_VERSION,
+            "bags": [
+                {
+                    "id": bag_id,
+                    "name": name,
+                    "roaster": roaster,
+                    "roast_date": roast_date,
+                    "weight_g": weight_g,
+                    "open_date": open_date,
+                    "archived": archived == 1,
+                }
+                for bag_id, name, roaster, roast_date, weight_g, open_date, archived in rows
+            ],
+        }
+        if settings is not None:
+            payload["next_id"], payload["active_id"], payload["low_shots"] = settings
+        return _parse_beans(payload)
+
+    def _save_locked(self, keep_backup: bool = True) -> None:
+        # keep_backup is the JSON file's .bak. A transaction needs none.
+        _ = keep_backup
+        rows = [
+            (
+                bag["id"],
+                bag["name"],
+                bag.get("roaster"),
+                bag.get("roast_date"),
+                bag["weight_g"],
+                bag.get("open_date"),
+                1 if bag.get("archived") else 0,
+            )
+            for bag in self._bags.values()
+        ]
+        try:
+            with self.database.transaction() as connection:
+                connection.execute("DELETE FROM bean_bags")
+                connection.executemany(
+                    "INSERT INTO bean_bags (id, name, roaster, roast_date, weight_g, "
+                    "open_date, archived) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    rows,
+                )
+                connection.execute("DELETE FROM bean_settings")
+                connection.execute(
+                    "INSERT INTO bean_settings (next_id, active_id, low_shots) "
+                    "VALUES (?, ?, ?)",
+                    (self._next_id, self._active_id, self._low_shots),
+                )
+        except sqlite3.Error as error:
+            raise BagSaveError(
+                f"Could not save bean bags to {self.state_path}: {error}"
+            ) from error
+        self._unsaved = False
+
+    def _file_holds_locked(self) -> Optional[bool]:
+        """Whether the database holds the bags in memory. None: unreadable."""
+        try:
+            stored = self._read_stored()
+        except (sqlite3.Error, ValueError):
+            return None
+        return stored == {
+            "bags": dict(sorted(self._bags.items())),
+            "next_id": self._next_id,
+            "active_id": self._active_id,
+            "low_shots": self._low_shots,
+        }

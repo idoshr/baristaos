@@ -251,14 +251,21 @@ class StatusServer:
             """
             Saved shots, newest first, without curve samples.
 
-            Optional ``limit`` keeps the newest N summaries. ``count`` is
-            always the number of shots on hand. Read from memory: the log
-            was loaded at startup and is appended when a pull finishes.
+            Optional ``offset`` skips the newest N, and optional ``limit``
+            keeps N summaries after that. With neither, every summary is
+            returned. ``count`` is always the number of shots on hand. Read
+            from memory: the summaries are loaded at startup and appended
+            when a shot is saved.
             """
             limit = _parse_limit(request.args.get("limit"))
             if limit is False:
                 return jsonify({"error": "invalid limit"}), 400
-            return jsonify(self.shot_history.list_payload(limit=limit))
+            offset = _parse_limit(request.args.get("offset"))
+            if offset is False:
+                return jsonify({"error": "invalid offset"}), 400
+            return jsonify(
+                self.shot_history.list_payload(limit=limit, offset=offset or 0)
+            )
 
         @self.app.route("/api/shots/current")
         def shot_current():
@@ -1275,7 +1282,10 @@ def _private_connection() -> bool:
 
 
 def _parse_limit(raw: Optional[str]):
-    """A non-negative int, None when the query omits it, or False when invalid."""
+    """A non-negative int, None when the query omits it, or False when invalid.
+
+    Used for ``limit`` and ``offset`` alike.
+    """
     if raw is None:
         return None
     try:

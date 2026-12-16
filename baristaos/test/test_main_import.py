@@ -41,6 +41,7 @@ CLEARED = (
     "REFERENCE_SHOTS_STATE",
     "SHOT_HISTORY_MAX",
     "SHOT_HISTORY_STATE",
+    "STORAGE_BACKEND",
     "VISUALIZER_STATE",
     "WATER_TANK_ML",
     "WATER_TANK_STATE",
@@ -83,7 +84,10 @@ class TestMainImport(unittest.TestCase):
         self.home = Path(scratch.name)
         self.state = self.home / ".baristaos"
 
-    def _run(self, script, **env):
+    def _run(self, script, backend="json", **env):
+        """Run ``script`` in a fresh interpreter. ``backend`` None leaves the
+        storage setting unset, which is SQLite. The other tests here check
+        the JSON files, so they pin the JSON backend."""
         merged = {k: v for k, v in os.environ.items() if k not in CLEARED}
         merged.update(
             {
@@ -95,6 +99,8 @@ class TestMainImport(unittest.TestCase):
                 "WEB_PORT": "0",
             }
         )
+        if backend is not None:
+            merged["STORAGE_BACKEND"] = backend
         merged.update(env)
         result = subprocess.run(
             [sys.executable, "-c", script],
@@ -652,6 +658,220 @@ print("sim-max-ok")
         self.assertIn("sim-max-ok", result.stdout)
         self.assertEqual(self._real_files(), [])
 
+    def test_sqlite_is_the_default_and_leaves_the_json_files_alone(self):
+        self.state.mkdir(parents=True)
+        old = {
+            "sim_shot_history.json": '{"version": 1, "next_id": 2, "shots": []}',
+            "sim_reference_shots.json": '{"version": 1, "references": {}}',
+            "sim_beans.json": '{"version": 1, "next_id": 1, "bags": []}',
+        }
+        for name, text in old.items():
+            (self.state / name).write_text(text)
+        before = {
+            name: ((self.state / name).read_bytes(), (self.state / name).stat())
+            for name in old
+        }
+        script = """
+import main
+from baristaos.sqlite_store import SqliteShotHistory
+
+devices, _, _, serve, _ = main.build_from_env(sim=True)
+assert isinstance(serve.shot_history, SqliteShotHistory), serve.shot_history
+for part in (serve.shot_history, serve.references, serve.beans):
+    print("PATH", part.state_path)
+assert serve.shot_history._bag_source == serve.beans.active_id
+note = serve.shot_history.status_summary()["before_upgrade"]
+assert note == {"folder": "~/.baristaos", "setting": "STORAGE_BACKEND=json"}, note
+serve.shot_history.close()
+serve.tank.close()
+for sensor in devices:
+    stop = getattr(sensor, "stop", None)
+    if stop is not None:
+        stop()
+print("default-ok")
+"""
+        result = self._run(script, backend=None)
+        self.assertIn("default-ok", result.stdout)
+        paths = {
+            line.split(" ", 1)[1]
+            for line in result.stdout.splitlines()
+            if line.startswith("PATH ")
+        }
+        self.assertEqual(paths, {str(self.state / "sim_baristaos.db")})
+        for name, (data, stat) in before.items():
+            with self.subTest(name=name):
+                self.assertEqual((self.state / name).read_bytes(), data)
+                self.assertEqual(
+                    (self.state / name).stat().st_mtime_ns, stat.st_mtime_ns
+                )
+        names = sorted(path.name for path in self.state.iterdir())
+        self.assertNotIn("sim_shot_history.json.bak", names)
+        self.assertNotIn("sim_beans.json.bak", names)
+        self.assertEqual(self._real_files(), [])
+
+    def test_an_unknown_backend_is_refused_before_anything_opens(self):
+        script = (
+            _NO_SENSORS
+            + """
+for web in ("true", "false"):
+    for sim in (True, False):
+        try:
+            main.build_from_env(sim=sim, environ={"WEB_ENABLE": web})
+        except ValueError as error:
+            assert "STORAGE_BACKEND" in str(error), error
+        else:
+            raise AssertionError("STORAGE_BACKEND=postgres was accepted")
+assert built == [], built
+try:
+    main.main(["--sim"])
+except ValueError as error:
+    assert "STORAGE_BACKEND" in str(error), error
+else:
+    raise AssertionError("main ran with STORAGE_BACKEND=postgres")
+print("backend-ok")
+"""
+        )
+        result = self._run(script, backend="postgres")
+        self.assertIn("backend-ok", result.stdout)
+        self.assertFalse(self.state.exists())
+
+    def test_with_the_dashboard_off_sqlite_shots_still_go_to_the_saved_bag(self):
+        seed = """
+import main
+from baristaos.storage import open_stores
+
+stores = open_stores("sqlite", main._state_paths(True)[2], "unused", "unused", True)
+stores.beans.add({"name": "Old", "weight_g": 250})
+kiambu = stores.beans.add({"name": "Kiambu", "weight_g": 250})
+stores.beans.select(kiambu)
+stores.close()
+print("ACTIVE", kiambu)
+"""
+        seeded = self._run(seed, backend=None)
+        active = [
+            line.split()[1]
+            for line in seeded.stdout.splitlines()
+            if line.startswith("ACTIVE ")
+        ]
+        self.assertEqual(active, ["2"])
+        script = """
+from baristaos.app import BaristaOS
+
+def _report(self, max_ticks=None, max_seconds=None):
+    print("BAG", self.shot_history._bag_source())
+    print("KIND", type(self.shot_history).__name__)
+    for sensor in self.all_sensors:
+        stop = getattr(sensor, "stop", None)
+        if stop is not None:
+            stop()
+    return 0
+
+BaristaOS.run = _report
+import main
+
+assert main.main(["--sim"]) == 0
+assert main.web_server is None
+print("headless-ok")
+"""
+        result = self._run(script, backend=None, WEB_ENABLE="false")
+        self.assertIn("headless-ok", result.stdout)
+        self.assertIn("BAG 2", result.stdout)
+        self.assertIn("KIND SqliteShotHistory", result.stdout)
+        self.assertFalse((self.state / "sim_beans.json").exists())
+
+    def test_no_state_file_is_the_database_or_its_wal_or_shm(self):
+        script = """
+import os
+
+import main
+from baristaos.state_home import expand_state_path
+
+database = expand_state_path("~/.baristaos/sim_baristaos.db")
+for web in ("true", "false"):
+    for variable in ("MACHINE_PROFILE_STATE", "WATER_TANK_STATE"):
+        for suffix in ("", "-wal", "-shm"):
+            try:
+                main.build_from_env(
+                    sim=True, environ={"WEB_ENABLE": web, variable: database + suffix}
+                )
+            except ValueError as error:
+                assert "database" in str(error), error
+            else:
+                raise AssertionError(variable + suffix + " was the database")
+for suffix in ("", "-wal", "-shm"):
+    try:
+        main.build_from_env(sim=True, environ={"VISUALIZER_STATE": database + suffix})
+    except ValueError as error:
+        assert "VISUALIZER_STATE" in str(error), error
+    else:
+        raise AssertionError("the Visualizer file was the database" + suffix)
+assert not os.path.exists(database), "the database was opened"
+print("database-names-ok")
+"""
+        result = self._run(script, backend=None)
+        self.assertIn("database-names-ok", result.stdout)
+
+    def test_one_database_gets_one_dashboard(self):
+        script = (
+            _NO_SENSORS
+            + """
+import os
+
+from baristaos.state_home import expand_state_path
+
+_, _, _, serve, _ = main.build_from_env(sim=False)
+database = expand_state_path("~/.baristaos/baristaos.db")
+assert serve.shot_history.state_path == database, serve.shot_history.state_path
+# The same files on the JSON backend: refused, not a second shot log.
+try:
+    main.build_from_env(sim=False, environ={"STORAGE_BACKEND": "json"})
+except ValueError as error:
+    assert "STORAGE_BACKEND" in str(error), error
+else:
+    raise AssertionError("another backend got the open server")
+# Another shot file in the same folder is the same database.
+try:
+    main.build_from_env(
+        sim=False, environ={"SHOT_HISTORY_STATE": "~/.baristaos/other_shots.json"}
+    )
+except ValueError as error:
+    assert "already open" in str(error), error
+else:
+    raise AssertionError("two dashboards share one database")
+# A JSON dashboard whose files are this database: refused too.
+for variable in ("REFERENCE_SHOTS_STATE", "BEAN_BAGS_STATE", "WATER_TANK_STATE"):
+    try:
+        main.build_from_env(
+            sim=False,
+            environ={
+                "STORAGE_BACKEND": "json",
+                "SHOT_HISTORY_STATE": "~/.baristaos/json_shots.json",
+                "MACHINE_PROFILE_STATE": "~/.baristaos/json_profile.json",
+                variable: database + "-wal",
+            },
+        )
+    except ValueError as error:
+        assert "already open" in str(error) or "database" in str(error), error
+    else:
+        raise AssertionError(variable + " was an open database")
+assert not os.path.exists(expand_state_path("~/.baristaos/json_shots.json"))
+serve.shot_history.close()
+serve.tank.close()
+# Closed: the next build opens the database again.
+_, _, _, fresh, _ = main.build_from_env(sim=False)
+assert fresh is not serve
+fresh.shot_history.close()
+fresh.tank.close()
+print("one-database-ok")
+"""
+        )
+        result = self._run(script, backend=None)
+        self.assertIn("one-database-ok", result.stdout)
+        # The tank and profile are written; no JSON store was opened.
+        for name in ("shot_history.json", "reference_shots.json", "beans.json"):
+            self.assertFalse((self.state / name).exists(), name)
+        self.assertTrue((self.state / "baristaos.db").exists())
+
 
 class TestReferencePath(unittest.TestCase):
     def test_sim_has_its_own_file_and_the_variable_overrides_both(self):
@@ -681,6 +901,44 @@ class TestBeansPath(unittest.TestCase):
         with mock.patch.dict(os.environ, {"BEAN_BAGS_STATE": "/srv/beans.json"}):
             self.assertEqual(main._beans_path(True), "/srv/beans.json")
             self.assertEqual(main._beans_path(False), "/srv/beans.json")
+
+
+class TestDatabasePath(unittest.TestCase):
+    def test_beside_the_shot_history_and_sim_has_its_own(self):
+        import main
+        from baristaos.state_home import expand_state_path
+
+        env = {k: v for k, v in os.environ.items() if k != "SHOT_HISTORY_STATE"}
+        with mock.patch.dict(os.environ, env, clear=True):
+            folder = os.path.dirname(expand_state_path("~/.baristaos/x.json"))
+            self.assertEqual(
+                main._database_path(False), os.path.join(folder, "baristaos.db")
+            )
+            self.assertEqual(
+                main._database_path(True), os.path.join(folder, "sim_baristaos.db")
+            )
+        with mock.patch.dict(os.environ, {"SHOT_HISTORY_STATE": "/srv/bar/shots.json"}):
+            self.assertEqual(main._database_path(False), "/srv/bar/baristaos.db")
+            self.assertEqual(main._database_path(True), "/srv/bar/sim_baristaos.db")
+        home = os.path.expanduser("~")
+        with mock.patch.dict(os.environ, {"SHOT_HISTORY_STATE": "~/elsewhere/s.json"}):
+            self.assertEqual(
+                main._database_path(False),
+                os.path.join(home, "elsewhere", "baristaos.db"),
+            )
+
+    def test_its_names_are_the_file_its_wal_and_its_shm(self):
+        import main
+
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        folder = os.path.realpath(scratch.name)
+        path = os.path.join(folder, "baristaos.db")
+        self.assertEqual(
+            main._database_names(path),
+            frozenset({path, path + "-wal", path + "-shm"}),
+        )
+        self.assertEqual(main._database_names(None), frozenset())
 
 
 class TestVisualizerPath(unittest.TestCase):

@@ -728,45 +728,64 @@ class ShotHistory:
         large log cannot stall ``classifier.update``.
         """
         with self._lock:
-            if opened is None:
-                active = self._active
-                self._active = None
-            else:
-                # Already detached. Leave a curve that opened since then.
-                active = opened
-            if active is None:
+            shot = self._close_locked(seconds, ml, opened)
+            if shot is None:
                 return None
-            try:
-                seconds_value = _required_float(seconds, "seconds")
-                ml_value = _required_float(ml, "ml")
-            except ValueError as error:
-                print(f"Dropping shot with unreadable totals: {error}")
-                return None
-            if seconds_value < 0 or ml_value < 0:
-                print(
-                    "Dropping shot with negative totals: "
-                    f"seconds={seconds_value}, ml={ml_value}"
-                )
-                return None
-            shot = active.finish(
-                self._next_id, seconds_value, ml_value, self.max_samples
-            )
-            shot["simulated"] = self.simulated
-            self._next_id += 1
-            self._shots.append(shot)
-            if len(self._shots) > self.max_shots:
-                excess = len(self._shots) - self.max_shots
-                self._retire_locked(self._shots[:excess])
-                for gone in self._shots[:excess]:
-                    self._queued_in.pop(gone["id"], None)
-                del self._shots[:excess]
-            stored = self._public(shot, with_samples=True)
-            # Built even with no file: it also drops caches of trimmed shots.
-            payload = self._snapshot_locked()
-            if self.state_path:
-                self._queued_in[shot["id"]] = self._enqueue(payload)
+            stored = self._keep_locked(shot)
         if self.state_path and wait:
             self.flush()
+        return stored
+
+    def _close_locked(self, seconds, ml, opened) -> Optional[dict]:
+        """Finish the open curve into a new record. Call with ``_lock`` held.
+
+        Takes the next id. Returns None, and keeps nothing, when nothing was
+        open or the totals could not be read.
+        """
+        if opened is None:
+            active = self._active
+            self._active = None
+        else:
+            # Already detached. Leave a curve that opened since then.
+            active = opened
+        if active is None:
+            return None
+        try:
+            seconds_value = _required_float(seconds, "seconds")
+            ml_value = _required_float(ml, "ml")
+        except ValueError as error:
+            print(f"Dropping shot with unreadable totals: {error}")
+            return None
+        if seconds_value < 0 or ml_value < 0:
+            print(
+                "Dropping shot with negative totals: "
+                f"seconds={seconds_value}, ml={ml_value}"
+            )
+            return None
+        shot = active.finish(self._next_id, seconds_value, ml_value, self.max_samples)
+        shot["simulated"] = self.simulated
+        self._next_id += 1
+        return shot
+
+    def _keep_locked(self, shot: dict) -> dict:
+        """Add a finished shot to the log and queue the file write.
+
+        Call with ``_lock`` held. The oldest shots past ``max_shots`` fall
+        off, and their doses go into the bags' tally. Returns the stored
+        record as the API serves it.
+        """
+        self._shots.append(shot)
+        if len(self._shots) > self.max_shots:
+            excess = len(self._shots) - self.max_shots
+            self._retire_locked(self._shots[:excess])
+            for gone in self._shots[:excess]:
+                self._queued_in.pop(gone["id"], None)
+            del self._shots[:excess]
+        stored = self._public(shot, with_samples=True)
+        # Built even with no file: it also drops caches of trimmed shots.
+        payload = self._snapshot_locked()
+        if self.state_path:
+            self._queued_in[shot["id"]] = self._enqueue(payload)
         return stored
 
     def abandon(self) -> None:
@@ -865,16 +884,17 @@ class ShotHistory:
                 tally["dosed_shots"] += 1
                 tally["recent_doses"] = (tally["recent_doses"] + [dose])[-RECENT_DOSES:]
 
-    def list_payload(self, limit: Optional[int] = None) -> dict:
+    def list_payload(self, limit: Optional[int] = None, offset: int = 0) -> dict:
         """
         Summary list for ``GET /api/shots``.
 
         ``count`` is how many shots are kept, not how many this response
-        carries. Summaries are newest first and omit the curves. ``limit``
-        of None returns every summary; ``0`` returns none.
+        carries. Summaries are newest first and omit the curves. ``offset``
+        skips that many of the newest first. ``limit`` of None returns every
+        summary after that; ``0`` returns none.
         """
         with self._lock:
-            chosen = _newest(self._shots, limit)
+            chosen = _newest(self._shots, limit, offset)
             return self._with_memory(
                 {
                     "count": len(self._shots),
@@ -1336,13 +1356,20 @@ def _channeling(shot: dict, thresholds: ChannelingThresholds) -> dict:
 
 
 def _public_shot(
-    shot: dict, with_samples: bool, channeling: Optional[dict] = None
+    shot: dict,
+    with_samples: bool,
+    channeling: Optional[dict] = None,
+    volume_suspect: Optional[bool] = None,
 ) -> dict:
     """A copy safe to hand to a request thread.
 
     ``channeling`` is the shot's derived channeling keys, worked out with
-    the default thresholds when omitted.
+    the default thresholds when omitted. ``volume_suspect`` is worked out
+    from the curve when omitted. A store that keeps a summary without its
+    curve passes both.
     """
+    if volume_suspect is None:
+        volume_suspect = shot_volume_suspect(shot.get("ml"), shot.get("samples"))
     summary = {
         "id": shot["id"],
         "started_at": shot["started_at"],
@@ -1355,7 +1382,7 @@ def _public_shot(
         "simulated": shot.get("simulated") is True,
         # Derived for the API. Not stored on the record, so loading a shot
         # and saving a later one does not rewrite the older file entry.
-        "volume_suspect": shot_volume_suspect(shot.get("ml"), shot.get("samples")),
+        "volume_suspect": volume_suspect,
     }
     # Derived the same way, and not stored: a shot saved before this check
     # existed is flagged when served, and its file entry is left as it was.
@@ -1372,16 +1399,15 @@ def _public_shot(
     return summary
 
 
-def _newest(shots: list[dict], limit: Optional[int]) -> list[dict]:
-    """Newest first. ``limit`` None keeps all; 0 keeps none.
+def _newest(shots: list[dict], limit: Optional[int], offset: int = 0) -> list[dict]:
+    """Newest first, after skipping the ``offset`` newest. ``limit`` None keeps
+    the rest; 0 keeps none.
 
-    ``shots[-0:]`` is the whole list in Python, so a zero limit is handled
-    on its own.
+    Slices are worked out from the end, so a zero limit and a zero offset
+    are handled on their own: ``shots[-0:]`` is the whole list in Python.
     """
-    if limit is None:
-        chosen = shots
-    elif limit <= 0:
-        chosen = []
-    else:
-        chosen = shots[-limit:]
-    return list(reversed(chosen))
+    end = len(shots) - max(offset, 0)
+    if end <= 0 or (limit is not None and limit <= 0):
+        return []
+    start = 0 if limit is None else max(end - limit, 0)
+    return list(reversed(shots[start:end]))

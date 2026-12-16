@@ -1,0 +1,1111 @@
+"""The SQLite backend: shots, reference shots and bean bags in one database."""
+
+import json
+import os
+import sqlite3
+import stat
+import tempfile
+import threading
+import time
+import unittest
+from contextlib import contextmanager
+from datetime import date, datetime
+from unittest import mock
+
+from baristaos import sqlite_store, storage
+from baristaos.bean_bags import BagSaveError, BeanBags
+from baristaos.reference_shots import ReferenceSaveError, ReferenceShots
+from baristaos.shot_history import ShotHistory
+from baristaos.sqlite_store import (
+    BUSY_TIMEOUT_MS,
+    SCHEMA_VERSION,
+    Database,
+    SqliteBeanBags,
+    SqliteReferenceShots,
+    SqliteShotHistory,
+    StorageError,
+)
+from baristaos.test.test_channeling_guard import curve, drop_at
+from baristaos.visualizer import VisualizerSettings, credentials_from_body
+from baristaos.water_tank import WaterTank
+from baristaos.web.status_server import StatusServer
+
+# 2027-01-15, mid-morning in any timezone from UTC-8 to UTC+10.
+NOW = 1_800_000_000.0
+DAY = 86_400.0
+HEADER = {"X-Espresso-Dashboard": "1"}
+TABLES = {
+    "meta": ["key", "value"],
+    "shots": [
+        "id",
+        "started_at",
+        "seconds",
+        "ml",
+        "peak_head_bar",
+        "peak_boiler_bar",
+        "peak_flow_mls",
+        "clock_synced",
+        "simulated",
+        "dose",
+        "bean",
+        "grind",
+        "note",
+        "rating",
+        "bean_bag_id",
+        "samples_json",
+    ],
+    "retired_bags": [
+        "bag_id",
+        "dosed_g",
+        "dosed_shots",
+        "undosed_shots",
+        "recent_doses_json",
+    ],
+    "reference_shots": ["bean_key", "shot_id"],
+    "reference_settings": ["default_id", "live_overlay"],
+    "bean_bags": [
+        "id",
+        "name",
+        "roaster",
+        "roast_date",
+        "weight_g",
+        "open_date",
+        "archived",
+    ],
+    "bean_settings": ["next_id", "active_id", "low_shots"],
+}
+DERIVED = ("volume_suspect", "possible_channeling", "channeling_at")
+
+
+class Clock:
+    """A wall clock the test moves."""
+
+    def __init__(self, start=NOW):
+        self.now = start
+
+    def __call__(self):
+        return self.now
+
+
+def plain_points(seconds=27.0, head=9.0, boiler=1.2, flow=1.4, step=0.25):
+    points = []
+    for index in range(int(seconds / step) + 1):
+        points.append((index * step, head, boiler, flow))
+    return points
+
+
+def curve_points(samples):
+    return [
+        (point["t"], point["head_bar"], point["boiler_bar"], point["flow_mls"])
+        for point in samples
+    ]
+
+
+def record(history, points=None, seconds=27.0, ml=36.0, wait=True):
+    """Open, sample and save one shot. Returns the stored record."""
+    history.open()
+    for elapsed, head, boiler, flow in points or plain_points(seconds):
+        history.sample(elapsed, head, boiler, flow)
+    return history.commit(seconds, ml, wait=wait)
+
+
+def rich_shot(history):
+    """A shot with missing readings, a bridged stall and a closing point."""
+    history.open()
+    history.sample(0.0, None, 1.1, None)
+    history.sample(0.25, 2.5, None, 0.4)
+    history.sample(0.5, 8.75, 1.15, 1.6)
+    history.sample(0.75, 9.1, 1.2, None)
+    # The render loop stalls while the shot brews: filled points bridge it.
+    history.bridge_stall(3.0)
+    history.sample(3.0, 9.0, 1.2, 1.8)
+    history.sample(3.25, 8.9, None, 1.9)
+    history.extend_to(4.5)
+    return history.commit(4.2, 31.4)
+
+
+def snapshot(folder, skip=None):
+    """Each file's bytes and modification time, by name."""
+    found = {}
+    for entry in sorted(os.listdir(folder)):
+        if skip and entry.startswith(skip):
+            continue
+        path = os.path.join(folder, entry)
+        with open(path, "rb") as handle:
+            found[entry] = (handle.read(), os.stat(path).st_mtime_ns)
+    return found
+
+
+class Scratch(unittest.TestCase):
+    def setUp(self):
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        self.dir = scratch.name
+        self.path = os.path.join(self.dir, "baristaos.db")
+
+    def database(self):
+        database = Database(self.path)
+        self.addCleanup(database.close)
+        return database
+
+    def sqlite_history(self, database=None, cls=SqliteShotHistory, **kwargs):
+        kwargs.setdefault("now", lambda: NOW)
+        history = cls(database or Database(self.path), **kwargs)
+        self.addCleanup(history.close)
+        return history
+
+    def json_history(self, **kwargs):
+        kwargs.setdefault("now", lambda: NOW)
+        kwargs.setdefault("state_path", os.path.join(self.dir, "shot_history.json"))
+        history = ShotHistory(**kwargs)
+        self.addCleanup(history.close)
+        return history
+
+    def rows(self, sql, params=()):
+        connection = sqlite3.connect(self.path)
+        try:
+            return connection.execute(sql, params).fetchall()
+        finally:
+            connection.close()
+
+    def execute(self, *statements):
+        connection = sqlite3.connect(self.path, isolation_level=None)
+        try:
+            for statement in statements:
+                connection.execute(statement)
+        finally:
+            connection.close()
+
+    def server(self, history, references=None, beans=None, **kwargs):
+        return StatusServer(
+            port=0,
+            tank=WaterTank(state_path=None),
+            shot_history=history,
+            references=references,
+            beans=beans,
+            **kwargs,
+        )
+
+
+class TestSchema(Scratch):
+    def test_the_tables_are_the_ones_the_issue_lists(self):
+        self.database()
+        for table, columns in TABLES.items():
+            found = [row[1] for row in self.rows(f"PRAGMA table_info({table})")]
+            self.assertEqual(found, columns, table)
+        indexed = {
+            self.rows(f"PRAGMA index_info({row[1]})")[0][2]
+            for row in self.rows("PRAGMA index_list(shots)")
+        }
+        self.assertLessEqual({"started_at", "bean_bag_id"}, indexed)
+        self.assertEqual(self.rows("PRAGMA user_version"), [(SCHEMA_VERSION,)])
+        self.assertEqual(
+            self.rows("SELECT value FROM meta WHERE key = 'schema_version'"),
+            [(SCHEMA_VERSION,)],
+        )
+
+    def test_wal_normal_sync_and_a_busy_timeout_on_both_connections(self):
+        database = self.database()
+        self.assertEqual(self.rows("PRAGMA journal_mode"), [("wal",)])
+        for connection in (database._writer, database._reader):
+            # 1 is NORMAL; FULL would be 2.
+            synchronous = connection.execute("PRAGMA synchronous").fetchone()[0]
+            self.assertEqual(synchronous, 1)
+            timeout = connection.execute("PRAGMA busy_timeout").fetchone()[0]
+            self.assertEqual(timeout, BUSY_TIMEOUT_MS)
+
+    def test_the_database_and_its_wal_and_shm_are_0600(self):
+        previous = os.umask(0o022)
+        self.addCleanup(os.umask, previous)
+        history = self.sqlite_history()
+        record(history)
+        for suffix in ("", "-wal", "-shm"):
+            name = self.path + suffix
+            self.assertTrue(os.path.exists(name), name)
+            self.assertEqual(stat.S_IMODE(os.stat(name).st_mode), 0o600, name)
+
+    def test_an_existing_database_is_made_0600(self):
+        self.database().close()
+        os.chmod(self.path, 0o644)
+        self.database()
+        for suffix in ("", "-wal", "-shm"):
+            name = self.path + suffix
+            if os.path.exists(name):
+                self.assertEqual(stat.S_IMODE(os.stat(name).st_mode), 0o600, name)
+
+    def test_a_file_that_is_not_a_database_is_refused_and_left_alone(self):
+        with open(self.path, "wb") as handle:
+            handle.write(b"not a database, and not to be overwritten\n" * 50)
+        with open(self.path, "rb") as handle:
+            before = handle.read()
+        with self.assertRaises(StorageError):
+            Database(self.path)
+        with open(self.path, "rb") as handle:
+            self.assertEqual(handle.read(), before)
+
+    def test_a_database_from_a_newer_release_is_refused_and_left_alone(self):
+        self.execute("PRAGMA user_version = 99", "CREATE TABLE later (x)")
+        with open(self.path, "rb") as handle:
+            before = handle.read()
+        with self.assertRaises(StorageError) as caught:
+            Database(self.path)
+        self.assertIn("newer release", str(caught.exception))
+        with open(self.path, "rb") as handle:
+            self.assertEqual(handle.read(), before)
+
+    def test_the_visualizer_account_is_never_in_the_database(self):
+        database = self.database()
+        history = self.sqlite_history(database)
+        visualizer = VisualizerSettings(
+            state_path=os.path.join(self.dir, "visualizer.json")
+        )
+        server = self.server(
+            history,
+            SqliteReferenceShots(database),
+            SqliteBeanBags(database),
+            visualizer=visualizer,
+        )
+        token = "secret-token-0123456789abcdef"
+        server.visualizer.save(credentials_from_body({"token": token}))
+        record(history)
+        names = {row[0] for row in self.rows("SELECT name FROM sqlite_master")}
+        self.assertFalse({name for name in names if "visualizer" in name})
+        for suffix in ("", "-wal"):
+            with open(self.path + suffix, "rb") as handle:
+                self.assertNotIn(token.encode(), handle.read())
+        for table in TABLES:
+            self.assertNotIn(token, json.dumps(self.rows(f"SELECT * FROM {table}")))
+        mode = os.stat(visualizer.state_path).st_mode
+        self.assertEqual(stat.S_IMODE(mode), 0o600)
+
+
+class TestRoundTrip(Scratch):
+    def test_a_shot_round_trips_and_matches_the_json_backend(self):
+        stored = {}
+        for name, history in (
+            ("json", self.json_history()),
+            ("sqlite", self.sqlite_history()),
+        ):
+            history.link_bags(lambda: 3)
+            first = rich_shot(history)
+            record(history)
+            history.update(
+                first["id"],
+                {
+                    "dose": 18.04,
+                    "bean": "  Ethiopia   Guji ",
+                    "grind": "12",
+                    "note": "sweet",
+                    "rating": 4,
+                },
+            )
+            stored[name] = {
+                "get": history.get(first["id"]),
+                "list": history.list_payload(),
+                "status": history.status_summary(),
+                "usage": history.bag_usage(),
+            }
+        self.assertEqual(stored["sqlite"], stored["json"])
+        shot = stored["sqlite"]["get"]
+        self.assertEqual(shot["bean_bag_id"], 3)
+        self.assertEqual(shot["dose"], 18.0)
+        self.assertEqual(shot["bean"], "Ethiopia Guji")
+        self.assertIsNone(shot["samples"][0]["head_bar"])
+        self.assertIsNone(shot["samples"][0]["flow_mls"])
+        self.assertTrue(any(point.get("filled") for point in shot["samples"]))
+        self.assertTrue(
+            all(point.get("filled", True) is True for point in shot["samples"])
+        )
+
+        # Read back from disk, the curve and the details are the same.
+        again = self.sqlite_history()
+        self.assertEqual(again.get(shot["id"]), stored["json"]["get"])
+        self.assertEqual(again.list_payload(), stored["json"]["list"])
+        self.assertEqual(again.status_summary(), stored["json"]["status"])
+        text = self.rows("SELECT samples_json FROM shots WHERE id = 1")[0][0]
+        self.assertEqual(json.loads(text), shot["samples"])
+
+    def test_a_simulated_shot_and_an_unsynced_one_keep_their_flags(self):
+        history = self.sqlite_history(simulated=True, now=lambda: 1000.0)
+        # An epoch clock that systemd has not synced yet.
+        history._clock_synced = False
+        shot = record(history)
+        self.assertTrue(shot["simulated"])
+        self.assertFalse(shot["clock_synced"])
+        again = self.sqlite_history()
+        self.assertTrue(again.get(1)["simulated"])
+        self.assertFalse(again.get(1)["clock_synced"])
+
+
+class TestEveryShotIsKept(Scratch):
+    def test_sqlite_keeps_past_200_and_adds_no_retired_rows(self):
+        history = self.sqlite_history()
+        history.link_bags(lambda: 1)
+        for _ in range(205):
+            record(history, plain_points(2.0), seconds=2.0, wait=False)
+        history.update(1, {"dose": 18.0})
+        history.flush()
+        self.assertEqual(history.list_payload()["count"], 205)
+        self.assertEqual(self.rows("SELECT COUNT(*) FROM shots"), [(205,)])
+        self.assertEqual(self.rows("SELECT COUNT(*) FROM retired_bags"), [(0,)])
+        usage, _ = history.bag_usage()
+        self.assertEqual(usage[1]["dosed_shots"] + usage[1]["undosed_shots"], 205)
+        self.assertEqual(usage[1]["dosed_g"], 18.0)
+        self.assertIsNotNone(history.get(1))
+        history.close()
+        self.assertEqual(self.sqlite_history().list_payload()["count"], 205)
+
+    def test_the_json_fallback_still_trims_at_200_and_retires_doses(self):
+        stores = storage.open_stores(
+            storage.JSON,
+            os.path.join(self.dir, "shot_history.json"),
+            os.path.join(self.dir, "reference_shots.json"),
+            os.path.join(self.dir, "beans.json"),
+            sim=False,
+        )
+        self.addCleanup(stores.close)
+        history = stores.shot_history
+        self.assertNotIsInstance(history, SqliteShotHistory)
+        self.assertEqual(history.max_shots, 200)
+        history.link_bags(lambda: 1)
+        record(history, plain_points(2.0), seconds=2.0)
+        record(history, plain_points(2.0), seconds=2.0)
+        history.update(1, {"dose": 18.0})
+        history.update(2, {"dose": 18.5})
+        for _ in range(200):
+            record(history, plain_points(2.0), seconds=2.0, wait=False)
+        history.flush()
+        self.assertEqual(history.list_payload()["count"], 200)
+        with open(os.path.join(self.dir, "shot_history.json")) as handle:
+            saved = json.load(handle)
+        self.assertEqual(len(saved["shots"]), 200)
+        self.assertEqual(saved["shots"][0]["id"], 3)
+        tally = saved["retired_bags"]["1"]
+        self.assertEqual(tally["dosed_g"], 36.5)
+        self.assertEqual(tally["dosed_shots"], 2)
+        self.assertEqual(tally["recent_doses"], [18.0, 18.5])
+        self.assertFalse(os.path.exists(self.path))
+
+
+class TestWrites(Scratch):
+    def test_samples_never_write_and_a_commit_writes_once(self):
+        database = self.database()
+        history = self.sqlite_history(database)
+        statements = []
+        database._writer.set_trace_callback(statements.append)
+        history.open()
+        for elapsed, head, boiler, flow in plain_points(30.0):
+            history.sample(elapsed, head, boiler, flow)
+        history.bridge_stall(32.0)
+        history.extend_to(33.0)
+        time.sleep(0.05)
+        self.assertEqual(statements, [])
+        self.assertEqual(self.rows("SELECT COUNT(*) FROM shots"), [(0,)])
+        history.commit(30.0, 36.0)
+        inserts = [sql for sql in statements if sql.startswith("INSERT INTO shots")]
+        self.assertEqual(len(inserts), 1)
+        self.assertEqual(statements.count("BEGIN IMMEDIATE"), 1)
+        self.assertEqual(statements.count("COMMIT"), 1)
+        self.assertEqual(self.rows("SELECT COUNT(*) FROM shots"), [(1,)])
+
+    def test_editing_a_shot_is_one_transaction(self):
+        database = self.database()
+        history = self.sqlite_history(database)
+        record(history)
+        statements = []
+        database._writer.set_trace_callback(statements.append)
+        history.update(1, {"dose": 18.0, "bean": "Kiambu", "rating": 5})
+        self.assertEqual(statements[0], "BEGIN IMMEDIATE")
+        self.assertEqual(statements[-1], "COMMIT")
+        self.assertEqual(statements.count("BEGIN IMMEDIATE"), 1)
+        self.assertTrue(any(sql.startswith("UPDATE shots") for sql in statements))
+        self.assertEqual(
+            self.rows("SELECT dose, bean, rating FROM shots"), [(18.0, "Kiambu", 5)]
+        )
+        self.assertEqual(
+            dict(self.rows("SELECT key, value FROM meta WHERE key LIKE 'last_%'")),
+            {"last_dose": 18.0, "last_bean": "Kiambu"},
+        )
+
+    def test_a_failed_transaction_leaves_the_previous_shot_details_and_bags(self):
+        database = self.database()
+        history = self.sqlite_history(database)
+        beans = SqliteBeanBags(database)
+        references = SqliteReferenceShots(database)
+        bag = beans.add({"name": "Kiambu", "weight_g": 250})
+        history.link_bags(beans.active_id)
+        record(history)
+        history.update(1, {"dose": 18.0, "grind": "11"})
+        references.set(1, None)
+        before_usage = history.bag_usage()[0]
+
+        # Each write is refused halfway, after its first statement ran.
+        self.execute(
+            "CREATE TRIGGER refuse_meta BEFORE INSERT ON meta "
+            "WHEN NEW.key = 'last_bean' BEGIN SELECT RAISE(ABORT, 'refused'); END",
+            "CREATE TRIGGER refuse_bags BEFORE INSERT ON bean_settings "
+            "BEGIN SELECT RAISE(ABORT, 'refused'); END",
+            "CREATE TRIGGER refuse_refs BEFORE INSERT ON reference_settings "
+            "BEGIN SELECT RAISE(ABORT, 'refused'); END",
+        )
+        history.update(1, {"dose": 20.0, "bean": "Kiambu", "grind": None})
+        self.assertEqual(
+            self.rows("SELECT dose, bean, grind FROM shots WHERE id = 1"),
+            [(18.0, None, "11")],
+        )
+        self.assertEqual(history.wait_until_saved(1, 0.5), "saved")
+        with self.assertRaises(BagSaveError):
+            beans.edit(bag, {"weight_g": 500})
+        with self.assertRaises(ReferenceSaveError):
+            references.set(1, "Kiambu")
+        self.assertEqual(self.rows("SELECT weight_g FROM bean_bags"), [(250.0,)])
+        self.assertEqual(self.rows("SELECT bean_key FROM reference_shots"), [])
+        self.assertEqual(self.rows("SELECT default_id FROM reference_settings"), [(1,)])
+        # The previous bags stay in use, and the bag total is the saved one.
+        self.assertEqual(beans.public(*history.bag_usage())["bags"][0]["weight_g"], 250)
+        self.assertEqual(history.bag_usage()[0], before_usage)
+        history.close()
+        again = self.sqlite_history()
+        self.assertEqual(again.get(1)["dose"], 18.0)
+        self.assertEqual(again.get(1)["grind"], "11")
+        self.assertNotIn("bean", again.get(1))
+
+    def test_a_write_that_fails_is_tried_again_in_order_with_the_next_change(self):
+        database = self.database()
+        history = self.sqlite_history(database)
+        real = database.transaction
+        calls = []
+
+        @contextmanager
+        def flaky():
+            calls.append(1)
+            if len(calls) == 1:
+                raise sqlite3.OperationalError("disk I/O error")
+            with real() as connection:
+                yield connection
+
+        database.transaction = flaky
+        record(history)
+        self.assertEqual(history.wait_until_saved(1, 0.2), "failed")
+        self.assertEqual(self.rows("SELECT COUNT(*) FROM shots"), [(0,)])
+        self.assertIsNotNone(history.get(1)["samples"])
+        record(history)
+        self.assertEqual(history.wait_until_saved(1, 2.0), "saved")
+        self.assertEqual(history.wait_until_saved(2, 2.0), "saved")
+        self.assertEqual(self.rows("SELECT id FROM shots ORDER BY id"), [(1,), (2,)])
+
+    def test_a_write_that_can_never_succeed_is_dropped_and_the_next_goes(self):
+        history = self.sqlite_history()
+        self.execute(
+            "CREATE TRIGGER refuse_one BEFORE INSERT ON shots WHEN NEW.id = 1 "
+            "BEGIN SELECT RAISE(ABORT, 'refused'); END"
+        )
+        record(history)
+        self.assertEqual(history.wait_until_saved(1, 0.5), "failed")
+        record(history)
+        self.assertEqual(history.wait_until_saved(2, 2.0), "saved")
+        self.assertEqual(history.wait_until_saved(1, 0.1), "failed")
+        self.assertEqual(self.rows("SELECT id FROM shots"), [(2,)])
+
+
+class TestDerived(Scratch):
+    def test_derived_keys_are_served_and_never_stored(self):
+        # Every point of the 3 Hz curve is stored.
+        history = self.sqlite_history(sample_interval=0.3)
+        samples = curve(change=drop_at(15.0))
+        shot = record(history, curve_points(samples), seconds=30.0, ml=160.0)
+        for key in DERIVED:
+            self.assertIn(key, shot)
+        self.assertTrue(shot["volume_suspect"])
+        self.assertTrue(shot["possible_channeling"])
+        columns = [row[1] for row in self.rows("PRAGMA table_info(shots)")]
+        text = self.rows("SELECT samples_json FROM shots")[0][0]
+        for key in DERIVED:
+            self.assertNotIn(key, columns)
+            self.assertNotIn(key, text)
+        history.close()
+        again = self.sqlite_history(sample_interval=0.3)
+        for payload in (again.get(1), again.list_payload()["shots"][0]):
+            for key in DERIVED:
+                self.assertEqual(payload[key], shot[key], key)
+
+
+class TestCurvesOnDemand(Scratch):
+    def test_curves_are_read_when_asked_and_not_all_kept(self):
+        history = self.sqlite_history()
+        made = {}
+        for index in range(30):
+            shot = record(history, plain_points(3.0 + index), seconds=3.0 + index)
+            made[shot["id"]] = shot["samples"]
+        history.status_summary()
+        self.assertLessEqual(len(history._curves), SqliteShotHistory.RECENT_CURVES)
+        history.close()
+
+        again = self.sqlite_history()
+        self.assertLessEqual(len(again._curves), SqliteShotHistory.RECENT_CURVES)
+        self.assertNotIn(1, again._curves)
+        client = self.server(again).app.test_client()
+        response = client.get("/api/shots/1")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.get_json()["samples"], made[1])
+        self.assertNotIn(1, again._curves)
+        self.assertLessEqual(len(again._curves), SqliteShotHistory.RECENT_CURVES)
+        self.assertEqual(client.get("/api/shots/99").status_code, 404)
+
+
+class TestPaging(Scratch):
+    def setUp(self):
+        super().setUp()
+        self.clients = {}
+        for name, history in (
+            ("json", self.json_history()),
+            ("sqlite", self.sqlite_history()),
+        ):
+            for index in range(15):
+                record(history, plain_points(2.0 + index), seconds=2.0 + index)
+            self.clients[name] = self.server(history).app.test_client()
+
+    def both(self, url):
+        answers = {
+            name: client.get(url).get_json() for name, client in self.clients.items()
+        }
+        self.assertEqual(answers["sqlite"], answers["json"], url)
+        return answers["sqlite"]
+
+    def test_with_no_limit_or_offset_the_list_is_unchanged(self):
+        full = self.both("/api/shots")
+        self.assertEqual(full["count"], 15)
+        self.assertEqual([shot["id"] for shot in full["shots"]], list(range(15, 0, -1)))
+        self.assertTrue(all("samples" not in shot for shot in full["shots"]))
+        self.assertEqual(self.both("/api/shots?offset=0"), full)
+        self.assertEqual(self.both("/api/shots?limit=5")["shots"], full["shots"][:5])
+
+    def test_limit_and_offset_page_newest_first_without_curves(self):
+        page = self.both("/api/shots?offset=3&limit=4")
+        self.assertEqual([shot["id"] for shot in page["shots"]], [12, 11, 10, 9])
+        self.assertEqual(page["count"], 15)
+        self.assertTrue(all("samples" not in shot for shot in page["shots"]))
+        rest = self.both("/api/shots?offset=12")
+        self.assertEqual([shot["id"] for shot in rest["shots"]], [3, 2, 1])
+        self.assertEqual(self.both("/api/shots?offset=99")["shots"], [])
+        self.assertEqual(self.both("/api/shots?offset=2&limit=0")["shots"], [])
+
+    def test_a_bad_offset_is_refused(self):
+        for name, client in self.clients.items():
+            for value in ("-1", "x", "1.5"):
+                response = client.get(f"/api/shots?offset={value}")
+                self.assertEqual(response.status_code, 400, (name, value))
+                self.assertEqual(response.get_json(), {"error": "invalid offset"})
+
+
+class TestTotalsAndBags(Scratch):
+    def day_of(self, wall):
+        return time.localtime(wall)[:3]
+
+    def fill(self, history, clock):
+        """Shots over two days, three bags, a suspect volume, some doses."""
+        bags = iter([1, 1, 2, None, 1, 2, 1, 1])
+        history.link_bags(lambda: next(bags))
+        clock.now = NOW - DAY
+        record(history, ml=36.0)
+        record(history, ml=38.2)
+        clock.now = NOW
+        record(history, ml=36.6)
+        record(history, ml=160.0)  # suspect: no shot is that big
+        record(history, ml=40.1)
+        record(history, ml=35.3)
+        record(history, ml=33.3)
+        record(history, ml=34.4)
+        for shot_id, dose in ((1, 18.0), (2, 18.5), (3, 17.5), (5, 19.0), (7, 18.2)):
+            history.update(shot_id, {"dose": dose})
+
+    def test_totals_and_bag_usage_match_the_json_backend(self):
+        results = {}
+        for name in ("json", "sqlite"):
+            clock = Clock()
+            history = (
+                self.json_history(now=clock)
+                if name == "json"
+                else self.sqlite_history(now=clock)
+            )
+            self.fill(history, clock)
+            beans = BeanBags(state_path=None, today=lambda: date(2027, 1, 15))
+            for bag_name in ("Kiambu", "Guji"):
+                beans.add({"name": bag_name, "weight_g": 250})
+            results[name] = {
+                "today": history.totals_on_local_day(self.day_of(NOW)),
+                "yesterday": history.totals_on_local_day(self.day_of(NOW - DAY)),
+                "usage": history.bag_usage(),
+                "bags": beans.public(*history.bag_usage()),
+            }
+        for day in ("today", "yesterday"):
+            want, got = results["json"][day], results["sqlite"][day]
+            self.assertEqual(got[0], want[0], day)
+            self.assertAlmostEqual(got[1], want[1], places=9, msg=day)
+            self.assertAlmostEqual(got[2], want[2], places=9, msg=day)
+        self.assertEqual(results["sqlite"]["today"][0], 6)
+        self.assertAlmostEqual(results["sqlite"]["today"][2], 160.0)
+        self.assertEqual(results["sqlite"]["bags"], results["json"]["bags"])
+        self.assertEqual(results["sqlite"]["usage"], results["json"]["usage"])
+
+    def test_a_retired_tally_still_counts_and_matches_the_json_backend(self):
+        bags_by_backend = {}
+        for name in ("json", "sqlite"):
+            if name == "json":
+                # The JSON log keeps 3: the first three shots retire.
+                history = self.json_history(max_shots=3)
+                doses = (18.0, 18.5, 17.5, 19.0, 18.2, 18.4)
+            else:
+                # SQLite holds the three kept shots and the same tally, as
+                # a later export or a hand-made row would carry it.
+                history = self.sqlite_history()
+                doses = (19.0, 18.2, 18.4)
+                self.execute(
+                    "INSERT INTO retired_bags VALUES (1, 54.0, 3, 0, '[18.0, 18.5, 17.5]')"
+                )
+            history.link_bags(lambda: 1)
+            for dose in doses:
+                shot = record(history)
+                history.update(shot["id"], {"dose": dose})
+            usage, last_dose = history.bag_usage()
+            usage[1]["recent_doses"] = usage[1]["recent_doses"][-5:]
+            bags_by_backend[name] = (usage, last_dose)
+        self.assertEqual(bags_by_backend["sqlite"], bags_by_backend["json"])
+        self.assertEqual(bags_by_backend["sqlite"][0][1]["dosed_g"], 109.6)
+        self.assertEqual(bags_by_backend["sqlite"][0][1]["dosed_shots"], 6)
+
+    def test_today_reads_only_todays_curves_and_only_once(self):
+        class NoRecentCurves(SqliteShotHistory):
+            RECENT_CURVES = 0
+
+        clock = Clock(NOW - 3 * DAY)
+        history = self.sqlite_history(now=clock)
+        for _ in range(20):
+            record(history, wait=False)
+        clock.now = NOW
+        record(history)
+        record(history, ml=160.0)
+        history.close()
+
+        again = self.sqlite_history(cls=NoRecentCurves, now=clock)
+        reads = []
+        real = sqlite_store._samples_from_json
+
+        def counting(text):
+            reads.append(text)
+            return real(text)
+
+        with mock.patch.object(sqlite_store, "_samples_from_json", counting):
+            count, reliable, omitted = again.totals_on_local_day(self.day_of(NOW))
+            self.assertEqual(len(reads), 2)
+            again.totals_on_local_day(self.day_of(NOW))
+            again.bag_usage()
+        self.assertEqual(len(reads), 2)
+        self.assertEqual((count, reliable, omitted), (2, 36.0, 160.0))
+
+
+class TestBackendSetting(Scratch):
+    def test_sqlite_is_the_default_and_json_is_the_fallback(self):
+        self.assertEqual(storage.storage_backend({}), "sqlite")
+        self.assertEqual(storage.storage_backend({"STORAGE_BACKEND": ""}), "sqlite")
+        self.assertEqual(
+            storage.storage_backend({"STORAGE_BACKEND": "SQLite"}), "sqlite"
+        )
+        self.assertEqual(storage.storage_backend({"STORAGE_BACKEND": " json "}), "json")
+
+    def test_an_unknown_backend_is_refused(self):
+        for value in ("mongo", "sqlite3", "files"):
+            with self.assertRaises(ValueError) as caught:
+                storage.storage_backend({"STORAGE_BACKEND": value})
+            self.assertIn("STORAGE_BACKEND", str(caught.exception))
+
+    def test_the_database_follows_the_shot_history_folder(self):
+        shots = os.path.join(self.dir, "elsewhere", "my_shots.json")
+        self.assertEqual(
+            storage.database_path(shots, sim=False),
+            os.path.join(self.dir, "elsewhere", "baristaos.db"),
+        )
+        self.assertEqual(
+            storage.database_path(shots, sim=True),
+            os.path.join(self.dir, "elsewhere", "sim_baristaos.db"),
+        )
+
+    def test_each_backend_opens_its_own_stores(self):
+        paths = [
+            os.path.join(self.dir, name)
+            for name in ("shot_history.json", "reference_shots.json", "beans.json")
+        ]
+        json_stores = storage.open_stores(storage.JSON, *paths, sim=False)
+        self.addCleanup(json_stores.close)
+        self.assertIs(type(json_stores.shot_history), ShotHistory)
+        self.assertIs(type(json_stores.references), ReferenceShots)
+        self.assertIs(type(json_stores.beans), BeanBags)
+        json_stores.beans.add({"name": "Kiambu", "weight_g": 250})
+        self.assertTrue(os.path.exists(paths[2]))
+        self.assertFalse(os.path.exists(self.path))
+        json_stores.close()
+
+        os.makedirs(os.path.join(self.dir, "sql"))
+        paths = [os.path.join(self.dir, "sql", os.path.basename(p)) for p in paths]
+        sql_stores = storage.open_stores(storage.SQLITE, *paths, sim=False)
+        self.addCleanup(sql_stores.close)
+        self.assertIsInstance(sql_stores.shot_history, SqliteShotHistory)
+        self.assertIsInstance(sql_stores.references, SqliteReferenceShots)
+        self.assertIsInstance(sql_stores.beans, SqliteBeanBags)
+        sql_stores.beans.add({"name": "Kiambu", "weight_g": 250})
+        self.assertEqual(
+            sql_stores.shot_history.state_path,
+            os.path.join(self.dir, "sql", "baristaos.db"),
+        )
+        self.assertEqual(
+            os.listdir(os.path.join(self.dir, "sql")).count("beans.json"), 0
+        )
+
+
+class TestNothingImported(Scratch):
+    def old_files(self, folder):
+        """The previous release's files, with a backup and a quarantined copy."""
+        os.makedirs(folder, exist_ok=True)
+        files = {
+            "shot_history.json": {
+                "version": 1,
+                "next_id": 3,
+                "shots": [
+                    {
+                        "id": 2,
+                        "started_at": "2026-12-01T08:00:00+02:00",
+                        "seconds": 27.0,
+                        "ml": 36.0,
+                        "samples": [],
+                        "bean": "Old bean",
+                    }
+                ],
+            },
+            "reference_shots.json": {"version": 1, "beans": {"old bean": 2}},
+            "beans.json": {
+                "version": 1,
+                "next_id": 2,
+                "active_id": 1,
+                "bags": [{"id": 1, "name": "Old bag", "weight_g": 250}],
+            },
+        }
+        for name, payload in files.items():
+            for suffix in ("", ".bak"):
+                with open(os.path.join(folder, name + suffix), "w") as handle:
+                    json.dump(payload, handle)
+        with open(os.path.join(folder, "shot_history.json.corrupt-1"), "w") as handle:
+            handle.write("{")
+        return snapshot(folder)
+
+    def test_sqlite_starts_empty_and_leaves_the_json_files_alone(self):
+        folder = os.path.join(self.dir, "state")
+        before = self.old_files(folder)
+        paths = [
+            os.path.join(folder, name)
+            for name in ("shot_history.json", "reference_shots.json", "beans.json")
+        ]
+        stores = storage.open_stores(storage.SQLITE, *paths, sim=False)
+        self.addCleanup(stores.close)
+        history = stores.shot_history
+        self.assertEqual(history.list_payload()["count"], 0)
+        self.assertEqual(stores.beans.public({}, None)["bags"], [])
+        self.assertEqual(stores.references.public(history.beans_of)["beans"], {})
+        bag = stores.beans.add({"name": "New bag", "weight_g": 250})
+        history.link_bags(stores.beans.active_id)
+        record(history)
+        stores.references.set(1, None)
+        self.assertEqual(history.get(1)["id"], 1)
+        self.assertEqual(history.get(1)["bean_bag_id"], bag)
+        stores.close()
+        self.assertEqual(snapshot(folder, skip="baristaos.db"), before)
+
+    def test_the_empty_history_says_where_the_old_files_are(self):
+        home = os.path.join(self.dir, "home")
+        folder = os.path.join(home, ".baristaos")
+        self.old_files(folder)
+        with mock.patch.dict(os.environ, {"HOME": home}):
+            paths = [
+                f"~/.baristaos/{name}"
+                for name in ("shot_history.json", "reference_shots.json", "beans.json")
+            ]
+            stores = storage.open_stores(storage.SQLITE, *paths, sim=False)
+        self.addCleanup(stores.close)
+        server = self.server(stores.shot_history, stores.references, stores.beans)
+        shots = server.app.test_client().get("/api/status").get_json()["shots"]
+        self.assertEqual(shots["count"], 0)
+        self.assertEqual(
+            shots["before_upgrade"],
+            {"folder": "~/.baristaos", "setting": "STORAGE_BACKEND=json"},
+        )
+        # /api/shots stays as it was.
+        listed = server.app.test_client().get("/api/shots").get_json()
+        self.assertEqual(listed, {"count": 0, "shots": []})
+        record(stores.shot_history)
+        self.assertNotIn("before_upgrade", server.status_payload()["shots"])
+
+    def test_no_old_files_no_note_and_never_on_json(self):
+        paths = [
+            os.path.join(self.dir, name)
+            for name in ("shot_history.json", "reference_shots.json", "beans.json")
+        ]
+        stores = storage.open_stores(storage.SQLITE, *paths, sim=False)
+        self.addCleanup(stores.close)
+        self.assertNotIn("before_upgrade", stores.shot_history.status_summary())
+        stores.close()
+        self.old_files(os.path.join(self.dir, "json"))
+        paths = [os.path.join(self.dir, "json", os.path.basename(p)) for p in paths]
+        json_stores = storage.open_stores(storage.JSON, *paths, sim=False)
+        self.addCleanup(json_stores.close)
+        self.assertNotIn("before_upgrade", json_stores.shot_history.status_summary())
+
+
+class TestReferences(Scratch):
+    def test_a_reference_to_a_stored_shot_not_in_memory_stays(self):
+        database = self.database()
+        history = self.sqlite_history(database)
+        references = SqliteReferenceShots(database)
+        record(history)
+        history.update(1, {"bean": "Kiambu"})
+        record(history)
+        references.set(1, "Kiambu")
+        references.set(2, None)
+        references.set(99, "Gone")
+        # As if the summaries of shots 1 and 2 had left memory.
+        with history._lock:
+            history._shots = [s for s in history._shots if s["id"] > 2]
+            history._index = {k: v for k, v in history._index.items() if k > 2}
+        payload = references.public(history.beans_of)
+        self.assertEqual(payload["beans"], {"kiambu": 1})
+        self.assertEqual(payload["default"], 2)
+        self.assertEqual(
+            self.rows("SELECT bean_key, shot_id FROM reference_shots"), [("kiambu", 1)]
+        )
+
+    def test_references_survive_a_restart(self):
+        database = self.database()
+        history = self.sqlite_history(database)
+        references = SqliteReferenceShots(database)
+        record(history)
+        references.set(1, None)
+        references.set_live_overlay(False)
+        history.close()
+        database = Database(self.path)
+        again = SqliteShotHistory(database)
+        self.addCleanup(again.close)
+        payload = SqliteReferenceShots(database).public(again.beans_of)
+        self.assertEqual(payload, {"beans": {}, "default": 1, "live_overlay": False})
+
+    def test_references_are_not_pruned_when_the_shots_fail_to_load(self):
+        database = self.database()
+        history = self.sqlite_history(database)
+        references = SqliteReferenceShots(database)
+        record(history)
+        history.update(1, {"bean": "Kiambu"})
+        references.set(1, "Kiambu")
+        history.close()
+        self.execute("ALTER TABLE shots RENAME COLUMN bean TO bean_unreadable")
+        paths = [
+            os.path.join(self.dir, name)
+            for name in ("shot_history.json", "reference_shots.json", "beans.json")
+        ]
+        with self.assertRaises(StorageError):
+            storage.open_stores(storage.SQLITE, *paths, sim=False)
+        self.assertEqual(
+            self.rows("SELECT bean_key, shot_id FROM reference_shots"), [("kiambu", 1)]
+        )
+
+
+class TestClockStep(Scratch):
+    def test_unsynced_shots_are_restamped_in_every_stored_row(self):
+        wall = Clock(1000.0)
+        mono = [50.0]
+        with mock.patch("baristaos.shot_history.clock_is_synced", return_value=False):
+            history = self.sqlite_history(now=wall)
+            record(history)
+            record(history)
+        history.flush()
+        # A third unsynced shot is stored but its summary is not in memory.
+        history.close()
+        self.execute(
+            "INSERT INTO shots VALUES (7, '1970-01-01T00:20:00+00:00', 27.0, 36.0, "
+            "9.0, 1.2, 1.4, 0, 0, NULL, NULL, NULL, NULL, NULL, NULL, '[]')"
+        )
+        with mock.patch("baristaos.shot_history.clock_is_synced", return_value=False):
+            history = self.sqlite_history(now=wall)
+        with history._lock:
+            history._shots = [s for s in history._shots if s["id"] != 7]
+            del history._index[7]
+        history._monotonic = lambda: mono[0]
+        history._clock_mono = mono[0]
+        history._clock_wall = wall.now
+        wall.now = NOW
+        self.assertTrue(history.observe_clock())
+        history.flush()
+        stored = dict(self.rows("SELECT id, clock_synced FROM shots"))
+        self.assertEqual(stored, {1: 1, 2: 1, 7: 1})
+        moved = self.rows("SELECT started_at FROM shots WHERE id = 7")[0][0]
+        self.assertGreater(datetime.fromisoformat(moved).timestamp(), NOW - 2000)
+        self.assertEqual(
+            history.get(1)["started_at"],
+            self.rows("SELECT started_at FROM shots WHERE id = 1")[0][0],
+        )
+
+
+class TestThreads(Scratch):
+    def test_several_threads_read_and_write_at_once(self):
+        database = self.database()
+        history = self.sqlite_history(database)
+        beans = SqliteBeanBags(database)
+        references = SqliteReferenceShots(database)
+        server = self.server(history, references, beans)
+        bag = beans.add({"name": "Kiambu", "weight_g": 250})
+        history.link_bags(beans.active_id)
+        record(history)
+        errors = []
+        done = threading.Event()
+
+        def guarded(work):
+            def run():
+                try:
+                    work()
+                except Exception as error:  # pragma: no cover - reported below
+                    errors.append(error)
+
+            return run
+
+        def commit():
+            for _ in range(40):
+                record(history, plain_points(4.0), seconds=4.0, wait=False)
+            done.set()
+
+        def edit():
+            index = 0
+            while not done.is_set():
+                index += 1
+                history.update(1, {"dose": 18.0 + index % 5, "note": f"n{index}"})
+
+        def read():
+            client = server.app.test_client()
+            while not done.is_set():
+                history.list_payload(limit=5, offset=1)
+                history.get(1)
+                history.totals_on_local_day(time.localtime(NOW)[:3])
+                self.assertEqual(client.get("/api/status").status_code, 200)
+                self.assertEqual(client.get("/api/shots/1").status_code, 200)
+
+        def bags():
+            index = 0
+            while not done.is_set():
+                index += 1
+                beans.edit(bag, {"weight_g": 200 + index % 50})
+                history.bag_usage()
+
+        def refs():
+            while not done.is_set():
+                references.set(1, None)
+                references.public(history.beans_of)
+                references.clear(1)
+
+        threads = [
+            threading.Thread(target=guarded(work))
+            for work in (commit, edit, read, read, bags, refs)
+        ]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(60)
+        history.flush()
+        self.assertEqual(errors, [])
+        self.assertEqual(self.rows("PRAGMA integrity_check"), [("ok",)])
+        self.assertEqual(self.rows("SELECT COUNT(*) FROM shots"), [(41,)])
+        self.assertEqual(history.list_payload()["count"], 41)
+
+
+class TestStatusWithManyShots(Scratch):
+    """``GET /api/status`` with 5,000 shots in the database.
+
+    The limit is 0.5 s for the first poll after start, which reads the
+    newest twelve curves, and 0.1 s for a later one, on the development
+    machine or a CI runner. It is not a figure for the Pi.
+    """
+
+    SHOTS = 5000
+    FIRST_POLL_SECONDS = 0.5
+    LATER_POLL_SECONDS = 0.1
+
+    def setUp(self):
+        super().setUp()
+        database = Database(self.path)
+        samples = json.dumps(
+            [
+                {"t": index * 0.25, "head_bar": 9.0, "boiler_bar": 1.2, "flow_mls": 1.4}
+                for index in range(121)
+            ],
+            separators=(",", ":"),
+        )
+        start = time.time() - self.SHOTS * 3600.0
+        rows = []
+        for shot_id in range(1, self.SHOTS + 1):
+            stamp = datetime.fromtimestamp(start + shot_id * 3600.0).astimezone()
+            rows.append(
+                (
+                    shot_id,
+                    stamp.isoformat(timespec="seconds"),
+                    27.0,
+                    36.0,
+                    9.0,
+                    1.2,
+                    1.4,
+                    1,
+                    0,
+                    18.0 if shot_id % 3 else None,
+                    "Kiambu",
+                    None,
+                    None,
+                    None,
+                    1 + shot_id % 20,
+                    samples,
+                )
+            )
+        with database.transaction() as connection:
+            connection.executemany(
+                f"INSERT INTO shots VALUES ({', '.join('?' * 16)})", rows
+            )
+        database.close()
+
+    def test_status_stays_fast_with_5000_shots(self):
+        history = self.sqlite_history()
+        database = history.database
+        references = SqliteReferenceShots(database)
+        references.set(1, "Kiambu")
+        server = self.server(history, references, SqliteBeanBags(database))
+        client = server.app.test_client()
+
+        started = time.perf_counter()
+        response = client.get("/api/status")
+        first = time.perf_counter() - started
+        self.assertEqual(response.status_code, 200)
+        shots = response.get_json()["shots"]
+        self.assertEqual(shots["count"], self.SHOTS)
+        self.assertEqual(len(shots["recent"]), 12)
+        self.assertEqual(shots["references"]["beans"], {"kiambu": 1})
+
+        later = []
+        for _ in range(10):
+            started = time.perf_counter()
+            self.assertEqual(client.get("/api/status").status_code, 200)
+            later.append(time.perf_counter() - started)
+        later.sort()
+        print(
+            f"\n/api/status with {self.SHOTS} shots: first {first * 1000:.1f} ms, "
+            f"median later {later[5] * 1000:.1f} ms"
+        )
+        self.assertLess(first, self.FIRST_POLL_SECONDS)
+        self.assertLess(later[5], self.LATER_POLL_SECONDS)
+        # Only the newest curves and today's were read into memory.
+        self.assertLessEqual(len(history._curves), SqliteShotHistory.RECENT_CURVES)
+        self.assertLess(len(history._derived), 60)
+
+
+if __name__ == "__main__":
+    unittest.main()

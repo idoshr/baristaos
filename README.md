@@ -329,6 +329,7 @@ export SHOT_HISTORY_STATE="~/.baristaos/shot_history.json"
 export SHOT_HISTORY_MAX="200"      # Completed shots kept on disk
 export REFERENCE_SHOTS_STATE="~/.baristaos/reference_shots.json"
 export BEAN_BAGS_STATE="~/.baristaos/beans.json"
+export VISUALIZER_STATE="~/.baristaos/visualizer.json"  # Mode 0600
 
 export DHT_ENABLE="True"          # Ambient DHT22/AM2302 sensor (GPIO)
 export DHT_PIN="4"                # BCM pin number for the DHT22
@@ -474,8 +475,9 @@ python scripts/hil_checklist.py --sim
 heats, runs a shot, flushes, steams, faults the head for two seconds,
 and repeats. Simulator shot history defaults to
 `~/.baristaos/sim_shot_history.json`, its reference shots to
-`~/.baristaos/sim_reference_shots.json`, and its bean bags to
-`~/.baristaos/sim_beans.json`.
+`~/.baristaos/sim_reference_shots.json`, its bean bags to
+`~/.baristaos/sim_beans.json`, and its Visualizer account to
+`~/.baristaos/sim_visualizer.json`.
 
 `--record` writes `t,ch,volts` (channel 0 head, 1 boiler, 2 flow).
 CI replays `baristaos/test/replay/session.csv`: three shots and one
@@ -839,6 +841,116 @@ bag in use as `beans.active`, with `beans.low_shots`. The writes need the
 use, and `POST /api/beans/settings` with `{"low_shots": 3}` sets the
 notice. A refused field answers `400` with `error` and `field`.
 
+### Share to Visualizer
+
+An open shot has a **Share to Visualizer** button next to **Download
+image**, the shot card button.
+It uploads the shot to [Visualizer](https://visualizer.coffee), and once
+that works it links to the shot there. The Pi does the upload, not the
+phone. A Flask worker waits for Visualizer for up to 5 s to connect and
+15 s for the answer, so the render loop and the machine state keep
+running.
+
+**Download Visualizer file** gives the same file to upload yourself, on
+Visualizer's upload page. It works with or without an account saved.
+
+Settings has a **Visualizer** section. Save your Visualizer email and
+password, or paste a token instead (it needs the `upload` or `write`
+scope, and a Visualizer token lasts a week). **Remove** deletes the
+account from the Pi.
+
+The Pi takes the account only over a link nobody else on the Wi-Fi can
+read: HTTPS, or from the Pi itself. The dashboard is plain HTTP, so a
+phone or laptop that opens it at the Pi's address sees how to do that
+instead of the form. From a computer, open an SSH tunnel to the Pi:
+
+```bash
+ssh -L 8080:localhost:8080 <user>@raspberrypi.local
+```
+
+Then open <http://localhost:8080> on that computer and save the account
+there. A browser on the Pi itself works too. A reverse proxy on the Pi
+must serve HTTPS: a request whose `X-Forwarded-Proto` or `Forwarded`
+header says it came over plain HTTP is refused. Those headers can only
+refuse a request, so another device can't get in by sending one. Only
+saving sends a secret, so **Remove**, uploading and the file work from
+any device.
+
+The account lives in `VISUALIZER_STATE` (default
+`~/.baristaos/visualizer.json`, `~/.baristaos/sim_visualizer.json` for
+the simulator). It can't be a state file or a flow or pressure
+calibration file, since **Remove** deletes it. The file is written with
+mode 0600, and a file that
+other users can read is set back to 0600 when it is read. No API returns
+the account: `GET /api/visualizer` answers only `{"configured": true}` or
+`false`. The email, password and token are never logged, and text that
+Visualizer sends back has them taken out before it is shown.
+
+A simulated shot is not uploaded. A shot whose volume is suspect asks
+first, and its notes say the flow line may be wrong. A shot is uploaded
+only once it is saved in the shot file on the Pi, so Visualizer never
+keeps a shot the Pi could lose in a restart. A shot that has just
+finished waits up to 10 s for that write, which usually takes well under
+a second. If the write fails, the shot stays off Visualizer until the
+next shot or note is saved, and the file is still there to download. Visualizer's own
+limits come back as messages: a wrong password (401), an account that
+can't upload (403), a file it refused or the 30 shots a day limit (422),
+too many uploads (429), a timeout and no network. Visualizer matches an
+upload to an earlier one from the same account by its curves, so uploading
+the same shot again updates that shot rather than adding a new one. That
+holds once the earlier upload has been saved. Trying again while
+Visualizer is still saving it can add the shot twice, so after a timeout,
+check Visualizer before you try again.
+
+#### The file
+
+Visualizer works out what made a file from what is in it, and reads any
+JSON with a top-level `samples` key as a GaggiMate shot. A BaristaOS shot
+has one, so it is never sent as it is. It is written in the shape that
+Visualizer's Decent JSON parser reads, and has no `samples` key:
+
+```json
+{"timestamp": 1762586882,
+ "elapsed": [0.0, 0.3, 0.6],
+ "pressure": {"pressure": [0.4, 2.1, 6.8]},
+ "flow": {"flow": [0.0, 0.3, 1.1]},
+ "app": {"data": {"settings": {"bean_type": "Kiambu", "bean_weight": "18.0",
+                               "grinder_setting": "2.5",
+                               "espresso_notes": "Syrupy"}}}}
+```
+
+`timestamp` is `started_at`, `elapsed` is `samples[].t` (Visualizer's
+`timeframe`), and the two curves are head pressure and flow
+(`espresso_pressure` and `espresso_flow`). The bean, dose (in grams),
+grind and note go to `bean_type`, `bean_weight`, `grinder_setting` and
+`espresso_notes`. Visualizer serves a shot as `timeframe` and `data`, but
+its parser does not read that shape back: such a file has no curve, and
+Visualizer refuses it.
+
+The curve is the one the dashboard draws, cut at the shot's duration.
+Points marked `filled` only repeat the last reading across a stall, and
+Visualizer can't mark a point as not measured, so they are left out and
+Visualizer draws a straight line between the real readings either side.
+Boiler pressure, the volume in ml and the rating stay on BaristaOS.
+
+`GET /api/shots/<id>/visualizer` downloads the file.
+`POST /api/shots/<id>/visualizer` uploads it and answers `{"id", "url"}`;
+send `{"confirm_suspect": true}` for a suspect shot. The dashboard also
+sends the shot's `started_at`, in the body and as `?started_at=` on the
+file link: a shot can be lost in a restart before it reaches the disk,
+and its id then goes to the next shot, so a different `started_at` is
+refused (`shot_changed`) instead of sending or giving that one. What
+happened, **Try again** and the file link stay with the shot that was
+shared. A refusal before the upload answers `409` (`not_saved` and
+`save_failed` when the shot isn't in the shot file yet), a failed upload
+`502` (or `504` for a timeout), each with `error` and `reason`. Each upload uses
+the account saved when it arrives, so a confirmation or **Try again**
+after a change uses the new one. `POST /api/visualizer` with
+`{"email", "password"}` or `{"token"}` saves the account, and `DELETE` on
+the same path removes it. The writes need the `X-Espresso-Dashboard: 1`
+header, and a save that isn't over HTTPS or from the Pi itself answers
+`403`.
+
 ### Water Tank
 
 [`water_tank.py`](baristaos/water_tank.py) subtracts the flow sensor's
@@ -898,6 +1010,9 @@ flow sensor itself stays a simple pulse counter.
 Disable it with `WEB_ENABLE=False`. The server binds to all interfaces by
 default and has no authentication — keep it on a trusted home network, or set
 `WEB_HOST=127.0.0.1` and reach it through a reverse proxy or SSH tunnel.
+Either way, a Visualizer account is saved only over HTTPS or from the Pi
+itself, so it never crosses the network in clear (see
+[Share to Visualizer](#share-to-visualizer)).
 
 ## Troubleshooting
 

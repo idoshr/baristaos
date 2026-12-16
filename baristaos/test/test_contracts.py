@@ -1,7 +1,9 @@
 """The Pi's shot records and status payload match contracts/."""
 
+import contextlib
 import importlib.util
 import inspect
+import io
 import json
 import re
 import unittest
@@ -485,3 +487,204 @@ class TestContracts(unittest.TestCase):
         self.assertEqual(payload["shot76"]["seconds"], fixture.SHOT_76_SECONDS)
         self.assertEqual(payload["shot76"]["ml"], fixture.SHOT_76_ML)
         self.assertTrue(payload["shot76"]["synthetic"])
+
+
+class TestVisualizerContracts(unittest.TestCase):
+    """The Visualizer routes, their header, and the file the Pi sends."""
+
+    def _server(self):
+        from baristaos.test.test_visualizer import FIXTURES, SHOT_ID
+        from baristaos.visualizer import UploadResult, VisualizerSettings
+
+        history = ShotHistory(state_path=None)
+        for number in (76, 79):
+            history._shots.append(
+                json.loads((FIXTURES / f"shot-{number}.json").read_text())
+            )
+
+        class Client:
+            def upload(self, body, credentials):
+                return UploadResult(
+                    SHOT_ID, f"https://visualizer.coffee/shots/{SHOT_ID}"
+                )
+
+        return StatusServer(
+            port=0,
+            tank=WaterTank(state_path=None),
+            shot_history=history,
+            visualizer=VisualizerSettings(state_path=None),
+            visualizer_client=Client(),
+        )
+
+    def test_visualizer_routes_match_the_openapi_spec(self):
+        server = self._server()
+        client = server.app.test_client()
+        header = {"X-Espresso-Dashboard": "1"}
+        status_schema = _component("VisualizerStatus")
+        error_schema = _component("VisualizerError")
+        status = client.get("/api/visualizer").get_json()
+        jsonschema.validate(status, _response_schema("/api/visualizer"))
+        self.assertEqual(status, {"configured": False})
+
+        refused = client.post("/api/shots/76/visualizer", json={}, headers=header)
+        self.assertEqual(refused.status_code, 409)
+        jsonschema.validate(refused.get_json(), error_schema)
+        responses = OPENAPI["paths"]["/api/shots/{id}/visualizer"]["post"]["responses"]
+        self.assertIn("409", responses)
+
+        account_schema = _request_schema("/api/visualizer")
+        for body in (
+            {"email": "barista@example.com", "password": "pw"},
+            {"token": "abc123"},
+        ):
+            jsonschema.validate(body, account_schema)
+            saved = client.post("/api/visualizer", json=body, headers=header)
+            self.assertEqual(saved.status_code, 200)
+            jsonschema.validate(saved.get_json(), status_schema)
+        for body in ({"email": "a@b.c"}, {"token": "x", "email": "a@b.c"}, {}):
+            with self.assertRaises(jsonschema.ValidationError, msg=body):
+                jsonschema.validate(body, account_schema)
+            self.assertEqual(
+                client.post("/api/visualizer", json=body, headers=header).status_code,
+                400,
+            )
+
+        file_query = {
+            item["name"]: item
+            for item in OPENAPI["paths"]["/api/shots/{id}/visualizer"]["get"][
+                "parameters"
+            ]
+        }
+        self.assertEqual(file_query["started_at"]["in"], "query")
+        self.assertFalse(file_query["started_at"]["required"])
+        changed = client.get("/api/shots/76/visualizer?started_at=2000-01-01T00:00:00Z")
+        self.assertEqual(changed.status_code, 409)
+        jsonschema.validate(changed.get_json(), error_schema)
+
+        upload_schema = OPENAPI["paths"]["/api/shots/{id}/visualizer"]["post"]
+        body_schema = _openapi_to_json_schema(
+            upload_schema["requestBody"]["content"]["application/json"]["schema"]
+        )
+        jsonschema.validate({"confirm_suspect": True}, body_schema)
+        jsonschema.validate(
+            {"confirm_suspect": True, "started_at": "2026-12-15T08:00:00+00:00"},
+            body_schema,
+        )
+        uploaded = client.post("/api/shots/76/visualizer", json={}, headers=header)
+        self.assertEqual(uploaded.status_code, 200)
+        jsonschema.validate(uploaded.get_json(), _component("VisualizerUpload"))
+        suspect = client.post("/api/shots/79/visualizer", json={}, headers=header)
+        jsonschema.validate(suspect.get_json(), error_schema)
+        self.assertEqual(suspect.get_json()["reason"], "volume_suspect")
+
+        cleared = client.delete("/api/visualizer", headers=header)
+        jsonschema.validate(cleared.get_json(), status_schema)
+        self.assertEqual(cleared.get_json(), {"configured": False})
+
+    def test_account_errors_match_their_documented_responses(self):
+        from baristaos.visualizer import VisualizerSaveError
+
+        def declared(method, status):
+            response = OPENAPI["paths"]["/api/visualizer"][method]["responses"][status]
+            ref = response.get("$ref")
+            if ref:
+                response = OPENAPI["components"]["responses"][ref.rsplit("/", 1)[1]]
+            schema = _openapi_to_json_schema(
+                response["content"]["application/json"]["schema"]
+            )
+            schema["$defs"] = _openapi_to_json_schema(OPENAPI["components"]["schemas"])
+            return schema
+
+        class Failing:
+            def save(self, credentials):
+                raise VisualizerSaveError("Could not save (PermissionError)")
+
+            def clear(self):
+                raise VisualizerSaveError("Could not remove (PermissionError)")
+
+        server = self._server()
+        server.visualizer = Failing()
+        client = server.app.test_client()
+        header = {"X-Espresso-Dashboard": "1"}
+        with contextlib.redirect_stdout(io.StringIO()):
+            saved = client.post(
+                "/api/visualizer", json={"token": "abc123"}, headers=header
+            )
+            removed = client.delete("/api/visualizer", headers=header)
+        self.assertEqual(saved.status_code, 503)
+        jsonschema.validate(saved.get_json(), declared("post", "503"))
+        self.assertEqual(removed.status_code, 503)
+        jsonschema.validate(removed.get_json(), declared("delete", "503"))
+        refused = client.post("/api/visualizer", json={"token": ""}, headers=header)
+        self.assertEqual(refused.status_code, 400)
+        jsonschema.validate(refused.get_json(), declared("post", "400"))
+        for headers, where in (
+            (header, {"REMOTE_ADDR": "192.168.1.20"}),
+            (dict(header, **{"X-Forwarded-Proto": "http"}), {}),
+        ):
+            in_clear = client.post(
+                "/api/visualizer",
+                json={"token": "abc123"},
+                headers=headers,
+                environ_base=where,
+            )
+            self.assertEqual(in_clear.status_code, 403)
+            jsonschema.validate(in_clear.get_json(), declared("post", "403"))
+
+    def test_the_file_matches_its_schema_and_never_has_samples(self):
+        server = self._server()
+        client = server.app.test_client()
+        file_schema = _response_schema("/api/shots/{id}/visualizer")
+        for shot_id in (76, 79):
+            body = client.get(f"/api/shots/{shot_id}/visualizer").get_json()
+            jsonschema.validate(body, file_schema)
+        with self.assertRaises(jsonschema.ValidationError):
+            jsonschema.validate(dict(body, samples=[]), file_schema)
+
+    def test_every_visualizer_write_declares_the_dashboard_header(self):
+        ref = {"$ref": "#/components/parameters/DashboardHeader"}
+        paths = ("/api/visualizer", "/api/shots/{id}/visualizer")
+        for path in paths:
+            item = OPENAPI["paths"][path]
+            self.assertNotIn(ref, item.get("parameters", []), path)
+            # Reads need no header.
+            self.assertNotIn(ref, item["get"].get("parameters", []), path)
+            for method in ("post", "delete"):
+                if method not in item:
+                    continue
+                self.assertIn(
+                    ref, item[method].get("parameters", []), f"{method} {path}"
+                )
+                self.assertIn("403", item[method]["responses"], f"{method} {path}")
+
+    def test_the_visualizer_routes_in_the_spec_are_the_served_ones(self):
+        server = self._server()
+        served = set()
+        for rule in server.app.url_map.iter_rules():
+            if "visualizer" not in rule.rule:
+                continue
+            path = rule.rule.replace("<int:shot_id>", "{id}")
+            for method in rule.methods - {"HEAD", "OPTIONS"}:
+                served.add((path, method.lower()))
+        declared = {
+            (path, method)
+            for path, item in OPENAPI["paths"].items()
+            if "visualizer" in path
+            for method in item
+            if method in ("get", "post", "delete")
+        }
+        self.assertEqual(served, declared)
+
+    def test_every_reason_the_server_gives_is_in_the_spec(self):
+        from baristaos.visualizer import upload_error
+        from baristaos.web import status_server
+
+        reasons = set(status_server._VISUALIZER_REFUSALS)
+        reasons |= {upload_error(code, "").reason for code in (401, 403, 429, 500)}
+        reasons |= {
+            upload_error(422, "daily limit").reason,
+            upload_error(422, "").reason,
+        }
+        reasons |= {"timeout", "network"}
+        enum = OPENAPI["components"]["schemas"]["VisualizerError"]["properties"]
+        self.assertEqual(reasons, set(enum["reason"]["enum"]))

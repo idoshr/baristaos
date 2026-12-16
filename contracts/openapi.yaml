@@ -4,8 +4,8 @@ info:
   version: "1"
   description: >
     The status and shot endpoints the dashboard already polls, the
-    reference shot routes and the bean bag routes. BaristaOS Lite will
-    serve the same paths. This file is checked against the Pi server's
+    reference shot routes, the bean bag routes and the Visualizer routes.
+    BaristaOS Lite will serve the same paths. This file is checked against the Pi server's
     responses in baristaos/test/test_contracts.py.
 paths:
   /api/status:
@@ -277,6 +277,170 @@ paths:
           $ref: "#/components/responses/MissingHeader"
         "503":
           $ref: "#/components/responses/BeansNotSaved"
+  /api/shots/{id}/visualizer:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: integer
+          minimum: 1
+    get:
+      summary: The shot as a file Visualizer reads, to upload on visualizer.coffee by hand.
+      description: >-
+        Works with or without a Visualizer account. The file is the one
+        POST uploads. Visualizer reads it with its Decent JSON parser:
+        elapsed becomes its timeframe, pressure.pressure its
+        espresso_pressure and flow.flow its espresso_flow. The curve stops at
+        the shot's seconds, like the dashboard's charts, and points marked
+        filled are left out because they were not measured. A simulated
+        shot says so in its notes.
+      parameters:
+        - name: started_at
+          in: query
+          required: false
+          schema:
+            type: string
+          description: >-
+            The shot's started_at as the dashboard showed it. When sent, a
+            shot with another started_at is refused (shot_changed), so the
+            file is never a newer shot's that took the id after a restart.
+      responses:
+        "200":
+          description: >-
+            The file, sent as an attachment named
+            baristaos-shot-<id>-<date>-<time>.json.
+          headers:
+            Content-Disposition:
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/VisualizerShotFile"
+        "404":
+          $ref: "#/components/responses/ShotNotFound"
+        "409":
+          $ref: "#/components/responses/VisualizerRefused"
+    post:
+      summary: Upload the shot to the saved Visualizer account.
+      description: >-
+        The Pi sends the file GET returns to
+        https://visualizer.coffee/api/shots/upload, so the account never
+        reaches the browser. Once Visualizer has saved a shot, uploading it
+        again to the same account updates that shot; see VisualizerFailed
+        for a retry while it is still being saved. The account is the one
+        saved when the request arrives. Simulated shots are refused. A shot whose volume is
+        suspect needs confirm_suspect. The dashboard sends the started_at it
+        showed, so a newer shot that took the id after a restart is never
+        sent in its place. A shot is sent only once it is in the shot file
+        on the Pi, so Visualizer never keeps a shot the Pi could lose in a
+        restart: the request waits up to 10 s for a new shot's write, then
+        answers not_saved, or save_failed when the write failed.
+      parameters:
+        - $ref: "#/components/parameters/DashboardHeader"
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                confirm_suspect:
+                  type: boolean
+                  description: Upload a shot whose volume_suspect is true anyway.
+                started_at:
+                  type: string
+                  description: >-
+                    The shot's started_at as the dashboard showed it. When
+                    sent, a shot with another started_at is refused
+                    (shot_changed) and nothing is uploaded.
+      responses:
+        "200":
+          description: Uploaded.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/VisualizerUpload"
+        "400":
+          description: The body is not an object of the fields above.
+        "403":
+          $ref: "#/components/responses/MissingHeader"
+        "404":
+          $ref: "#/components/responses/ShotNotFound"
+        "409":
+          $ref: "#/components/responses/VisualizerRefused"
+        "502":
+          $ref: "#/components/responses/VisualizerFailed"
+        "504":
+          $ref: "#/components/responses/VisualizerFailed"
+  /api/visualizer:
+    get:
+      summary: Whether a Visualizer account is saved on the Pi.
+      description: >-
+        Never the email, password or token: they stay in
+        ~/.baristaos/visualizer.json, readable by its owner only.
+      responses:
+        "200":
+          description: The account status.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/VisualizerStatus"
+    post:
+      summary: Save the Visualizer account, replacing any saved one.
+      description: >-
+        An email and password (HTTP Basic), or a token Visualizer issued with
+        the upload or write scope. They are not checked with Visualizer
+        here; the first upload says whether they work. Taken only over a
+        link nobody else on the network can read: HTTPS, or a client on the
+        Pi itself, which is where an SSH tunnel or a proxy on the Pi arrives
+        from. Plain HTTP from another device is refused, and so is a request
+        whose X-Forwarded-Proto or Forwarded header says a proxy took it over
+        plain HTTP. Those headers can only refuse a request, never let one in.
+      parameters:
+        - $ref: "#/components/parameters/DashboardHeader"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/VisualizerAccount"
+      responses:
+        "200":
+          description: Saved.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/VisualizerStatus"
+        "400":
+          description: A field is missing or not valid. Nothing was changed.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BeanError"
+        "403":
+          $ref: "#/components/responses/VisualizerNotPrivate"
+        "503":
+          $ref: "#/components/responses/VisualizerNotSaved"
+    delete:
+      summary: Forget the Visualizer account. Nothing saved is fine.
+      description: >-
+        Works from any device: removing the account sends no secret.
+      parameters:
+        - $ref: "#/components/parameters/DashboardHeader"
+      responses:
+        "200":
+          description: Removed.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/VisualizerStatus"
+        "403":
+          $ref: "#/components/responses/MissingHeader"
+        "503":
+          $ref: "#/components/responses/VisualizerNotSaved"
 components:
   parameters:
     DashboardHeader:
@@ -306,6 +470,51 @@ components:
         The bean bags could not be written, and the previous ones stay in
         use. A change whose file reached the disk before a later step failed
         is kept and answered with 200.
+    VisualizerRefused:
+      description: >-
+        Nothing was sent to Visualizer. reason says why: no account is saved
+        (not_configured), the shot is simulated, its volume is suspect and
+        confirm_suspect was not sent, it has no curve (no_curve), its
+        started_at is not the one sent (shot_changed), it is still being
+        written to the shot file on the Pi (not_saved, try again in a
+        moment), or that write failed (save_failed, written again with the
+        next change to the history).
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/VisualizerError"
+    VisualizerFailed:
+      description: >-
+        Visualizer did not confirm the shot: 504 when it did not answer in
+        time, 502 otherwise. After a timeout, or an answer with no usable
+        shot id (upstream), the shot may still have arrived. Once Visualizer
+        has saved it, sending it again from the same account updates that
+        shot; a retry while it is still being saved can add a second one.
+        error is a sentence the dashboard can show as it is, and never holds
+        the account.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/VisualizerError"
+    VisualizerNotPrivate:
+      description: >-
+        The X-Espresso-Dashboard header is missing, or the account would have
+        crossed the network in clear: plain HTTP from another device, or a
+        proxy that says it took the request over plain HTTP. Nothing was
+        saved. error is a sentence the dashboard can show as it is.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/BeanError"
+    VisualizerNotSaved:
+      description: >-
+        The account file could not be written or removed, and the previous
+        account is still the one in use. Only error is sent: a sentence the
+        dashboard can show as it is.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/BeanError"
     BadBag:
       description: A field is missing or not valid. Nothing was changed.
       content:
@@ -597,6 +806,143 @@ components:
         field:
           type: string
           description: The field at fault, when there is one.
+    VisualizerStatus:
+      type: object
+      additionalProperties: false
+      required: [configured]
+      properties:
+        configured:
+          type: boolean
+    VisualizerAccount:
+      oneOf:
+        - type: object
+          additionalProperties: false
+          required: [email, password]
+          properties:
+            email:
+              type: string
+              minLength: 3
+              maxLength: 254
+            password:
+              type: string
+              minLength: 1
+              maxLength: 1024
+        - type: object
+          additionalProperties: false
+          required: [token]
+          properties:
+            token:
+              type: string
+              minLength: 1
+              maxLength: 4096
+              description: An OAuth access token. A leading "Bearer " is dropped.
+    VisualizerUpload:
+      type: object
+      additionalProperties: false
+      required: [id, url]
+      properties:
+        id:
+          type: string
+          format: uuid
+          description: The shot's id on Visualizer.
+        url:
+          type: string
+          description: https://visualizer.coffee/shots/{id}
+    VisualizerError:
+      type: object
+      required: [error, reason]
+      properties:
+        error:
+          type: string
+          description: A sentence the dashboard can show as it is.
+        reason:
+          type: string
+          enum:
+            - not_configured
+            - simulated
+            - volume_suspect
+            - no_curve
+            - shot_changed
+            - not_saved
+            - save_failed
+            - auth
+            - forbidden
+            - daily_limit
+            - rejected
+            - rate_limited
+            - timeout
+            - network
+            - upstream
+    VisualizerShotFile:
+      type: object
+      additionalProperties: false
+      description: >-
+        A shot in the shape Visualizer's Decent JSON parser reads. It never
+        has a samples key, which Visualizer would read as GaggiMate. The
+        three series are the same length. Boiler pressure, volume and rating
+        are not sent.
+      required: [elapsed, pressure, flow]
+      properties:
+        timestamp:
+          type: integer
+          description: started_at as Unix seconds.
+        elapsed:
+          type: array
+          minItems: 1
+          description: Each point's t, in seconds.
+          items:
+            type: number
+            minimum: 0
+        pressure:
+          type: object
+          additionalProperties: false
+          required: [pressure]
+          properties:
+            pressure:
+              type: array
+              description: head_bar at each point.
+              items:
+                type: number
+                nullable: true
+        flow:
+          type: object
+          additionalProperties: false
+          required: [flow]
+          properties:
+            flow:
+              type: array
+              description: flow_mls at each point.
+              items:
+                type: number
+                nullable: true
+        app:
+          type: object
+          additionalProperties: false
+          required: [data]
+          properties:
+            data:
+              type: object
+              additionalProperties: false
+              required: [settings]
+              properties:
+                settings:
+                  type: object
+                  additionalProperties: false
+                  properties:
+                    bean_type:
+                      type: string
+                      description: bean
+                    bean_weight:
+                      type: string
+                      description: dose in grams, one decimal
+                    grinder_setting:
+                      type: string
+                      description: grind
+                    espresso_notes:
+                      type: string
+                      description: >-
+                        note. A simulated shot, and a shot whose volume is
+                        suspect, get a line that says so.
     Machine:
       type: object
       additionalProperties: false

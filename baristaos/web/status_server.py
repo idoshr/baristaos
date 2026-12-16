@@ -1,12 +1,14 @@
 """Small Flask web dashboard exposing live machine status over the local network."""
+import ipaddress
 import math
 import mimetypes
 import os
+import re
 import threading
 from time import localtime, monotonic
 from typing import Optional
 
-from flask import Flask, jsonify, request, send_from_directory
+from flask import Flask, Response, jsonify, request, send_from_directory
 
 from baristaos.analog_sensor.pressure_analog_sensor import PressureAnalogSensor
 from baristaos.analog_sensor.water_flow_sensor import WaterFlowAnalogSensor
@@ -15,6 +17,17 @@ from baristaos.machine_profile import MachineProfileStore, ProfileError, global_
 from baristaos.machine_state import MachineStateClassifier
 from baristaos.reference_shots import ReferenceSaveError, ReferenceShots
 from baristaos.shot_history import ShotHistory
+from baristaos.visualizer import (
+    NoCurve,
+    UploadError,
+    VisualizerClient,
+    VisualizerInputError,
+    VisualizerSaveError,
+    VisualizerSettings,
+    credentials_from_body,
+    shot_file_bytes,
+    shot_filename,
+)
 from baristaos.water_tank import TankSaveError, WaterTank
 
 
@@ -78,6 +91,9 @@ class StatusServer:
     # How many saved shots the status payload carries. Curves stay on
     # GET /api/shots/<id> so the one-second poll stays small.
     RECENT_SHOTS = 12
+    # How long an upload waits for a new shot to reach the file on disk
+    # before it answers not_saved. Visualizer then waits its own 20 s at most.
+    VISUALIZER_SAVE_WAIT = 10.0
 
     def __init__(
         self,
@@ -90,6 +106,8 @@ class StatusServer:
         profiles: Optional[MachineProfileStore] = None,
         references: Optional[ReferenceShots] = None,
         beans: Optional[BeanBags] = None,
+        visualizer: Optional[VisualizerSettings] = None,
+        visualizer_client: Optional[VisualizerClient] = None,
     ):
         """
         Initialize the status server.
@@ -112,6 +130,10 @@ class StatusServer:
                 memory only, like the profile store above.
             beans: Bean bags. Omitted, they are kept in memory only. Each
                 shot the log opens is linked to the active bag.
+            visualizer: The Visualizer account. Omitted, it is kept in
+                memory only.
+            visualizer_client: Sends shots to Visualizer. Omitted, the real
+                site is used; the tests pass one aimed at a mock server.
         """
         self.host = host
         self.port = port
@@ -130,6 +152,14 @@ class StatusServer:
             references if references is not None else ReferenceShots(state_path=None)
         )
         self.beans = beans if beans is not None else BeanBags(state_path=None)
+        self.visualizer = (
+            visualizer
+            if visualizer is not None
+            else VisualizerSettings(state_path=None)
+        )
+        self.visualizer_client = (
+            visualizer_client if visualizer_client is not None else VisualizerClient()
+        )
         self.shot_history.link_bags(self.beans.active_id)
         # A bag file restored from its .bak can miss a bag whose shots are
         # still in the log. Its id stays taken, so no new bag inherits them.
@@ -308,6 +338,33 @@ class StatusServer:
         )
 
         self.app.add_url_rule(
+            "/api/shots/<int:shot_id>/visualizer",
+            "visualizer_file",
+            self._visualizer_file,
+        )
+        self.app.add_url_rule(
+            "/api/shots/<int:shot_id>/visualizer",
+            "upload_to_visualizer",
+            self._upload_to_visualizer,
+            methods=["POST"],
+        )
+        self.app.add_url_rule(
+            "/api/visualizer", "visualizer_settings", self._visualizer_settings
+        )
+        self.app.add_url_rule(
+            "/api/visualizer",
+            "save_visualizer_settings",
+            self._save_visualizer_settings,
+            methods=["POST"],
+        )
+        self.app.add_url_rule(
+            "/api/visualizer",
+            "clear_visualizer_settings",
+            self._clear_visualizer_settings,
+            methods=["DELETE"],
+        )
+
+        self.app.add_url_rule(
             "/api/tank/reset", "reset_tank", self._reset_tank, methods=["POST"]
         )
 
@@ -477,6 +534,144 @@ class StatusServer:
             self.beans.set_low_shots(body["low_shots"])
 
         return self._bean_write(settings)
+
+    def _visualizer_settings(self):
+        """Whether a Visualizer account is saved. Never the account itself."""
+        return jsonify(self.visualizer.public())
+
+    def _save_visualizer_settings(self):
+        """Save an email and password, or a token, replacing any saved one.
+
+        Only over a link nobody else on the network can read: HTTPS, or a
+        client on the Pi itself, which is where an SSH tunnel or a proxy
+        running on the Pi arrives from. Plain HTTP from another device is
+        refused, so the account is never set up in clear over the Wi-Fi.
+        """
+        if request.headers.get("X-Espresso-Dashboard") != "1":
+            return jsonify({"error": "missing dashboard header"}), 403
+        if not _private_connection():
+            return jsonify({"error": _PRIVATE_CONNECTION_NEEDED}), 403
+        body = request.get_json(silent=True)
+        try:
+            credentials = credentials_from_body(body)
+        except VisualizerInputError as error:
+            answer = {"error": str(error)}
+            if error.field:
+                answer["field"] = error.field
+            return jsonify(answer), 400
+        try:
+            self.visualizer.save(credentials)
+        except VisualizerSaveError as error:
+            print(error)
+            return jsonify({"error": "Couldn't save the account on the Pi."}), 503
+        return jsonify(self.visualizer.public())
+
+    def _clear_visualizer_settings(self):
+        """Forget the Visualizer account. Nothing saved is fine."""
+        if request.headers.get("X-Espresso-Dashboard") != "1":
+            return jsonify({"error": "missing dashboard header"}), 403
+        try:
+            self.visualizer.clear()
+        except VisualizerSaveError as error:
+            print(error)
+            return jsonify({"error": "Couldn't remove the account from the Pi."}), 503
+        return jsonify(self.visualizer.public())
+
+    def _visualizer_file(self, shot_id):
+        """The shot as the file Visualizer reads, to upload by hand.
+
+        Works with or without an account, and for a simulated shot too:
+        the file says in its notes that it is one. The dashboard's link
+        names the shot's start time too, as the upload does, so it never
+        gives a newer shot that took the id.
+        """
+        shot = self.shot_history.get(shot_id)
+        if shot is None:
+            return jsonify({"error": "shot not found"}), 404
+        seen = request.args.get("started_at")
+        if seen is not None and seen != shot.get("started_at"):
+            return _visualizer_refusal("shot_changed")
+        try:
+            body = shot_file_bytes(shot)
+        except NoCurve:
+            return _visualizer_refusal("no_curve")
+        return Response(
+            body,
+            mimetype="application/json",
+            headers={
+                "Content-Disposition": f'attachment; filename="{shot_filename(shot)}"',
+                "Cache-Control": "no-store",
+            },
+        )
+
+    def _upload_to_visualizer(self, shot_id):
+        """Send one saved shot to the Visualizer account.
+
+        Runs on the Flask worker that took the request. The shot is copied
+        out of the log first, so no lock the render loop or the machine
+        state takes is held while Visualizer answers.
+        """
+        if request.headers.get("X-Espresso-Dashboard") != "1":
+            return jsonify({"error": "missing dashboard header"}), 403
+        asked = _upload_request()
+        if isinstance(asked, str):
+            return jsonify({"error": asked}), 400
+        confirmed, seen = asked
+        shot = self.shot_history.get(shot_id)
+        if shot is None:
+            return jsonify({"error": "shot not found"}), 404
+        # A shot the page showed may never have reached the disk before a
+        # restart, and then a newer shot takes its id. The page sends the
+        # start time it showed, so that newer shot is never sent instead.
+        if seen is not None and seen != shot.get("started_at"):
+            return _visualizer_refusal("shot_changed")
+        if shot.get("simulated") is True:
+            return _visualizer_refusal("simulated")
+        credentials = self.visualizer.credentials()
+        if credentials is None:
+            return _visualizer_refusal("not_configured")
+        try:
+            payload = shot_file_bytes(shot)
+        except NoCurve:
+            return _visualizer_refusal("no_curve")
+        # Asked only once the shot could be sent at all.
+        if shot.get("volume_suspect") is True and not confirmed:
+            return _visualizer_refusal("volume_suspect")
+        unsaved = self._unsaved_refusal(shot)
+        if unsaved is not None:
+            return unsaved
+        try:
+            result = self.visualizer_client.upload(payload, credentials)
+        except UploadError as error:
+            # The reason and status only: the message is for the dashboard.
+            print(f"Visualizer upload of shot {shot_id} failed: {error.reason}")
+            status = 504 if error.reason == "timeout" else 502
+            return jsonify({"error": error.message, "reason": error.reason}), status
+        print(f"Uploaded shot {shot_id} to Visualizer")
+        return jsonify(result.public())
+
+    def _unsaved_refusal(self, shot: dict):
+        """The refusal for a shot not yet in the file on the Pi, or None.
+
+        Visualizer keeps what it is sent, so a shot goes only once it is in
+        the file: one the Pi then loses in a restart is never left on
+        Visualizer alone. A new shot's write is usually done well within a
+        second. This waits on the history's writer, never on a lock the
+        render loop takes.
+        """
+        saved = self.shot_history.wait_until_saved(
+            shot["id"], self.VISUALIZER_SAVE_WAIT
+        )
+        if saved == "failed":
+            return _visualizer_refusal("save_failed")
+        if saved != "saved":
+            return _visualizer_refusal("not_saved")
+        # A clock step can move the start time while this waited. The file
+        # was made from the record before it, so the page reads it afresh.
+        again = self.shot_history.get(shot["id"])
+        if again is None or again.get("started_at") != shot.get("started_at"):
+            return _visualizer_refusal("shot_changed")
+        return None
 
     def _machine_profiles(self):
         """Built-in models plus the saved custom values."""
@@ -977,6 +1172,106 @@ def collect_sensor_readings(sensors, health) -> dict:
         "flow_failed": flow_failed,
         "flow_points": flow_points,
     }
+
+
+# Refusals before anything is sent to Visualizer: (status, message).
+_VISUALIZER_REFUSALS = {
+    "not_configured": (
+        409,
+        "Visualizer isn't set up. Add your account in Settings, or download "
+        "the file and upload it on visualizer.coffee.",
+    ),
+    "simulated": (
+        409,
+        "This is a simulated shot, so it stays off Visualizer. The file is "
+        "still there to download.",
+    ),
+    "volume_suspect": (
+        409,
+        "This shot's volume isn't plausible for an espresso, so its flow line "
+        "may be wrong. Confirm to upload it anyway.",
+    ),
+    "no_curve": (
+        409,
+        "This shot was saved without a curve, so Visualizer has nothing to show.",
+    ),
+    "shot_changed": (
+        409,
+        "This shot changed on the machine since the page showed it. Open it "
+        "again from the list, then share it.",
+    ),
+    "not_saved": (
+        409,
+        "This shot is still being saved on the machine, so it isn't on "
+        "Visualizer yet. Try again in a moment.",
+    ),
+    "save_failed": (
+        409,
+        "The machine couldn't save this shot to its storage, so it stays off "
+        "Visualizer for now. Saving the next shot or a note tries again. The "
+        "file is still there to download.",
+    ),
+}
+
+
+def _upload_request():
+    """(confirm_suspect, started_at) from an upload's body, or what is wrong."""
+    body = request.get_json(silent=True) if request.get_data() else {}
+    if not isinstance(body, dict):
+        return "expected an object"
+    extra = set(body) - {"confirm_suspect", "started_at"}
+    if extra:
+        return "unknown fields: " + ", ".join(sorted(str(name) for name in extra))
+    confirmed = body.get("confirm_suspect", False)
+    if not isinstance(confirmed, bool):
+        return "confirm_suspect must be true or false"
+    seen = body.get("started_at")
+    if seen is not None and not isinstance(seen, str):
+        return "started_at must be a string"
+    return confirmed, seen
+
+
+def _visualizer_refusal(reason: str):
+    status, message = _VISUALIZER_REFUSALS[reason]
+    return jsonify({"error": message, "reason": reason}), status
+
+
+_PRIVATE_CONNECTION_NEEDED = (
+    "To keep your password off the Wi-Fi, the Pi takes a Visualizer account "
+    "only over HTTPS or from the Pi itself, such as through an SSH tunnel. "
+    "Nothing was saved."
+)
+
+_FORWARDED_PROTO = re.compile(r"proto\s*=\s*\"?([^;,\"\s]*)", re.IGNORECASE)
+
+
+def _private_connection() -> bool:
+    """Whether nobody on the network can read this request on its way here.
+
+    True over HTTPS, or for a client on the Pi itself: loopback never
+    leaves the Pi, and an SSH tunnel or a proxy on the Pi arrives from it.
+    A proxy can still have taken the request in clear, so a forwarding
+    header saying so refuses it. A header is trusted only to refuse: one a
+    client sets for itself can't open the way.
+    """
+    schemes = [
+        part.strip().lower()
+        for value in request.headers.getlist("X-Forwarded-Proto")
+        for part in value.split(",")
+    ]
+    for value in request.headers.getlist("Forwarded"):
+        schemes.extend(scheme.lower() for scheme in _FORWARDED_PROTO.findall(value))
+    if any(scheme != "https" for scheme in schemes):
+        return False
+    if request.is_secure:
+        return True
+    try:
+        address = ipaddress.ip_address(request.remote_addr or "")
+    except ValueError:
+        return False
+    if isinstance(address, ipaddress.IPv6Address) and address.ipv4_mapped:
+        return address.ipv4_mapped.is_loopback
+    return address.is_loopback
 
 
 def _parse_limit(raw: Optional[str]):

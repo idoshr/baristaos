@@ -1853,6 +1853,25 @@
 
   .history-detail { padding: 2px 4px 4px; }
   .head-actions { display: flex; align-items: center; gap: 8px; }
+  /* Two share buttons and the All link do not fit beside the title on a
+     phone: the buttons move to their own row, on the right. */
+  #pulls-card .card-head { flex-wrap: wrap; row-gap: 8px; }
+  #pulls-card .card-head .title { white-space: nowrap; }
+  #pulls-card .head-actions {
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    row-gap: 6px;
+    margin-left: auto;
+  }
+  @media (max-width: 560px) {
+    /* The All link stays beside the title; the share buttons get a row. */
+    #pulls-card .card-head { row-gap: 0; align-items: center; justify-content: flex-start; }
+    #pulls-card .head-actions { display: contents; }
+    #pulls-card .card-head .title { order: 0; }
+    #pulls-card .card-head .all-shots { order: 1; margin-left: auto; }
+    #pulls-card .card-head::after { content: ""; order: 2; flex-basis: 100%; }
+    #pulls-card .card-head .shot-share { order: 3; margin-top: 8px; }
+  }
   .shot-share {
     display: inline-flex;
     align-items: center;
@@ -1866,6 +1885,45 @@
     font: 700 12.5px var(--body);
     white-space: nowrap;
     cursor: pointer;
+  }
+
+  /* Share to Visualizer: what happened, under the shot's details. */
+  .visualizer-status {
+    margin: 10px 2px 0;
+    padding: 10px 12px;
+    border-radius: 12px;
+    background: var(--bg);
+    color: var(--ink);
+    font-size: 13.5px;
+    line-height: 1.4;
+  }
+  .visualizer-status.error { background: var(--notice-bg); border: 1px solid var(--notice); }
+  .visualizer-status p { margin: 0; font-weight: 600; }
+  .visualizer-open { color: var(--acc); font-weight: 750; white-space: nowrap; }
+  .visualizer-actions { display: flex; flex-wrap: wrap; margin-top: 2px; }
+  a.shot-edit { text-decoration: none; }
+  .visualizer-method { display: flex; flex-wrap: wrap; gap: 6px; }
+  .visualizer-method .shot-edit { margin: 0; min-height: 36px; }
+  .visualizer-method .shot-edit[aria-pressed="true"] { background: var(--ink); color: var(--card); }
+  .visualizer-form .shot-field input { padding: 0 10px; }
+  .visualizer-form .shot-field input[aria-invalid="true"] { border-color: var(--alert); }
+  .visualizer-form .shot-form-actions .shot-edit { min-height: 36px; }
+  .visualizer-form .visualizer-note { margin: 0; font-size: 13px; font-weight: 600; line-height: 1.35; color: var(--mute); }
+  .visualizer-form > * { grid-column: 1 / -1; }
+  #visualizer-buttons .shot-edit { margin: 0 8px 0 0; min-height: 36px; }
+  /* Over plain HTTP from another device: how to add the account privately. */
+  .visualizer-private small { line-height: 1.35; }
+  .visualizer-command {
+    display: block;
+    margin-top: 8px;
+    padding: 8px 10px;
+    border-radius: 8px;
+    background: var(--bg);
+    color: var(--ink);
+    font: 600 12.5px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    overflow-wrap: anywhere;
+    user-select: all;
+    -webkit-user-select: all;
   }
 
   .history-meta {
@@ -2530,6 +2588,7 @@
       <span class="title">Recent shots</span>
       <span class="head-actions">
         <button type="button" class="shot-share" id="shot-share" hidden>Download image</button>
+        <button type="button" class="shot-share" id="shot-visualizer" hidden>Share to Visualizer</button>
         <button type="button" class="all-shots" id="all-shots" aria-expanded="false" hidden>All 0 shots ›</button>
       </span>
     </div>
@@ -2592,6 +2651,30 @@
     </div>
     <button type="button" class="bean-archived-toggle" id="bean-archived-toggle" aria-expanded="false" aria-controls="bean-archived" hidden></button>
     <div class="settings-card bean-archived-list" id="bean-archived" hidden></div>
+    <div class="settings-label" id="visualizer-label">Visualizer</div>
+    <div class="settings-card" id="visualizer-card" role="group" aria-labelledby="visualizer-label">
+      <div class="settings-row"><span class="grow"><b id="visualizer-title">Not set up</b><small id="visualizer-detail">Add your visualizer.coffee account to upload shots from the history.</small></span></div>
+      <div class="settings-row visualizer-private" id="visualizer-private" hidden><span class="grow"><small id="visualizer-private-detail"></small><code class="visualizer-command" id="visualizer-private-command"></code></span></div>
+      <div class="settings-row bean-add-row" id="visualizer-buttons" hidden>
+        <button type="button" class="shot-edit" id="visualizer-change">Change</button>
+        <button type="button" class="shot-edit" id="visualizer-remove">Remove</button>
+      </div>
+      <form class="bean-form visualizer-form" id="visualizer-form" novalidate>
+        <div class="visualizer-method" role="group" aria-label="Sign in with">
+          <button type="button" class="shot-edit" id="visualizer-use-password" aria-pressed="true">Email and password</button>
+          <button type="button" class="shot-edit" id="visualizer-use-token" aria-pressed="false">Token</button>
+        </div>
+        <label class="shot-field" id="visualizer-email-field"><span>Email</span><input name="email" type="email" autocomplete="username" maxlength="254" spellcheck="false"></label>
+        <label class="shot-field" id="visualizer-password-field"><span>Password</span><input name="password" type="password" autocomplete="current-password" maxlength="1024"></label>
+        <label class="shot-field" id="visualizer-token-field" hidden><span>Token</span><input name="token" type="password" autocomplete="off" maxlength="4096" spellcheck="false"></label>
+        <p class="visualizer-note" id="visualizer-note">Kept on the Pi, readable by its owner only. The dashboard never shows it again.</p>
+        <p class="bean-error" id="visualizer-error" role="alert" hidden></p>
+        <div class="shot-form-actions">
+          <button type="submit" class="shot-edit bean-primary" id="visualizer-save">Save account</button>
+          <button type="button" class="shot-edit" id="visualizer-cancel" hidden>Cancel</button>
+        </div>
+      </form>
+    </div>
   </div>
   <div id="settings-picker" hidden>
     <div class="settings-label">Machine model</div>
@@ -2620,6 +2703,17 @@
     <div class="dialog-actions">
       <button type="button" class="cancel" id="switch-cancel">Cancel</button>
       <button type="button" class="go" id="switch-go">Switch</button>
+    </div>
+  </div>
+</div>
+
+<div class="dialog-back" id="visualizer-dialog" hidden>
+  <div class="dialog" role="alertdialog" aria-modal="true" aria-labelledby="visualizer-dialog-title" aria-describedby="visualizer-dialog-body">
+    <h3 id="visualizer-dialog-title"></h3>
+    <div id="visualizer-dialog-body"></div>
+    <div class="dialog-actions">
+      <button type="button" class="cancel" id="visualizer-dialog-cancel">Cancel</button>
+      <button type="button" class="go" id="visualizer-dialog-go"></button>
     </div>
   </div>
 </div>
@@ -2965,8 +3059,10 @@ function renderRecent(block) {
     last_bean: block && typeof block.last_bean === 'string' ? block.last_bean : '',
   };
   const referencesMoved = applyReferences(block && block.references);
+  // started_at too: a clock step re-stamps an unsynced shot.
   const historySigNext = recent.map(shot => [
-    shot.id, shot.seconds, shot.ml, shot.dose, shot.bean, shot.grind, shot.note, shot.rating,
+    shot.id, shot.started_at, shot.seconds, shot.ml, shot.dose, shot.bean, shot.grind,
+    shot.note, shot.rating,
   ].join(':')).join(',');
   // The channeling flag is worked out when a shot is served, so a restart
   // with other thresholds can change it on a saved shot that is otherwise
@@ -3093,12 +3189,15 @@ let flagsSig = '';
 let historyShots = [];
 
 // A cached detail keeps the flag it was served with. Its curve is the
-// same, so drop only a detail whose flag the summary no longer matches.
+// same, so drop only a detail whose flag the summary no longer matches,
+// or whose start time moved: a clock step re-stamps an unsynced shot, and
+// Visualizer's upload and file link send the start time the page holds.
 function dropStaleFlags(recent) {
   for (const shot of recent) {
     const cached = shotCache.get(shot.id);
     if (cached && (cached.possible_channeling !== shot.possible_channeling ||
-        cached.channeling_at !== shot.channeling_at)) {
+        cached.channeling_at !== shot.channeling_at ||
+        cached.started_at !== shot.started_at)) {
       shotCache.delete(shot.id);
     }
   }
@@ -3556,6 +3655,7 @@ function paintShot(detail, shot, reference) {
   const above = detail.querySelector('.channeling-note') ||
     detail.querySelector('.history-meta');
   above.insertAdjacentElement('afterend', details);
+  paintVisualizerStatus(shot);
   bindShotShare(shot);
 }
 
@@ -3683,6 +3783,7 @@ async function saveShotDetails(detail, shot, form) {
 }
 
 function bindShotShare(shot) {
+  bindVisualizerShare(shot);
   const share = document.getElementById('shot-share');
   if (!share) return;
   share.hidden = !shot;
@@ -3690,6 +3791,205 @@ function bindShotShare(shot) {
   share.textContent = DashboardLogic.shotShareLabel(canShareShotFile());
   share.onclick = () => shareShotCard(shot);
 }
+
+// ---- Share to Visualizer ---------------------------------------------------
+// The Pi uploads with the account saved in Settings; the page only says what
+// happened. What happened stays with the shot for this visit, so a repaint
+// of the open shot keeps it. It is kept with the shot that was shared, not
+// only its id: a newer shot that takes the id after a restart never shows
+// it, and Try again and the file link stay with the shot they were for.
+const visualizerOutcomes = new Map();
+const visualizerBusy = new Set();
+let visualizerShot = null;
+let visualizerPending = null;
+// Confirmations waiting for the one on screen, so a second suspect shot
+// never takes over the dialog the first one opened.
+const visualizerConfirmQueue = [];
+
+// Just after an update the page can run with the previous
+// dashboard_logic.js from the cache, which has none of these. Visualizer
+// then stays out of sight until the next load, rather than throwing.
+function visualizerLogicReady() {
+  return ['visualizerOutcome', 'visualizerSuspectConfirm', 'visualizerSettingsText',
+    'visualizerAccountBody', 'visualizerUploadBody', 'visualizerFileUrl',
+    'visualizerPrivateLinkText']
+    .every(name => typeof DashboardLogic[name] === 'function');
+}
+
+function bindVisualizerShare(shot) {
+  const button = document.getElementById('shot-visualizer');
+  if (!button) return;
+  visualizerShot = shot || null;
+  button.hidden = !shot || !visualizerLogicReady();
+  if (button.hidden) return;
+  const busy = visualizerBusy.has(shot.id);
+  button.disabled = busy;
+  button.textContent = busy ? 'Uploading…' : 'Share to Visualizer';
+  button.onclick = () => shareToVisualizer(shot, false);
+}
+
+function visualizerFileLink(shot) {
+  const link = document.createElement('a');
+  link.className = 'shot-edit';
+  link.href = DashboardLogic.visualizerFileUrl(shot);
+  link.setAttribute('download', '');
+  link.textContent = 'Download Visualizer file';
+  return link;
+}
+
+function visualizerPanel(shot, outcome) {
+  const box = document.createElement('div');
+  box.className = 'visualizer-status' + (outcome.kind === 'done' ? '' : ' error');
+  box.setAttribute('role', outcome.kind === 'done' ? 'status' : 'alert');
+  const line = document.createElement('p');
+  line.textContent = outcome.message;
+  if (outcome.url) {
+    const open = document.createElement('a');
+    open.className = 'visualizer-open';
+    open.href = outcome.url;
+    open.target = '_blank';
+    open.rel = 'noopener noreferrer';
+    open.textContent = 'Open on Visualizer ›';
+    line.append(' ', open);
+  }
+  box.append(line);
+  const actions = document.createElement('div');
+  actions.className = 'visualizer-actions';
+  if (outcome.retry) {
+    const again = document.createElement('button');
+    again.type = 'button';
+    again.className = 'shot-edit';
+    again.textContent = 'Try again';
+    again.addEventListener('click', () => shareToVisualizer(shot, false));
+    actions.append(again);
+  }
+  if (outcome.offerFile) actions.append(visualizerFileLink(shot));
+  if (outcome.offerSettings) {
+    const setup = document.createElement('button');
+    setup.type = 'button';
+    setup.className = 'shot-edit';
+    setup.textContent = 'Open Settings';
+    setup.addEventListener('click', openVisualizerSettings);
+    actions.append(setup);
+  }
+  if (actions.children.length) box.append(actions);
+  return box;
+}
+
+// ``shown`` is the shot open in the detail.
+function paintVisualizerStatus(shown) {
+  const detail = document.getElementById('shot-sheet');
+  if (!shown || !detail || detail.dataset.shotId !== String(shown.id)) return;
+  const old = detail.querySelector('.visualizer-status');
+  if (old) old.remove();
+  const kept = visualizerOutcomes.get(shown.id);
+  // What happened to another shot that had this id says nothing here.
+  if (!kept || kept.shot.started_at !== shown.started_at) return;
+  const panel = visualizerPanel(kept.shot, kept.outcome);
+  const after = detail.querySelector('.shot-details, .shot-form');
+  if (after) after.insertAdjacentElement('afterend', panel);
+  else detail.append(panel);
+  return panel;
+}
+
+async function shareToVisualizer(shot, confirmed) {
+  if (!shot || visualizerBusy.has(shot.id)) return;
+  visualizerBusy.add(shot.id);
+  visualizerOutcomes.delete(shot.id);
+  paintVisualizerStatus(visualizerShot);
+  if (visualizerShot && visualizerShot.id === shot.id) bindVisualizerShare(visualizerShot);
+  let status = 0;
+  let body = null;
+  try {
+    const res = await fetch(`/api/shots/${encodeURIComponent(shot.id)}/visualizer`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Espresso-Dashboard': '1' },
+      body: JSON.stringify(DashboardLogic.visualizerUploadBody(shot, confirmed)),
+    });
+    status = res.status;
+    try { body = await res.json(); } catch (err) { body = null; }
+  } catch (err) {
+    status = 0;
+  }
+  visualizerBusy.delete(shot.id);
+  if (visualizerShot && visualizerShot.id === shot.id) bindVisualizerShare(visualizerShot);
+  const outcome = DashboardLogic.visualizerOutcome(status, body);
+  if (outcome.kind === 'confirm') {
+    openVisualizerConfirm(shot);
+    return;
+  }
+  // The page's copy of this shot is out of date: opening it again reads
+  // the shot afresh rather than sending the same start time again.
+  if (status === 409 && body && body.reason === 'shot_changed') shotCache.delete(shot.id);
+  visualizerOutcomes.set(shot.id, { shot: shot, outcome: outcome });
+  const onScreen = visualizerShot && visualizerShot.id === shot.id &&
+    visualizerShot.started_at === shot.started_at;
+  const panel = onScreen ? paintVisualizerStatus(visualizerShot) : null;
+  if (panel) panel.scrollIntoView({ block: 'nearest' });
+  else showToast(outcome.message);
+}
+
+// Which shot the dialog is about, as "The shot from yesterday at 2:41 PM."
+function visualizerShotLabel(shot) {
+  if (!shot || !shot.started_at || Number.isNaN(new Date(shot.started_at).getTime())) return '';
+  const parts = shotWhenParts(shot.started_at);
+  const day = parts.day === 'Yesterday' ? 'yesterday' : (parts.day || 'today');
+  return `The shot from ${day} at ${parts.time}.`;
+}
+
+function openVisualizerConfirm(shot) {
+  if (visualizerPending) {
+    const waiting = visualizerPending.shot.id === shot.id ||
+      visualizerConfirmQueue.some(item => item.shot.id === shot.id);
+    if (!waiting) visualizerConfirmQueue.push({ shot: shot });
+    return;
+  }
+  // Shown now, so it no longer waits: answering it must not bring it back.
+  const queued = visualizerConfirmQueue.findIndex(item => item.shot.id === shot.id);
+  if (queued >= 0) visualizerConfirmQueue.splice(queued, 1);
+  const copy = DashboardLogic.visualizerSuspectConfirm();
+  const current = document.activeElement;
+  visualizerPending = {
+    shot: shot,
+    opener: current && current !== document.body ? current : null,
+  };
+  document.getElementById('visualizer-dialog-title').textContent = copy.title;
+  const body = document.getElementById('visualizer-dialog-body');
+  body.replaceChildren();
+  const label = visualizerShotLabel(shot);
+  [label].concat(copy.lines).filter(Boolean).forEach(text => {
+    const p = document.createElement('p');
+    p.textContent = text;
+    body.append(p);
+  });
+  document.getElementById('visualizer-dialog-go').textContent = copy.go;
+  document.getElementById('visualizer-dialog').hidden = false;
+  document.getElementById('visualizer-dialog-cancel').focus();
+}
+
+function closeVisualizerConfirm() {
+  const pending = visualizerPending;
+  visualizerPending = null;
+  document.getElementById('visualizer-dialog').hidden = true;
+  if (pending && pending.opener && pending.opener.isConnected) pending.opener.focus();
+  return pending;
+}
+
+// The next waiting confirmation, if any, once the one on screen is answered.
+function nextVisualizerConfirm() {
+  const next = visualizerConfirmQueue.shift();
+  if (next) openVisualizerConfirm(next.shot);
+}
+
+document.getElementById('visualizer-dialog-cancel').addEventListener('click', () => {
+  closeVisualizerConfirm();
+  nextVisualizerConfirm();
+});
+document.getElementById('visualizer-dialog-go').addEventListener('click', () => {
+  const pending = closeVisualizerConfirm();
+  if (pending) shareToVisualizer(pending.shot, true);
+  nextVisualizerConfirm();
+});
 
 function canShareShotFile() {
   if (!navigator.canShare || typeof File === 'undefined') return false;
@@ -4256,7 +4556,8 @@ function releaseInert(el) {
 
 function settingsBackground() {
   return Array.from(document.body.children).filter(el =>
-    el.id !== 'settings-screen' && el.id !== 'switch-dialog' && el.id !== 'toast'
+    el.id !== 'settings-screen' && el.id !== 'switch-dialog' &&
+    el.id !== 'visualizer-dialog' && el.id !== 'toast'
   );
 }
 
@@ -4284,6 +4585,8 @@ function openSettings() {
   loadCatalog();
   if (!wasOpen) closeBagForm();
   loadBeans();
+  if (!wasOpen) resetVisualizerForm(false);
+  loadVisualizer();
 }
 
 function closeSettings() {
@@ -4297,7 +4600,13 @@ function closeSettings() {
   switchOpener = null;
   sheet.hidden = true;
   document.querySelector('#settings-screen h2').textContent = 'Settings';
-  releaseSettingsBackground();
+  // What was typed for Visualizer does not stay in the page. The rest of
+  // the page comes back even if that fails.
+  try {
+    resetVisualizerForm(false);
+  } finally {
+    releaseSettingsBackground();
+  }
   const opener = settingsOpener;
   settingsOpener = null;
   if (wasOpen && opener && typeof opener.focus === 'function') opener.focus();
@@ -4319,6 +4628,8 @@ function sheetFocusables(root) {
 }
 
 function trapRoot() {
+  const confirm = document.getElementById('visualizer-dialog');
+  if (confirm && !confirm.hidden) return confirm;
   const dialog = document.getElementById('switch-dialog');
   if (dialog && !dialog.hidden) return dialog;
   const sheet = document.getElementById('settings-screen');
@@ -4328,6 +4639,14 @@ function trapRoot() {
 
 document.addEventListener('keydown', event => {
   if (event.key === 'Escape') {
+    const confirm = document.getElementById('visualizer-dialog');
+    if (confirm && !confirm.hidden) {
+      event.preventDefault();
+      // Escape is Cancel: the next waiting confirmation opens.
+      closeVisualizerConfirm();
+      nextVisualizerConfirm();
+      return;
+    }
     const dialog = document.getElementById('switch-dialog');
     if (dialog && !dialog.hidden) {
       event.preventDefault();
@@ -4983,6 +5302,200 @@ function bagField(form, labelText, name, type, value, attrs) {
   form.append(field);
   return field;
 }
+
+// ---- Settings: Visualizer --------------------------------------------------
+// The account goes to the Pi and never comes back: GET /api/visualizer only
+// says whether one is saved. Fields are emptied once it is sent.
+let visualizerConfigured = false;
+let visualizerMethod = 'password';
+let visualizerFormOpen = false;
+// Each account read gets a number. A save or a removal moves it on, so a
+// read sent before them can't put back the state they replaced.
+let visualizerRead = 0;
+
+function setVisualizerMethod(method) {
+  visualizerMethod = method === 'token' ? 'token' : 'password';
+  const token = visualizerMethod === 'token';
+  document.getElementById('visualizer-use-password').setAttribute('aria-pressed', String(!token));
+  document.getElementById('visualizer-use-token').setAttribute('aria-pressed', String(token));
+  document.getElementById('visualizer-email-field').hidden = token;
+  document.getElementById('visualizer-password-field').hidden = token;
+  document.getElementById('visualizer-token-field').hidden = !token;
+  document.getElementById('visualizer-note').textContent = token
+    ? 'A token needs the upload or write scope, and Visualizer tokens last a week. Kept on the Pi, readable by its owner only.'
+    : 'Kept on the Pi, readable by its owner only. The dashboard never shows it again.';
+  hideVisualizerError();
+}
+
+function hideVisualizerError() {
+  const error = document.getElementById('visualizer-error');
+  error.hidden = true;
+  error.textContent = '';
+  const form = document.getElementById('visualizer-form');
+  Array.from(form.elements).forEach(input => input.removeAttribute('aria-invalid'));
+}
+
+function showVisualizerError(message, field) {
+  const error = document.getElementById('visualizer-error');
+  error.textContent = message;
+  error.hidden = false;
+  const form = document.getElementById('visualizer-form');
+  Array.from(form.elements).forEach(input => input.removeAttribute('aria-invalid'));
+  const input = field && form.elements[field];
+  if (input && typeof input.focus === 'function') {
+    input.setAttribute('aria-invalid', 'true');
+    input.focus();
+  }
+}
+
+function paintVisualizerSettings() {
+  const ready = visualizerLogicReady();
+  document.getElementById('visualizer-label').hidden = !ready;
+  document.getElementById('visualizer-card').hidden = !ready;
+  if (!ready) return;
+  const text = DashboardLogic.visualizerSettingsText(visualizerConfigured);
+  document.getElementById('visualizer-title').textContent = text.title;
+  document.getElementById('visualizer-detail').textContent = text.detail;
+  // Over plain HTTP from another device the password would cross the
+  // Wi-Fi in clear, and the Pi refuses it anyway, so the form isn't offered:
+  // the section says how to get a private link instead. HTTPS and the Pi's
+  // own address (an SSH tunnel's localhost) are secure contexts.
+  const privateLink = window.isSecureContext === true;
+  const showForm = privateLink && (!visualizerConfigured || visualizerFormOpen);
+  document.getElementById('visualizer-form').hidden = !showForm;
+  document.getElementById('visualizer-buttons').hidden = showForm || !visualizerConfigured;
+  document.getElementById('visualizer-change').hidden = !privateLink;
+  document.getElementById('visualizer-cancel').hidden = !visualizerConfigured;
+  document.getElementById('visualizer-private').hidden = privateLink;
+  if (!privateLink) {
+    const link = DashboardLogic.visualizerPrivateLinkText(location.hostname, location.port);
+    document.getElementById('visualizer-private-detail').textContent = link.detail;
+    document.getElementById('visualizer-private-command').textContent = link.command;
+  }
+}
+
+function resetVisualizerForm(open) {
+  const form = document.getElementById('visualizer-form');
+  form.reset();
+  visualizerFormOpen = Boolean(open);
+  setVisualizerMethod('password');
+  paintVisualizerSettings();
+}
+
+async function loadVisualizer() {
+  const read = ++visualizerRead;
+  try {
+    const res = await fetch('/api/visualizer', { cache: 'no-store' });
+    if (!res.ok || read !== visualizerRead) return;
+    const body = await res.json();
+    if (read !== visualizerRead) return;
+    visualizerConfigured = body && body.configured === true;
+    paintVisualizerSettings();
+  } catch (err) {
+    // Offline: the section keeps what it showed last.
+  }
+}
+
+async function saveVisualizerAccount(event) {
+  event.preventDefault();
+  const form = document.getElementById('visualizer-form');
+  const checked = DashboardLogic.visualizerAccountBody(visualizerMethod, {
+    email: form.elements.email.value,
+    password: form.elements.password.value,
+    token: form.elements.token.value,
+  });
+  if (checked.error) {
+    showVisualizerError(checked.error, checked.field);
+    return;
+  }
+  const save = document.getElementById('visualizer-save');
+  save.disabled = true;
+  try {
+    const res = await fetch('/api/visualizer', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Espresso-Dashboard': '1' },
+      body: JSON.stringify(checked.body),
+    });
+    let answer = null;
+    try { answer = await res.json(); } catch (err) { answer = null; }
+    if (res.ok) {
+      visualizerRead += 1;
+      visualizerConfigured = Boolean(answer && answer.configured);
+      resetVisualizerForm(false);
+      showToast('Visualizer account saved.');
+      document.getElementById('visualizer-change').focus();
+      return;
+    }
+    if (res.status === 400 && answer && typeof answer.error === 'string') {
+      showVisualizerError(answer.error, answer.field);
+      return;
+    }
+    if (res.status === 403 && answer && typeof answer.error === 'string') {
+      // Not a private link after all, such as HTTPS to a proxy that isn't
+      // on the Pi. Trying again from here won't help, so the secret goes.
+      form.elements.password.value = '';
+      form.elements.token.value = '';
+      showVisualizerError(answer.error);
+      return;
+    }
+    showVisualizerError("Couldn't save the account. Try again.");
+  } catch (err) {
+    showVisualizerError("Can't reach the machine. Try again.");
+  } finally {
+    save.disabled = false;
+  }
+}
+
+async function removeVisualizerAccount() {
+  const remove = document.getElementById('visualizer-remove');
+  remove.disabled = true;
+  try {
+    const res = await fetch('/api/visualizer', {
+      method: 'DELETE',
+      headers: { 'X-Espresso-Dashboard': '1' },
+    });
+    if (!res.ok) {
+      showToast("Couldn't remove the Visualizer account. Try again.");
+      return;
+    }
+    const answer = await res.json();
+    visualizerRead += 1;
+    visualizerConfigured = Boolean(answer && answer.configured);
+    resetVisualizerForm(false);
+    showToast('Visualizer account removed.');
+  } catch (err) {
+    showToast("Can't reach the machine. Try again.");
+  } finally {
+    remove.disabled = false;
+  }
+}
+
+function openVisualizerSettings() {
+  openSettings();
+  const card = document.getElementById('visualizer-card');
+  card.scrollIntoView({ block: 'center' });
+  const form = document.getElementById('visualizer-form');
+  if (!form.hidden) form.elements.email.focus();
+}
+
+document.getElementById('visualizer-form').addEventListener('submit', saveVisualizerAccount);
+document.getElementById('visualizer-use-password').addEventListener('click', () => {
+  setVisualizerMethod('password');
+  document.getElementById('visualizer-form').elements.email.focus();
+});
+document.getElementById('visualizer-use-token').addEventListener('click', () => {
+  setVisualizerMethod('token');
+  document.getElementById('visualizer-form').elements.token.focus();
+});
+document.getElementById('visualizer-change').addEventListener('click', () => {
+  resetVisualizerForm(true);
+  document.getElementById('visualizer-form').elements.email.focus();
+});
+document.getElementById('visualizer-cancel').addEventListener('click', () => {
+  resetVisualizerForm(false);
+  document.getElementById('visualizer-change').focus();
+});
+document.getElementById('visualizer-remove').addEventListener('click', removeVisualizerAccount);
 
 // The add and edit form takes the place of the list until it is saved or
 // cancelled, so a poll repainting the list cannot wipe what is typed.

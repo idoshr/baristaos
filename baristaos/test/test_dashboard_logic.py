@@ -2716,3 +2716,351 @@ class TestBeanBags:
         assert "body.glance .bean-status," in self.page
         assert 'class="bean-notice bean-status" id="bean-notice"' in self.page
         assert "notice.className = 'bean-notice';" in self.page
+
+
+VISUALIZER_URL = "https://visualizer.coffee/shots/15d4ec9f-7f86-4f63-b2ac-cfce8277f33f"
+
+
+class TestVisualizerOutcome:
+    """What the page shows after Share to Visualizer, for each answer."""
+
+    def outcome(self, status, body):
+        return call("logic.visualizerOutcome(%d, %s)" % (status, json.dumps(body)))
+
+    def test_success_links_the_shot(self):
+        done = self.outcome(200, {"id": "x", "url": VISUALIZER_URL})
+        assert done["kind"] == "done"
+        assert done["url"] == VISUALIZER_URL
+        assert done["message"] == "Uploaded to Visualizer."
+        assert done["offerFile"] is False
+
+    def test_only_a_visualizer_shot_link_is_ever_linked(self):
+        for url in (
+            "https://evil.example/shots/15d4ec9f-7f86-4f63-b2ac-cfce8277f33f",
+            "javascript:alert(1)",
+            VISUALIZER_URL + "/../../x",
+            None,
+        ):
+            outcome = self.outcome(200, {"url": url})
+            assert outcome["kind"] == "error"
+            assert outcome["url"] is None
+            assert outcome["offerFile"] is True
+
+    def test_not_set_up_offers_settings_and_the_file(self):
+        setup = self.outcome(409, {"reason": "not_configured", "error": "Set it up."})
+        assert setup["kind"] == "setup"
+        assert setup["message"] == "Set it up."
+        assert setup["offerFile"] and setup["offerSettings"]
+
+    def test_a_suspect_shot_asks_first(self):
+        assert self.outcome(409, {"reason": "volume_suspect"})["kind"] == "confirm"
+        copy = call("logic.visualizerSuspectConfirm()")
+        assert copy["go"] == "Upload anyway"
+        assert "volume" in " ".join(copy["lines"])
+
+    def test_errors_show_the_servers_sentence_and_the_file(self):
+        cases = {
+            "auth": (502, True, True, False),
+            "forbidden": (502, True, True, False),
+            "daily_limit": (502, True, False, False),
+            "rejected": (502, True, False, False),
+            "rate_limited": (502, True, False, True),
+            "timeout": (504, True, False, True),
+            "network": (502, True, False, True),
+            "upstream": (502, True, False, True),
+            "simulated": (409, True, False, False),
+            "no_curve": (409, False, False, False),
+            "shot_changed": (409, False, False, False),
+            # Still being written on the Pi: try again in a moment.
+            "not_saved": (409, True, False, True),
+            # The write failed: only the next change writes it again.
+            "save_failed": (409, True, False, False),
+        }
+        for reason, (status, file, settings, retry) in cases.items():
+            outcome = self.outcome(
+                status, {"reason": reason, "error": f"Said {reason}."}
+            )
+            assert outcome["kind"] == "error", reason
+            assert outcome["message"] == f"Said {reason}.", reason
+            assert outcome["offerFile"] is file, reason
+            assert outcome["offerSettings"] is settings, reason
+            assert outcome["retry"] is retry, reason
+
+    def test_no_answer_and_an_odd_answer_still_read_well(self):
+        offline = self.outcome(0, None)
+        assert offline["kind"] == "error"
+        assert "same Wi-Fi" in offline["message"]
+        # The answer can be lost after the Pi took the request.
+        assert "may already be on Visualizer" in offline["message"]
+        assert "before you try again" in offline["message"]
+        odd = self.outcome(500, "<html>")
+        assert (
+            odd["message"]
+            == "Couldn't upload this shot. Try again, or download the file."
+        )
+        assert odd["offerFile"] is True
+
+    def test_an_upload_names_the_shot_it_showed(self):
+        shot = json.dumps({"id": 7, "started_at": "2026-12-15T08:00:00+00:00"})
+        assert call("logic.visualizerUploadBody(%s, false)" % shot) == {
+            "started_at": "2026-12-15T08:00:00+00:00"
+        }
+        assert call("logic.visualizerUploadBody(%s, true)" % shot) == {
+            "started_at": "2026-12-15T08:00:00+00:00",
+            "confirm_suspect": True,
+        }
+        assert call("logic.visualizerUploadBody({id: 7}, false)") == {}
+        assert call("logic.visualizerUploadBody(null, true)") == {
+            "confirm_suspect": True
+        }
+
+    def test_the_file_link_names_the_shot_it_showed(self):
+        shot = json.dumps({"id": 7, "started_at": "2026-12-15T08:00:00+02:00"})
+        assert call("logic.visualizerFileUrl(%s)" % shot) == (
+            "/api/shots/7/visualizer?started_at=2026-12-15T08%3A00%3A00%2B02%3A00"
+        )
+        assert call("logic.visualizerFileUrl({id: 7})") == "/api/shots/7/visualizer"
+
+    def test_account_form_body(self):
+        assert call(
+            "logic.visualizerAccountBody('password', {email: ' a@b.co ', password: ' pw '})"
+        ) == {"body": {"email": "a@b.co", "password": " pw "}}
+        assert call("logic.visualizerAccountBody('token', {token: ' t0k '})") == {
+            "body": {"token": "t0k"}
+        }
+        assert (
+            call("logic.visualizerAccountBody('password', {email: 'nope'})")["field"]
+            == "email"
+        )
+        assert (
+            call(
+                "logic.visualizerAccountBody('password', {email: 'a@b.co', password: ''})"
+            )["field"]
+            == "password"
+        )
+        assert call("logic.visualizerAccountBody('token', {token: '  '})")["field"] == (
+            "token"
+        )
+
+    def test_settings_text_never_shows_the_account(self):
+        assert call("logic.visualizerSettingsText(false)")["title"] == "Not set up"
+        saved = call("logic.visualizerSettingsText(true)")
+        assert saved["title"] == "Account saved"
+        assert "@" not in saved["detail"]
+
+    def test_over_plain_http_settings_says_how_to_get_a_private_link(self):
+        text = call("logic.visualizerPrivateLinkText('192.168.1.50', '8080')")
+        assert text["command"] == "ssh -L 8080:localhost:8080 <user>@192.168.1.50"
+        assert "http://localhost:8080." in text["detail"]
+        assert "off the Wi-Fi" in text["detail"]
+        assert "HTTPS" in text["detail"]
+        # Port 80 needs root on the computer, so the tunnel ends on 8080.
+        text = call("logic.visualizerPrivateLinkText('raspberrypi.local', '')")
+        assert text["command"] == "ssh -L 8080:localhost:80 <user>@raspberrypi.local"
+        assert "http://localhost:8080." in text["detail"]
+        text = call("logic.visualizerPrivateLinkText('[fd00::5]', '5000')")
+        assert text["command"] == "ssh -L 5000:localhost:5000 <user>@fd00::5"
+        # Anything odd in the address is left out rather than repeated.
+        for host in ("'a b'", "'x;rm -rf /'", "undefined", "''"):
+            command = call(f"logic.visualizerPrivateLinkText({host}, '70000')")[
+                "command"
+            ]
+            assert command == "ssh -L 8080:localhost:80 <user>@<pi>"
+
+
+class TestVisualizerPage:
+    """The button, the Settings section and the panel, as shipped."""
+
+    def setup_method(self):
+        self.page = (
+            Path(__file__).resolve().parents[1] / "web" / "static" / "index.html"
+        ).read_text(encoding="utf-8")
+
+    def test_the_button_sits_next_to_the_share_card_button(self):
+        head = self.page[self.page.index('<span class="head-actions">') :]
+        head = head[: head.index("</span>")]
+        share = head.index('id="shot-share"')
+        upload = head.index('id="shot-visualizer"')
+        assert share < upload < head.index('id="all-shots"')
+        assert ">Share to Visualizer</button>" in head
+        bind = self.page[self.page.index("function bindShotShare(") :]
+        bind = bind[: bind.index("\n}\n")]
+        assert "bindVisualizerShare(shot);" in bind
+
+    def test_settings_has_a_visualizer_section_with_no_logo(self):
+        sheet = self.page[self.page.index('id="settings-screen"') :]
+        sheet = sheet[: sheet.index('id="settings-picker"')]
+        section = sheet[sheet.index('id="visualizer-label"') :]
+        assert ">Visualizer</div>" in sheet
+        assert 'id="visualizer-form"' in section
+        assert 'name="password" type="password"' in section
+        assert 'name="token" type="password"' in section
+        assert "<img" not in section and "<svg" not in section
+        assert "logo" not in self.page.lower().split("visualizer-label")[1][:4000]
+
+    def test_the_fallback_is_a_plain_download_link(self):
+        link = self.page[self.page.index("function visualizerFileLink(") :]
+        link = link[: link.index("\n}\n")]
+        assert "link.href = DashboardLogic.visualizerFileUrl(shot);" in link
+        assert "link.setAttribute('download', '')" in link
+        assert "'Download Visualizer file'" in link
+
+    def test_messages_are_text_and_the_link_opens_safely(self):
+        panel = self.page[self.page.index("function visualizerPanel(") :]
+        panel = panel[: panel.index("\n}\n")]
+        assert "line.textContent = outcome.message;" in panel
+        assert "innerHTML" not in panel
+        assert "open.rel = 'noopener noreferrer';" in panel
+        share = self.page[self.page.index("async function shareToVisualizer(") :]
+        share = share[: share.index("\n}\n")]
+        assert "'X-Espresso-Dashboard': '1'" in share
+
+    def test_typed_secrets_do_not_stay_in_the_page(self):
+        close = self.page[self.page.index("function closeSettings(") :]
+        close = close[: close.index("\n}\n")]
+        assert "resetVisualizerForm(false);" in close
+        save = self.page[self.page.index("async function saveVisualizerAccount(") :]
+        save = save[: save.index("\n}\n")]
+        assert save.index("if (res.ok)") < save.index("resetVisualizerForm(false);")
+        # The account is sent once, in a POST body, never in a URL.
+        assert "fetch('/api/visualizer', {\n      method: 'POST'" in save
+
+    def _function(self, name):
+        start = self.page.index(name)
+        body = self.page[start:]
+        return body[: body.index("\n}\n")]
+
+    def test_the_account_form_is_offered_only_over_a_private_link(self):
+        # Over plain HTTP from another device the password would cross the
+        # Wi-Fi in clear, so the form stays hidden and Settings says how to
+        # get a private link. Remove sends no secret and stays.
+        paint = self._function("function paintVisualizerSettings(")
+        assert "const privateLink = window.isSecureContext === true;" in paint
+        assert (
+            "const showForm = privateLink && (!visualizerConfigured || "
+            "visualizerFormOpen);" in paint
+        )
+        assert "getElementById('visualizer-change').hidden = !privateLink;" in paint
+        assert "getElementById('visualizer-private').hidden = privateLink;" in paint
+        assert (
+            "DashboardLogic.visualizerPrivateLinkText(location.hostname, "
+            "location.port)" in paint
+        )
+        assert "innerHTML" not in paint
+        card = self.page[self.page.index('id="visualizer-card"') :]
+        card = card[: card.index('id="visualizer-form"')]
+        assert 'id="visualizer-private" hidden' in card
+        assert 'id="visualizer-remove"' in card
+        # A refusal from the Pi is shown, and the typed secret is dropped.
+        save = self._function("async function saveVisualizerAccount(")
+        refused = save[save.index("if (res.status === 403") :]
+        refused = refused[: refused.index("return;")]
+        assert "form.elements.password.value = '';" in refused
+        assert "form.elements.token.value = '';" in refused
+        assert "showVisualizerError(answer.error);" in refused
+
+    def test_a_stale_cached_logic_module_hides_visualizer(self):
+        # Just after an update, the cached dashboard_logic.js can be the old
+        # one. The button and the section stay hidden rather than throwing.
+        ready = self._function("function visualizerLogicReady(")
+        for name in (
+            "visualizerOutcome",
+            "visualizerSuspectConfirm",
+            "visualizerSettingsText",
+            "visualizerAccountBody",
+            "visualizerUploadBody",
+            "visualizerFileUrl",
+            "visualizerPrivateLinkText",
+        ):
+            assert f"'{name}'" in ready
+        bind = self._function("function bindVisualizerShare(")
+        assert "button.hidden = !shot || !visualizerLogicReady();" in bind
+        paint = self._function("function paintVisualizerSettings(")
+        assert paint.index("visualizerLogicReady()") < paint.index(
+            "DashboardLogic.visualizerSettingsText"
+        )
+        assert "getElementById('visualizer-card').hidden = !ready;" in paint
+        # Closing Settings gives the page back even if the reset throws.
+        close = self._function("function closeSettings(")
+        assert "} finally {\n    releaseSettingsBackground();" in close
+
+    def test_the_upload_names_the_shot_on_screen(self):
+        # The confirmation sends the shot it was opened for, with the start
+        # time the page showed, so the Pi never sends a newer shot instead.
+        share = self._function("async function shareToVisualizer(")
+        assert "DashboardLogic.visualizerUploadBody(shot, confirmed)" in share
+        assert "confirm_suspect" not in share
+        start = self.page.index(
+            "getElementById('visualizer-dialog-go').addEventListener('click'"
+        )
+        go = self.page[start : self.page.index("\n});\n", start)]
+        assert "shareToVisualizer(pending.shot, true);" in go
+
+    def test_what_happened_stays_with_the_shot_that_was_shared(self):
+        # After a restart a newer shot can take the id. What happened, Try
+        # again and the file link stay with the shot that was shared.
+        panel = self._function("function visualizerPanel(")
+        assert (
+            "again.addEventListener('click', () => shareToVisualizer(shot, false));"
+            in panel
+        )
+        assert "shotCache" not in panel
+        assert "visualizerFileLink(shot)" in panel
+        paint = self._function("function paintVisualizerStatus(")
+        assert (
+            "if (!kept || kept.shot.started_at !== shown.started_at) return;" in paint
+        )
+        share = self._function("async function shareToVisualizer(")
+        assert (
+            "visualizerOutcomes.set(shot.id, { shot: shot, outcome: outcome });"
+            in share
+        )
+        assert "visualizerShot.started_at === shot.started_at" in share
+        # A shot that changed is read afresh when it is opened again.
+        assert share.index("shotCache.delete(shot.id)") < share.index(
+            "visualizerOutcomes.set("
+        )
+        assert "body.reason === 'shot_changed'" in share
+
+    def test_a_shot_whose_start_time_moved_is_read_afresh(self):
+        # A clock step re-stamps an unsynced shot. The cached detail would
+        # keep sending the old start time, so the summary drops it.
+        stale = self._function("function dropStaleFlags(")
+        assert "cached.started_at !== shot.started_at" in stale
+        assert "shotCache.delete(shot.id);" in stale
+        # The poll only reaches it when the list's signature moves.
+        start = self.page.index("const historySigNext = recent.map(shot => [")
+        sig = self.page[start : self.page.index("].join(':')", start)]
+        assert "shot.started_at" in sig
+
+    def test_a_waiting_confirmation_keeps_its_shot(self):
+        confirm = self._function("function openVisualizerConfirm(")
+        assert confirm.index("if (visualizerPending)") < confirm.index(
+            "visualizerPending = {"
+        )
+        assert "visualizerConfirmQueue.push({ shot: shot });" in confirm
+        assert "visualizerShotLabel(shot)" in confirm
+        label = self._function("function visualizerShotLabel(")
+        assert "The shot from ${day} at ${parts.time}." in label
+        assert "if (queued >= 0) visualizerConfirmQueue.splice(queued, 1);" in confirm
+        # Each way out of the dialog opens the next one: both buttons' own
+        # click listeners, and Escape.
+        for handler in ("visualizer-dialog-cancel", "visualizer-dialog-go"):
+            listener = f"getElementById('{handler}').addEventListener('click'"
+            assert self.page.count(listener) == 1, handler
+            wired = self.page[self.page.index(listener) :]
+            wired = wired[: wired.index("\n});\n")]
+            assert "nextVisualizerConfirm();" in wired, handler
+        keys = self.page[self.page.index("document.addEventListener('keydown'") :]
+        escape = keys[: keys.index("return;")]
+        assert "closeVisualizerConfirm();\n      nextVisualizerConfirm();" in escape
+
+    def test_an_old_account_read_never_undoes_a_save(self):
+        load = self._function("async function loadVisualizer(")
+        assert "const read = ++visualizerRead;" in load
+        assert load.count("read !== visualizerRead") == 2
+        for name in (
+            "async function saveVisualizerAccount(",
+            "async function removeVisualizerAccount(",
+        ):
+            assert "visualizerRead += 1;" in self._function(name)

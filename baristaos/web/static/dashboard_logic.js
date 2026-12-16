@@ -1676,6 +1676,167 @@
     };
   }
 
+  // ---- Visualizer ---------------------------------------------------------
+  // The Pi uploads, so the browser only ever sees what happened. Every
+  // answer of POST /api/shots/{id}/visualizer becomes one of:
+  //   done      uploaded; url is the shot on visualizer.coffee
+  //   confirm   the volume is suspect: ask, then send confirm_suspect
+  //   setup     no account saved: offer Settings and the file
+  //   error     anything else: the server's sentence, and the file
+  const VISUALIZER_SHOT_URL =
+    /^https:\/\/visualizer\.coffee\/shots\/[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/;
+  const VISUALIZER_FALLBACK =
+    "Couldn't upload this shot. Try again, or download the file.";
+
+  function visualizerShotUrl(url) {
+    return typeof url === "string" && VISUALIZER_SHOT_URL.test(url) ? url : null;
+  }
+
+  // ``status`` 0 means the Pi itself did not answer.
+  function visualizerOutcome(status, body) {
+    const answer = body && typeof body === "object" ? body : {};
+    const said = typeof answer.error === "string" && answer.error.trim()
+      ? answer.error.trim()
+      : "";
+    if (status === 200) {
+      const url = visualizerShotUrl(answer.url);
+      if (url) {
+        return {
+          kind: "done", message: "Uploaded to Visualizer.", url: url,
+          offerFile: false, offerSettings: false, retry: false,
+        };
+      }
+      return {
+        kind: "error", message: VISUALIZER_FALLBACK, url: null,
+        offerFile: true, offerSettings: false, retry: true,
+      };
+    }
+    if (status === 0) {
+      return {
+        kind: "error",
+        // The Pi may have taken the request before the answer was lost.
+        message: "Lost touch with the machine, so this shot may already be on " +
+          "Visualizer. Check you're on the same Wi-Fi and look on Visualizer " +
+          "before you try again.",
+        url: null, offerFile: false, offerSettings: false, retry: true,
+      };
+    }
+    const reason = typeof answer.reason === "string" ? answer.reason : "";
+    if (status === 409 && reason === "volume_suspect") {
+      return {
+        kind: "confirm", message: said, url: null,
+        offerFile: false, offerSettings: false, retry: false,
+      };
+    }
+    if (status === 409 && reason === "not_configured") {
+      return {
+        kind: "setup",
+        message: said || "Visualizer isn't set up. Add your account in Settings, or download the file.",
+        url: null, offerFile: true, offerSettings: true, retry: false,
+      };
+    }
+    // not_saved: the shot is still being written on the Pi, so a moment
+    // later it can go. save_failed waits for the next change to the history.
+    const again = ["timeout", "network", "rate_limited", "upstream", "not_saved"]
+      .indexOf(reason) >= 0;
+    // shot_changed: the id is another shot's now, so its file is too.
+    return {
+      kind: "error",
+      message: said || VISUALIZER_FALLBACK,
+      url: null,
+      offerFile: reason !== "no_curve" && reason !== "shot_changed",
+      offerSettings: reason === "auth" || reason === "forbidden",
+      retry: again,
+    };
+  }
+
+  // The body of POST /api/shots/{id}/visualizer for the shot on screen. Its
+  // started_at lets the Pi refuse a newer shot that took the same id.
+  function visualizerUploadBody(shot, confirmed) {
+    const body = {};
+    if (shot && typeof shot.started_at === "string" && shot.started_at) {
+      body.started_at = shot.started_at;
+    }
+    if (confirmed) body.confirm_suspect = true;
+    return body;
+  }
+
+  // The file of the shot on screen. Its started_at lets the Pi refuse a
+  // newer shot that took the same id, as the upload does.
+  function visualizerFileUrl(shot) {
+    const id = shot && shot.id != null ? String(shot.id) : "";
+    const url = "/api/shots/" + encodeURIComponent(id) + "/visualizer";
+    if (shot && typeof shot.started_at === "string" && shot.started_at) {
+      return url + "?started_at=" + encodeURIComponent(shot.started_at);
+    }
+    return url;
+  }
+
+  function visualizerSuspectConfirm() {
+    return {
+      title: "Upload this shot?",
+      lines: [
+        "Its volume isn't plausible for an espresso, so the flow line may be wrong too.",
+        "Visualizer will show it as measured. The notes on Visualizer will say so.",
+      ],
+      go: "Upload anyway",
+    };
+  }
+
+  // What the Settings row says. The account itself is never shown.
+  function visualizerSettingsText(configured) {
+    if (configured) {
+      return {
+        title: "Account saved",
+        detail: "On this Pi only. Share to Visualizer uploads with it.",
+      };
+    }
+    return {
+      title: "Not set up",
+      detail: "Add your visualizer.coffee account to upload shots from the history.",
+    };
+  }
+
+  // The Pi takes an account only over HTTPS or from the Pi itself, so the
+  // password never crosses the Wi-Fi in clear. A page that came over plain
+  // HTTP from another device says how to get a private link instead: an SSH
+  // tunnel from a computer. hostname and port are the page's own. A port
+  // below 1024 needs root on the computer, so the tunnel uses 8080 there.
+  function visualizerPrivateLinkText(hostname, port) {
+    const given = /^[0-9]{1,5}$/.test(String(port || "")) ? Number(port) : 0;
+    const remote = given >= 1 && given <= 65535 ? given : 80;
+    const local = remote < 1024 ? 8080 : remote;
+    let host = typeof hostname === "string" ? hostname : "";
+    if (host.charAt(0) === "[" && host.charAt(host.length - 1) === "]") {
+      host = host.slice(1, -1);
+    }
+    if (!/^[A-Za-z0-9.:-]{1,253}$/.test(host)) host = "<pi>";
+    return {
+      detail:
+        "To keep your password off the Wi-Fi, add or change the account over " +
+        "HTTPS or from the Pi itself. From a computer, open a tunnel with the " +
+        "line below, then go to http://localhost:" + local + ".",
+      command: "ssh -L " + local + ":localhost:" + remote + " <user>@" + host,
+    };
+  }
+
+  // The body of POST /api/visualizer, or the first field to fix.
+  function visualizerAccountBody(method, values) {
+    const raw = values || {};
+    if (method === "token") {
+      const token = typeof raw.token === "string" ? raw.token.trim() : "";
+      if (!token) return { error: "Paste a Visualizer token.", field: "token" };
+      return { body: { token: token } };
+    }
+    const email = typeof raw.email === "string" ? raw.email.trim() : "";
+    const password = typeof raw.password === "string" ? raw.password : "";
+    if (!email || email.indexOf("@") < 1) {
+      return { error: "Enter the email you sign in to Visualizer with.", field: "email" };
+    }
+    if (!password) return { error: "Enter your Visualizer password.", field: "password" };
+    return { body: { email: email, password: password } };
+  }
+
   return {
     referenceKey: referenceKey,
     referenceFor: referenceFor,
@@ -1781,6 +1942,14 @@
     bagGroups: bagGroups,
     bagNames: bagNames,
     lowShotsChoices: lowShotsChoices,
+    visualizerShotUrl: visualizerShotUrl,
+    visualizerOutcome: visualizerOutcome,
+    visualizerSuspectConfirm: visualizerSuspectConfirm,
+    visualizerUploadBody: visualizerUploadBody,
+    visualizerFileUrl: visualizerFileUrl,
+    visualizerSettingsText: visualizerSettingsText,
+    visualizerAccountBody: visualizerAccountBody,
+    visualizerPrivateLinkText: visualizerPrivateLinkText,
     bagFormBody: bagFormBody,
     shotCalibrationHint: shotCalibrationHint,
     nowCalibrationHint: nowCalibrationHint,

@@ -613,6 +613,13 @@ class ShotHistory:
         self._pending: Optional[str] = None
         self._generation = 0
         self._written = 0
+        # The newest snapshot whose write succeeded. _written also counts
+        # a write that failed and left the previous file in place.
+        self._saved = 0
+        # Shot id -> the snapshot that first held it, for shots committed
+        # since boot. Shots read from the file at boot have no entry: they
+        # are on disk already. Pruned as shots fall off the log.
+        self._queued_in: dict[int, int] = {}
         self._stop = False
         self._closed = False
         self._writer = None
@@ -750,12 +757,14 @@ class ShotHistory:
             if len(self._shots) > self.max_shots:
                 excess = len(self._shots) - self.max_shots
                 self._retire_locked(self._shots[:excess])
+                for gone in self._shots[:excess]:
+                    self._queued_in.pop(gone["id"], None)
                 del self._shots[:excess]
             stored = self._public(shot, with_samples=True)
             # Built even with no file: it also drops caches of trimmed shots.
             payload = self._snapshot_locked()
             if self.state_path:
-                self._enqueue(payload)
+                self._queued_in[shot["id"]] = self._enqueue(payload)
         if self.state_path and wait:
             self.flush()
         return stored
@@ -997,6 +1006,36 @@ class ShotHistory:
                     raise TimeoutError("shot history write did not finish")
                 self._cv.wait(remaining)
 
+    def wait_until_saved(self, shot_id: int, timeout: float) -> str:
+        """Whether a shot is in the file on disk, waiting up to ``timeout``.
+
+        ``"saved"`` once a write that holds the shot has succeeded. A shot
+        read from the file at boot is saved, and so is every shot when the
+        log has no file, since there is nothing to wait for. ``"failed"``
+        when no write is left to try and none that held the shot worked:
+        the previous file is still in place, and only a later change to
+        the log writes it again. ``"pending"`` when a write is still under
+        way at the timeout.
+
+        Waits on the writer's condition only, never the log's lock, so the
+        render loop is never held up.
+        """
+        with self._lock:
+            needed = self._queued_in.get(shot_id)
+        if needed is None or not self.state_path:
+            return "saved"
+        deadline = time.monotonic() + timeout
+        with self._cv:
+            while True:
+                if self._saved >= needed:
+                    return "saved"
+                if self._written >= self._generation:
+                    return "failed"
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    return "pending"
+                self._cv.wait(remaining)
+
     @property
     def closed(self) -> bool:
         """True once :meth:`close` was called. Commits are not saved after."""
@@ -1014,17 +1053,20 @@ class ShotHistory:
         self._writer.join(timeout=2.0)
         self._writer = None
 
-    def _enqueue(self, payload: str) -> None:
+    def _enqueue(self, payload: str) -> int:
         """Hand a snapshot to the writer. Call with ``_lock`` held.
 
         Queued under the same lock that built it, so snapshots reach the
         writer in the order they were taken: an older one can never replace
         a newer one. The writer only ever takes ``_cv``, never ``_lock``.
+        Returns the snapshot's number. Every snapshot holds the whole log,
+        so a later one that is written holds this one's shots too.
         """
         with self._cv:
             self._generation += 1
             self._pending = payload
             self._cv.notify()
+            return self._generation
 
     def _write_loop(self) -> None:
         while True:
@@ -1041,8 +1083,10 @@ class ShotHistory:
             path = self.state_path
             if path is None:
                 return
+            saved = False
             try:
                 atomic_write_text(path, pending)
+                saved = True
             except Exception as error:
                 # The previous file is still in place. A later commit retries.
                 # Anything, not only OSError: a dead writer would leave every
@@ -1050,6 +1094,8 @@ class ShotHistory:
                 print(f"Could not save shot history to {self.state_path}: {error}")
             with self._cv:
                 self._written = generation
+                if saved:
+                    self._saved = generation
                 self._cv.notify_all()
 
     def _load(self) -> None:

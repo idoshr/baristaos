@@ -1,7 +1,7 @@
 import argparse
 import os
 from contextlib import ExitStack, contextmanager
-from typing import TYPE_CHECKING, Dict, FrozenSet, Optional, Tuple
+from typing import TYPE_CHECKING, Dict, FrozenSet, Optional, Set, Tuple
 
 from baristaos.analog_sensor.analog_sensor import MedianFilterADC
 from baristaos.analog_sensor.pressure_analog_sensor import (
@@ -13,7 +13,7 @@ from baristaos.app import BaristaOS
 from baristaos.bean_bags import DEFAULT_STATE_PATH as DEFAULT_BEANS_PATH
 from baristaos.bean_bags import BeanBags
 from baristaos.channeling_guard import thresholds_from_env as channeling_from_env
-from baristaos.flow_calibration import load_pulses_per_liter
+from baristaos.flow_calibration import calibration_path, load_pulses_per_liter
 from baristaos.machine_profile import DEFAULT_STATE_PATH as DEFAULT_MACHINE_PROFILE_PATH
 from baristaos.machine_profile import MachineProfileStore
 from baristaos.machine_state import MachineStateClassifier
@@ -23,6 +23,8 @@ from baristaos.shot_history import DEFAULT_STATE_PATH as DEFAULT_SHOT_HISTORY_PA
 from baristaos.shot_history import ShotHistory
 from baristaos.state_home import expand_state_path
 from baristaos.utils import strtobool
+from baristaos.visualizer import DEFAULT_STATE_PATH as DEFAULT_VISUALIZER_PATH
+from baristaos.visualizer import VisualizerSettings
 from baristaos.water_tank import DEFAULT_STATE_PATH, WaterTank
 from baristaos.web.status_server import StatusServer
 
@@ -136,6 +138,12 @@ def _beans_path(sim):
     return os.environ.get("BEAN_BAGS_STATE", default)
 
 
+def _visualizer_path(sim):
+    """The Visualizer account file. Only the dashboard reads it."""
+    default = "~/.baristaos/sim_visualizer.json" if sim else DEFAULT_VISUALIZER_PATH
+    return os.environ.get("VISUALIZER_STATE", default)
+
+
 def _link_saved_bag(history, sim):
     """Link new shots to the bag chosen on the dashboard, while it is off.
 
@@ -176,11 +184,14 @@ def build_web_server(sim=False):
     one open server per set of state files: a second call returns the first,
     so two tank or shot-history writers never share a file. A second call
     with a different WEB_HOST, WEB_PORT, SHOT_HISTORY_MAX,
-    REFERENCE_SHOTS_STATE, BEAN_BAGS_STATE or CHANNELING_* threshold raises
-    ``ValueError`` rather than quietly returning a server without them. So
-    does a reference or bean bags file that shares a name with a state file,
-    this server's or another open one's, counting the ``.bak`` each store
-    keeps beside its file: a write to one would replace the other.
+    REFERENCE_SHOTS_STATE, BEAN_BAGS_STATE, VISUALIZER_STATE or CHANNELING_*
+    threshold raises ``ValueError`` rather than quietly returning a server
+    without them. So does a reference, bean bags or Visualizer file that
+    shares a name with a state file, this server's or another open one's,
+    counting the ``.bak`` each store keeps beside its file: a write to one
+    would replace the other. A Visualizer file is not a calibration file of
+    this build or an earlier one either. Two dashboards may share a
+    Visualizer file: it is read on each use, never cached.
     Once that server's stores are closed (the app shut down), a call builds a
     new one.
     """
@@ -194,6 +205,8 @@ def build_web_server(sim=False):
     reference_file = _state_file(reference_path)
     beans_path = _beans_path(sim)
     beans_file = _state_file(beans_path)
+    visualizer_path = _visualizer_path(sim)
+    visualizer_file = _state_file(visualizer_path)
     key = tuple(
         os.path.abspath(os.path.expanduser(path))
         for path in (profile_path, tank_path, shot_path)
@@ -205,20 +218,30 @@ def build_web_server(sim=False):
     if cached is not None:
         # The shot log caches each shot's channeling flag, so other
         # thresholds need their own log, not new values on this one.
-        wanted = (host, port, max_shots, reference_file, beans_file, channeling)
+        wanted = (
+            host,
+            port,
+            max_shots,
+            reference_file,
+            beans_file,
+            visualizer_file,
+            channeling,
+        )
         held = (
             cached.host,
             cached.port,
             _server_max_shots(cached),
             _state_file(cached.references.state_path),
             _state_file(cached.beans.state_path),
+            _state_file(cached.visualizer.state_path),
             cached.shot_history.channeling,
         )
         if wanted != held:
             raise ValueError(
                 "a dashboard on these state files is already open with "
                 "WEB_HOST, WEB_PORT, SHOT_HISTORY_MAX, REFERENCE_SHOTS_STATE, "
-                f"BEAN_BAGS_STATE, CHANNELING_* = {held}, not {wanted}"
+                "BEAN_BAGS_STATE, VISUALIZER_STATE, CHANNELING_* = "
+                f"{held}, not {wanted}"
             )
         return cached
     # One writer per file: no name the reference or bean bags store writes
@@ -229,6 +252,19 @@ def build_web_server(sim=False):
             ("REFERENCE_SHOTS_STATE", reference_path),
             ("BEAN_BAGS_STATE", beans_path),
         ),
+    )
+    # Remove deletes the Visualizer file, so it is never a store's file or
+    # a calibration file either.
+    _check_visualizer_file(
+        _state_names(
+            profile_path,
+            tank_path,
+            shot_path,
+            reference_path,
+            beans_path,
+            *(path for _, path in _calibration_files()),
+        ),
+        visualizer_path,
     )
     profiles = MachineProfileStore(
         state_path=profile_path,
@@ -258,6 +294,7 @@ def build_web_server(sim=False):
             shot_history=history,
             references=ReferenceShots(state_path=reference_path),
             beans=BeanBags(state_path=beans_path),
+            visualizer=VisualizerSettings(state_path=visualizer_path),
         )
         cleanup.pop_all()
     _web_servers[key] = server
@@ -313,19 +350,111 @@ def _check_dashboard_files(own: FrozenSet[str], stores) -> None:
                 )
 
 
+def _check_visualizer_file(own: FrozenSet[str], path: str) -> None:
+    """Refuse a Visualizer file that is a state file, here or in an open dashboard.
+
+    Clearing the account deletes the file, so it must never be the shot log
+    or another store's file, a calibration file, or a ``.bak`` of one.
+    ``own`` is every name this dashboard's other stores and this build's
+    sensor calibration write; ``_calibration_names`` adds the calibration
+    of every earlier build in this process. A Visualizer file that another
+    open dashboard also uses is fine: it is read on each use.
+    """
+    names = _state_names(path)
+    if names & own:
+        raise ValueError(
+            f"VISUALIZER_STATE {_state_file(path)} is also a state file "
+            "of this dashboard, counting each file's .bak"
+        )
+    if names & _calibration_names:
+        raise ValueError(
+            f"VISUALIZER_STATE {_state_file(path)} is a calibration file of "
+            "sensors built in this process, counting each file's .bak"
+        )
+    for other in _web_servers.values():
+        taken = _state_names(
+            other.profiles.state_path,
+            other.tank.state_path,
+            other.shot_history.state_path,
+            *(
+                getattr(other, attribute).state_path
+                for attribute, _ in _DASHBOARD_STORES
+            ),
+        )
+        if names & taken:
+            raise ValueError(
+                f"VISUALIZER_STATE {_state_file(path)} is already open "
+                "by a dashboard on other state files, counting each file's .bak"
+            )
+        theirs = _state_names(other.visualizer.state_path)
+        if theirs & own and theirs != names:
+            raise ValueError(
+                f"{_state_file(other.visualizer.state_path)} is the Visualizer "
+                "file of an open dashboard, counting each file's .bak"
+            )
+
+
+# Every name the calibrated sensors of a real-machine build in this process
+# write: the flow and pressure files and their .bak. Remove deletes the
+# Visualizer file and a learned offset replaces its file, so no file is
+# both, whichever build came first. Kept for the life of the process: a
+# sensor has no close this could follow.
+_calibration_names: Set[str] = set()
+
+
+def _calibration_files() -> Tuple[Tuple[str, str], ...]:
+    """The calibration files the sensors would use now, each with its setting."""
+    return (
+        ("FLOW_CALIBRATION_PATH", calibration_path()),
+        ("PRESSURE_OFFSET_DIR", _pressure_offset_path("Head")),
+        ("PRESSURE_OFFSET_DIR", _pressure_offset_path("Boiler")),
+    )
+
+
+def _claim_calibration_files() -> None:
+    """Refuse calibration files an open dashboard keeps its account in.
+
+    Called before the sensors open their files, on every real-machine
+    build: with or without a dashboard, and when the dashboard is one
+    already open. The files are then remembered, so a later dashboard
+    cannot take one as its Visualizer file either.
+    """
+    files = _calibration_files()
+    for other in _web_servers.values():
+        if _web_server_is_closed(other):
+            continue
+        theirs = _state_names(other.visualizer.state_path)
+        for variable, path in files:
+            if _state_names(path) & theirs:
+                raise ValueError(
+                    f"{variable} puts a calibration file at {_state_file(path)}, "
+                    "the Visualizer file of an open dashboard, counting each "
+                    "file's .bak"
+                )
+    _calibration_names.update(_state_names(*(path for _, path in files)))
+
+
 def _state_file(path: Optional[str]) -> Optional[str]:
     """A state file as one name, links resolved. None when kept in memory."""
     return os.path.realpath(expand_state_path(path)) if path else None
 
 
 def _state_names(*paths: Optional[str]) -> FrozenSet[str]:
-    """Every name stores on ``paths`` replace: each file and its ``.bak``."""
+    """Every name stores on ``paths`` replace: each file and its ``.bak``.
+
+    A name that is a link counts twice: as the file it leads to, and as the
+    entry itself in its resolved folder. A write replaces the entry, so a
+    link can become a plain file there while the old target stays as it
+    was, and both must stay claimed.
+    """
     names = set()
     for path in paths:
         if path:
             expanded = expand_state_path(path)
-            names.add(os.path.realpath(expanded))
-            names.add(os.path.realpath(expanded + ".bak"))
+            for name in (expanded, expanded + ".bak"):
+                names.add(os.path.realpath(name))
+                folder, entry = os.path.split(name)
+                names.add(os.path.join(os.path.realpath(folder), entry))
     return frozenset(names)
 
 
@@ -423,6 +552,7 @@ def build_analog_devices(adc_type=None, flow_sample_interval=_UNSET, adc_builder
             SimulatedMachine(seed=seed, loop=True),
             sample_interval=interval,
         )
+    _claim_calibration_files()
     if adc_builder is None:
 
         def adc_builder(pin, gain):
@@ -500,6 +630,10 @@ def build_from_env(environ=None, sim=None, recorder=None):
         if sim:
             os.environ["ADC_TYPE"] = "SIM"
         ha = build_home_assistant_client()
+        # Before the dashboard, so a calibration file that is an open
+        # dashboard's Visualizer file fails before anything new is opened.
+        if not sim:
+            _claim_calibration_files()
         # The dashboard comes before the sensors, so a bad WEB_PORT,
         # SHOT_HISTORY_MAX or machine profile fails before any driver is
         # opened or sampler thread started.

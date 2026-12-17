@@ -171,6 +171,15 @@ class ReferenceShots:
                         print(error)
             return self._payload_locked()
 
+    def current(self) -> dict:
+        """The references as they are, none checked or cleared.
+
+        For when the shots cannot be read: a reference is never cleared
+        because its shot could not be looked up.
+        """
+        with self._lock:
+            return self._payload_locked()
+
     def held_ids(self) -> set:
         """Every shot id a reference names, the default included."""
         with self._lock:

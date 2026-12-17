@@ -41,6 +41,7 @@ CLEARED = (
     "REFERENCE_SHOTS_STATE",
     "SHOT_HISTORY_MAX",
     "SHOT_HISTORY_STATE",
+    "STORAGE_BACKEND",
     "VISUALIZER_STATE",
     "WATER_TANK_ML",
     "WATER_TANK_STATE",
@@ -59,6 +60,36 @@ def _none(*args, **kwargs):
 
 main.build_analog_devices = _none
 main.build_digital_sensors = _none
+"""
+
+# Dashboards on their own folders under HOME, and a check that one is
+# refused with an error that says why.
+_FOLDERS = """
+import os
+from baristaos.state_home import expand_state_path
+
+
+def folder(name, **settings):
+    os.makedirs(expand_state_path(f"~/{name}"), exist_ok=True)
+    environ = {
+        "MACHINE_PROFILE_STATE": f"~/{name}/profile.json",
+        "WATER_TANK_STATE": f"~/{name}/tank.json",
+        "SHOT_HISTORY_STATE": f"~/{name}/shots.json",
+        "REFERENCE_SHOTS_STATE": f"~/{name}/refs.json",
+        "BEAN_BAGS_STATE": f"~/{name}/beans.json",
+        "VISUALIZER_STATE": f"~/{name}/visualizer.json",
+    }
+    environ.update(settings)
+    return environ
+
+
+def refused(environ, words):
+    try:
+        main.build_from_env(sim=True, environ=environ)
+    except ValueError as error:
+        assert words in str(error), error
+    else:
+        raise AssertionError(f"not refused: {environ}")
 """
 
 # Stop ``BaristaOS.run`` before it starts sensors or the web server.
@@ -83,7 +114,10 @@ class TestMainImport(unittest.TestCase):
         self.home = Path(scratch.name)
         self.state = self.home / ".baristaos"
 
-    def _run(self, script, **env):
+    def _run(self, script, backend="json", **env):
+        """Run ``script`` in a fresh interpreter. ``backend`` None leaves the
+        storage setting unset, which is SQLite. The other tests here check
+        the JSON files, so they pin the JSON backend."""
         merged = {k: v for k, v in os.environ.items() if k not in CLEARED}
         merged.update(
             {
@@ -95,6 +129,8 @@ class TestMainImport(unittest.TestCase):
                 "WEB_PORT": "0",
             }
         )
+        if backend is not None:
+            merged["STORAGE_BACKEND"] = backend
         merged.update(env)
         result = subprocess.run(
             [sys.executable, "-c", script],
@@ -487,6 +523,49 @@ print("headless-ok")
             names,
         )
 
+    def test_with_the_dashboard_off_sqlite_never_reads_the_json_references(self):
+        # The JSON files from before the upgrade, the log unreadable: the
+        # SQLite log loads, so the reference file is not read for its ids.
+        self.state.mkdir(parents=True)
+        (self.state / "sim_shot_history.json").write_text("{not json")
+        references = self.state / "sim_reference_shots.json"
+        references.write_text(
+            json.dumps({"version": 1, "beans": {"kenya": 81}, "default": 90})
+        )
+        before = references.read_bytes()
+        script = """
+from unittest import mock
+
+from baristaos.app import BaristaOS
+
+def _report(self, max_ticks=None, max_seconds=None):
+    history = self.shot_history
+    print("LOADED", history.loaded)
+    history.open()
+    history.sample(0.0, 9.0, 1.2, 1.5)
+    print("ID", history.commit(28.0, 36.0)["id"])
+    history.close()
+    for sensor in self.all_sensors:
+        stop = getattr(sensor, "stop", None)
+        if stop is not None:
+            stop()
+    return 0
+
+BaristaOS.run = _report
+import main
+
+with mock.patch.object(main, "saved_shot_ids", side_effect=AssertionError("read")):
+    assert main.main(["--sim"]) == 0
+assert main.web_server is None
+print("headless-ok")
+"""
+        result = self._run(script, backend=None, WEB_ENABLE="false")
+        self.assertIn("headless-ok", result.stdout)
+        self.assertIn("LOADED True", result.stdout)
+        self.assertIn("ID 1", result.stdout)
+        self.assertEqual(references.read_bytes(), before)
+        self.assertTrue((self.state / "sim_baristaos.db").exists())
+
     def test_with_the_dashboard_off_the_bag_file_is_no_other_stores(self):
         # The bags file is still opened with the dashboard off, and a file
         # it cannot read is moved aside: refused before anything is built.
@@ -696,6 +775,635 @@ print("sim-max-ok")
         self.assertIn("sim-max-ok", result.stdout)
         self.assertEqual(self._real_files(), [])
 
+    def test_sqlite_is_the_default_and_leaves_the_json_files_alone(self):
+        self.state.mkdir(parents=True)
+        old = {
+            "sim_shot_history.json": '{"version": 1, "next_id": 2, "shots": []}',
+            "sim_reference_shots.json": '{"version": 1, "references": {}}',
+            "sim_beans.json": '{"version": 1, "next_id": 1, "bags": []}',
+        }
+        for name, text in old.items():
+            (self.state / name).write_text(text)
+        before = {
+            name: ((self.state / name).read_bytes(), (self.state / name).stat())
+            for name in old
+        }
+        script = """
+import main
+from baristaos.sqlite_store import SqliteShotHistory
+
+devices, _, _, serve, _ = main.build_from_env(sim=True)
+assert isinstance(serve.shot_history, SqliteShotHistory), serve.shot_history
+for part in (serve.shot_history, serve.references, serve.beans):
+    print("PATH", part.state_path)
+assert serve.shot_history._bag_source == serve.beans.active_id
+note = serve.shot_history.status_summary()["before_upgrade"]
+assert note == {"folders": ["~/.baristaos"], "setting": "STORAGE_BACKEND=json"}, note
+serve.shot_history.close()
+serve.tank.close()
+for sensor in devices:
+    stop = getattr(sensor, "stop", None)
+    if stop is not None:
+        stop()
+print("default-ok")
+"""
+        result = self._run(script, backend=None)
+        self.assertIn("default-ok", result.stdout)
+        paths = {
+            line.split(" ", 1)[1]
+            for line in result.stdout.splitlines()
+            if line.startswith("PATH ")
+        }
+        self.assertEqual(paths, {str(self.state / "sim_baristaos.db")})
+        for name, (data, stat) in before.items():
+            with self.subTest(name=name):
+                self.assertEqual((self.state / name).read_bytes(), data)
+                self.assertEqual(
+                    (self.state / name).stat().st_mtime_ns, stat.st_mtime_ns
+                )
+        names = sorted(path.name for path in self.state.iterdir())
+        self.assertNotIn("sim_shot_history.json.bak", names)
+        self.assertNotIn("sim_beans.json.bak", names)
+        self.assertEqual(self._real_files(), [])
+
+    def test_an_unknown_backend_is_refused_before_anything_opens(self):
+        script = (
+            _NO_SENSORS
+            + """
+for web in ("true", "false"):
+    for sim in (True, False):
+        try:
+            main.build_from_env(sim=sim, environ={"WEB_ENABLE": web})
+        except ValueError as error:
+            assert "STORAGE_BACKEND" in str(error), error
+        else:
+            raise AssertionError("STORAGE_BACKEND=postgres was accepted")
+assert built == [], built
+try:
+    main.main(["--sim"])
+except ValueError as error:
+    assert "STORAGE_BACKEND" in str(error), error
+else:
+    raise AssertionError("main ran with STORAGE_BACKEND=postgres")
+print("backend-ok")
+"""
+        )
+        result = self._run(script, backend="postgres")
+        self.assertIn("backend-ok", result.stdout)
+        self.assertFalse(self.state.exists())
+
+    def test_with_the_dashboard_off_sqlite_shots_still_go_to_the_saved_bag(self):
+        seed = """
+import main
+from baristaos.storage import open_stores
+
+stores = open_stores("sqlite", main._state_paths(True)[2], "unused", "unused", True)
+stores.beans.add({"name": "Old", "weight_g": 250})
+kiambu = stores.beans.add({"name": "Kiambu", "weight_g": 250})
+stores.beans.select(kiambu)
+stores.close()
+print("ACTIVE", kiambu)
+"""
+        seeded = self._run(seed, backend=None)
+        active = [
+            line.split()[1]
+            for line in seeded.stdout.splitlines()
+            if line.startswith("ACTIVE ")
+        ]
+        self.assertEqual(active, ["2"])
+        script = """
+from baristaos.app import BaristaOS
+
+def _report(self, max_ticks=None, max_seconds=None):
+    print("BAG", self.shot_history._bag_source())
+    print("KIND", type(self.shot_history).__name__)
+    for sensor in self.all_sensors:
+        stop = getattr(sensor, "stop", None)
+        if stop is not None:
+            stop()
+    return 0
+
+BaristaOS.run = _report
+import main
+
+assert main.main(["--sim"]) == 0
+assert main.web_server is None
+print("headless-ok")
+"""
+        result = self._run(script, backend=None, WEB_ENABLE="false")
+        self.assertIn("headless-ok", result.stdout)
+        self.assertIn("BAG 2", result.stdout)
+        self.assertIn("KIND SqliteShotHistory", result.stdout)
+        self.assertFalse((self.state / "sim_beans.json").exists())
+
+    def test_no_state_file_is_the_database_or_its_wal_or_shm(self):
+        script = """
+import os
+
+import main
+from baristaos.state_home import expand_state_path
+
+database = expand_state_path("~/.baristaos/sim_baristaos.db")
+for web in ("true", "false"):
+    for variable in ("MACHINE_PROFILE_STATE", "WATER_TANK_STATE"):
+        for suffix in ("", "-wal", "-shm"):
+            try:
+                main.build_from_env(
+                    sim=True, environ={"WEB_ENABLE": web, variable: database + suffix}
+                )
+            except ValueError as error:
+                assert "database" in str(error), error
+            else:
+                raise AssertionError(variable + suffix + " was the database")
+for suffix in ("", "-wal", "-shm"):
+    try:
+        main.build_from_env(sim=True, environ={"VISUALIZER_STATE": database + suffix})
+    except ValueError as error:
+        assert "VISUALIZER_STATE" in str(error), error
+    else:
+        raise AssertionError("the Visualizer file was the database" + suffix)
+assert not os.path.exists(database), "the database was opened"
+print("database-names-ok")
+"""
+        result = self._run(script, backend=None)
+        self.assertIn("database-names-ok", result.stdout)
+
+    def test_one_database_gets_one_dashboard(self):
+        script = (
+            _NO_SENSORS
+            + """
+import os
+
+from baristaos.state_home import expand_state_path
+
+_, _, _, serve, _ = main.build_from_env(sim=False)
+database = expand_state_path("~/.baristaos/baristaos.db")
+assert serve.shot_history.state_path == database, serve.shot_history.state_path
+# The same files on the JSON backend: refused, not a second shot log.
+try:
+    main.build_from_env(sim=False, environ={"STORAGE_BACKEND": "json"})
+except ValueError as error:
+    assert "STORAGE_BACKEND" in str(error), error
+else:
+    raise AssertionError("another backend got the open server")
+# Another shot file in the same folder is the same database.
+try:
+    main.build_from_env(
+        sim=False, environ={"SHOT_HISTORY_STATE": "~/.baristaos/other_shots.json"}
+    )
+except ValueError as error:
+    assert "already open" in str(error), error
+else:
+    raise AssertionError("two dashboards share one database")
+# A JSON dashboard whose files are this database: refused too.
+for variable in ("REFERENCE_SHOTS_STATE", "BEAN_BAGS_STATE", "WATER_TANK_STATE"):
+    try:
+        main.build_from_env(
+            sim=False,
+            environ={
+                "STORAGE_BACKEND": "json",
+                "SHOT_HISTORY_STATE": "~/.baristaos/json_shots.json",
+                "MACHINE_PROFILE_STATE": "~/.baristaos/json_profile.json",
+                variable: database + "-wal",
+            },
+        )
+    except ValueError as error:
+        assert "already open" in str(error) or "database" in str(error), error
+    else:
+        raise AssertionError(variable + " was an open database")
+assert not os.path.exists(expand_state_path("~/.baristaos/json_shots.json"))
+serve.shot_history.close()
+serve.tank.close()
+# Closed: the next build opens the database again.
+_, _, _, fresh, _ = main.build_from_env(sim=False)
+assert fresh is not serve
+fresh.shot_history.close()
+fresh.tank.close()
+print("one-database-ok")
+"""
+        )
+        result = self._run(script, backend=None)
+        self.assertIn("one-database-ok", result.stdout)
+        # The tank and profile are written; no JSON store was opened.
+        for name in ("shot_history.json", "reference_shots.json", "beans.json"):
+            self.assertFalse((self.state / name).exists(), name)
+        self.assertTrue((self.state / "baristaos.db").exists())
+
+    def test_no_calibration_file_is_the_database(self):
+        script = """
+import os
+
+import main
+from baristaos.state_home import expand_state_path
+
+database = expand_state_path("~/.baristaos/sim_baristaos.db")
+for web in ("true", "false"):
+    for suffix in ("", "-wal", "-shm"):
+        try:
+            main.build_from_env(
+                sim=True,
+                environ={"WEB_ENABLE": web, "FLOW_CALIBRATION_PATH": database + suffix},
+            )
+        except ValueError as error:
+            assert "calibration" in str(error), error
+        else:
+            raise AssertionError("the flow calibration was the database" + suffix)
+assert not os.path.exists(database), "the database was opened"
+# The other way round: a dashboard holds the database, then sensors are
+# built with a calibration file on it.
+devices, _, _, serve, _ = main.build_from_env(sim=True)
+for suffix in ("", "-wal"):
+    os.environ["FLOW_CALIBRATION_PATH"] = database + suffix
+    try:
+        main._claim_calibration_files()
+    except ValueError as error:
+        assert "database of an open dashboard" in str(error), error
+    else:
+        raise AssertionError("a calibration file took the open database")
+del os.environ["FLOW_CALIBRATION_PATH"]
+serve.shot_history.close()
+serve.tank.close()
+for sensor in devices:
+    stop = getattr(sensor, "stop", None)
+    if stop is not None:
+        stop()
+print("calibration-ok")
+"""
+        result = self._run(script, backend=None)
+        self.assertIn("calibration-ok", result.stdout)
+
+    def test_the_visualizer_file_is_never_a_json_file_kept_for_going_back(self):
+        script = """
+import os
+
+import main
+from baristaos.state_home import expand_state_path
+
+for name in (
+    "sim_shot_history.json",
+    "sim_shot_history.json.bak",
+    "sim_reference_shots.json",
+    "sim_beans.json.bak",
+):
+    path = expand_state_path("~/.baristaos/" + name)
+    try:
+        main.build_from_env(sim=True, environ={"VISUALIZER_STATE": path})
+    except ValueError as error:
+        assert "VISUALIZER_STATE" in str(error), error
+    else:
+        raise AssertionError("the Visualizer file was " + name)
+assert not os.path.exists(expand_state_path("~/.baristaos/sim_baristaos.db"))
+print("way-back-ok")
+"""
+        result = self._run(script, backend=None)
+        self.assertIn("way-back-ok", result.stdout)
+
+    def test_sqlite_does_not_read_shot_history_max(self):
+        script = """
+import main
+from baristaos.shot_history import ShotHistory
+
+devices, _, _, serve, _ = main.build_from_env(sim=True)
+assert serve.shot_history.max_shots == ShotHistory.MAX_SHOTS
+# Another value, or a bad one, is the same open dashboard.
+for value in ("7", "abc"):
+    _, _, _, again, _ = main.build_from_env(
+        sim=True, environ={"SHOT_HISTORY_MAX": value}
+    )
+    assert again is serve, value
+serve.shot_history.close()
+serve.tank.close()
+for sensor in devices:
+    stop = getattr(sensor, "stop", None)
+    if stop is not None:
+        stop()
+print("max-ok")
+"""
+        result = self._run(script, backend=None, SHOT_HISTORY_MAX="0")
+        self.assertIn("max-ok", result.stdout)
+
+    def test_a_shutdown_closes_the_database_and_a_rebuild_opens_it(self):
+        script = """
+import os
+
+from baristaos.app import BaristaOS
+
+histories = []
+
+def _shut_down(self, max_ticks=None, max_seconds=None):
+    # What run() does once its loop ends.
+    histories.append(self.shot_history)
+    self.shutdown()
+    return 0
+
+BaristaOS.run = _shut_down
+import main
+
+assert main.main(["--sim"]) == 0
+first = main.web_server
+assert main.main(["--sim"]) == 0
+assert main.web_server is not first, "the closed dashboard was reused"
+os.environ["WEB_ENABLE"] = "false"
+assert main.main(["--sim"]) == 0
+assert len(histories) == 3
+for history in histories:
+    assert history.closed, history
+    assert history.database.closed, history
+print("shutdown-ok")
+"""
+        result = self._run(script, backend=None)
+        self.assertIn("shutdown-ok", result.stdout)
+        self.assertEqual(
+            sorted(p.name for p in self.state.glob("sim_baristaos.db*")),
+            ["sim_baristaos.db"],
+        )
+
+    def test_sqlite_keeps_the_json_files_off_the_database_and_other_writers(self):
+        script = (
+            _NO_SENSORS
+            + """
+import os
+from baristaos.state_home import expand_state_path
+
+def refused(environ, words):
+    for web in ("true", "false"):
+        try:
+            main.build_from_env(sim=True, environ=dict(environ, WEB_ENABLE=web))
+        except ValueError as error:
+            assert words in str(error), (environ, web, error)
+        else:
+            raise AssertionError(f"accepted: {environ}, WEB_ENABLE={web}")
+
+os.makedirs(expand_state_path("~/.baristaos"))
+log = expand_state_path("~/.baristaos/sim_baristaos.db-wal")
+with open(log, "w") as handle:
+    handle.write('{"version": 1, "shots": []}')
+# The old shot log as the database's WAL: opening it would take the log.
+refused(
+    {"SHOT_HISTORY_STATE": "~/.baristaos/sim_baristaos.db-wal"},
+    "SHOT_HISTORY_STATE",
+)
+# A reference or bags file, or its .bak, that is the database or a sidecar.
+refused(
+    {"REFERENCE_SHOTS_STATE": "~/.baristaos/sim_baristaos.db"},
+    "REFERENCE_SHOTS_STATE",
+)
+refused(
+    {"BEAN_BAGS_STATE": "~/.baristaos/sim_baristaos.db-shm"},
+    "BEAN_BAGS_STATE",
+)
+# The tank writing over the bags kept for going back.
+refused(
+    {"WATER_TANK_STATE": "~/.baristaos/b.json", "BEAN_BAGS_STATE": "~/.baristaos/b.json"},
+    "BEAN_BAGS_STATE",
+)
+refused(
+    {"MACHINE_PROFILE_STATE": "~/.baristaos/r.json.bak", "REFERENCE_SHOTS_STATE": "~/.baristaos/r.json"},
+    "REFERENCE_SHOTS_STATE",
+)
+with open(log) as handle:
+    assert handle.read() == '{"version": 1, "shots": []}'
+assert not os.path.exists(expand_state_path("~/.baristaos/sim_baristaos.db"))
+assert not main._web_servers, main._web_servers
+print("json-files-ok")
+"""
+        )
+        result = self._run(script, backend=None)
+        self.assertIn("json-files-ok", result.stdout)
+
+    def test_a_headless_database_is_never_an_open_dashboards_account_file(self):
+        script = (
+            _NO_SENSORS
+            + """
+import os
+from baristaos.state_home import expand_state_path
+
+os.makedirs(expand_state_path("~/other"))
+_, _, _, serve, _ = main.build_from_env(
+    sim=True, environ={"VISUALIZER_STATE": "~/other/sim_baristaos.db"}
+)
+assert serve is not None
+try:
+    main.build_from_env(
+        sim=True,
+        environ={
+            "WEB_ENABLE": "false",
+            "SHOT_HISTORY_STATE": "~/other/sim_shot_history.json",
+        },
+    )
+except ValueError as error:
+    assert "Visualizer file of an open dashboard" in str(error), error
+else:
+    raise AssertionError("the open dashboard's account file became a database")
+assert not os.path.exists(expand_state_path("~/other/sim_baristaos.db"))
+print("account-file-ok")
+"""
+        )
+        result = self._run(script, backend=None)
+        self.assertIn("account-file-ok", result.stdout)
+
+    def test_an_open_sqlite_dashboards_json_files_stay_kept(self):
+        script = (
+            _NO_SENSORS
+            + _FOLDERS
+            + """
+kept = '{"version": 1, "beans": {}, "default": 7}'
+# A keeps its JSON bags where a later database's -shm would be.
+environ = folder("a", BEAN_BAGS_STATE="~/f/sim_baristaos.db-shm")
+with open(expand_state_path("~/a/refs.json"), "w") as handle:
+    handle.write(kept)
+_, _, _, serve, _ = main.build_from_env(sim=True, environ=environ)
+assert serve is not None
+words = "keeps for going back"
+# Removing this account would delete A's references.
+refused(folder("b", VISUALIZER_STATE="~/a/refs.json"), words)
+# A JSON store, or a tank, would write over them, or over their .bak.
+refused(folder("c", STORAGE_BACKEND="json", BEAN_BAGS_STATE="~/a/refs.json.bak"), words)
+refused(folder("d", WATER_TANK_STATE="~/a/shots.json"), words)
+# This database's -shm would be A's JSON bags.
+refused(folder("f"), words)
+# Another SQLite dashboard may keep the same file: neither writes it.
+_, _, _, other, _ = main.build_from_env(
+    sim=True, environ=folder("e", REFERENCE_SHOTS_STATE="~/a/refs.json")
+)
+assert other is not None and other is not serve
+with open(expand_state_path("~/a/refs.json")) as handle:
+    assert handle.read() == kept
+for name in "bcdf":
+    assert not os.path.exists(expand_state_path(f"~/{name}/sim_baristaos.db")), name
+print("kept-ok")
+"""
+        )
+        result = self._run(script, backend=None)
+        self.assertIn("kept-ok", result.stdout, result.stderr)
+
+    def test_a_sqlite_dashboard_keeps_no_file_an_open_one_writes(self):
+        script = (
+            _NO_SENSORS
+            + _FOLDERS
+            + """
+_, _, _, serve, _ = main.build_from_env(
+    sim=True, environ=folder("b", STORAGE_BACKEND="json")
+)
+assert serve is not None
+words = "state or Visualizer file of an open dashboard"
+refused(folder("a", REFERENCE_SHOTS_STATE="~/b/visualizer.json"), words)
+refused(folder("c", BEAN_BAGS_STATE="~/b/refs.json"), words)
+for name in "ac":
+    assert not os.path.exists(expand_state_path(f"~/{name}/sim_baristaos.db")), name
+print("writers-ok")
+"""
+        )
+        result = self._run(script, backend=None)
+        self.assertIn("writers-ok", result.stdout, result.stderr)
+
+    def test_a_failed_headless_start_closes_what_it_opened(self):
+        script = """
+import main
+from baristaos.sqlite_store import StorageError
+
+opened = []
+tanks = []
+sensors = []
+stopped = []
+open_history = main.open_shot_history
+build = main.build_from_env
+
+def spy_build(*args, **kwargs):
+    built = build(*args, **kwargs)
+    devices, digital = built[0], built[1]
+    for sensor in (*devices, *digital):
+        stop = getattr(sensor, "stop", None)
+        if stop is None:
+            continue
+        sensors.append(sensor)
+
+        def spy_stop(stop=stop, sensor=sensor):
+            stopped.append(sensor)
+            stop()
+
+        sensor.stop = spy_stop
+    return built
+
+def spy(*args, **kwargs):
+    history = open_history(*args, **kwargs)
+    opened.append(history)
+    return history
+
+class Tank(main.WaterTank):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        tanks.append(self)
+
+def unreadable_bags(history, sim):
+    raise StorageError("Could not read the bean bags")
+
+main.open_shot_history = spy
+main.WaterTank = Tank
+main._link_saved_bag = unreadable_bags
+main.build_from_env = spy_build
+try:
+    main.main(["--sim"])
+except StorageError:
+    pass
+else:
+    raise AssertionError("the start did not fail")
+assert len(opened) == 1, opened
+assert opened[0].closed and opened[0].database.closed
+assert len(tanks) == 1 and tanks[0].closed
+# The sampler threads already ran: they are stopped too.
+assert sensors and stopped == sensors[::-1], (sensors, stopped)
+print("cleanup-ok")
+"""
+        result = self._run(script, backend=None, WEB_ENABLE="false")
+        self.assertIn("cleanup-ok", result.stdout)
+
+    def test_a_write_that_outlives_the_shutdown_keeps_the_database_claimed(self):
+        script = """
+import os
+import threading
+import time
+from contextlib import contextmanager
+
+import main
+from baristaos.shot_history import ShotHistory
+
+first = main.build_web_server(sim=True)
+history = first.shot_history
+database = history.database
+real = database.transaction
+entered = threading.Event()
+release = threading.Event()
+
+@contextmanager
+def stuck():
+    with real() as connection:
+        entered.set()
+        release.wait(10.0)
+        yield connection
+
+database.transaction = stuck
+history.flush = lambda timeout=5.0: ShotHistory.flush(history, 0.2)
+history.open()
+history.sample(0.0, 9.0, 1.0, 2.0)
+history.commit(25.0, 36.0, wait=False)
+assert entered.wait(5.0)
+# The app's shutdown: the close times out with the writer mid-transaction.
+try:
+    history.close()
+except TimeoutError:
+    pass
+else:
+    raise AssertionError("the close did not time out")
+first.tank.close()
+assert not database.closed
+for web in ("true", "false"):
+    os.environ["WEB_ENABLE"] = web
+    try:
+        main.build_from_env(sim=True)
+    except ValueError as error:
+        assert "database" in str(error), error
+    else:
+        raise AssertionError("a store opened the database still being written")
+os.environ["WEB_ENABLE"] = "true"
+# The writer closes the database once it stops. Hold that close midway.
+connection = database._writer
+closing = threading.Event()
+finish = threading.Event()
+
+class SlowClose:
+    def __getattr__(self, name):
+        return getattr(connection, name)
+
+    def close(self):
+        closing.set()
+        finish.wait(10.0)
+        connection.close()
+
+database._writer = SlowClose()
+release.set()
+assert closing.wait(10.0)
+try:
+    main.build_web_server(sim=True)
+except ValueError as error:
+    assert "database" in str(error), error
+else:
+    raise AssertionError("a rebuild opened the database while it was closing")
+finish.set()
+deadline = time.monotonic() + 10.0
+while not database.closed and time.monotonic() < deadline:
+    time.sleep(0.02)
+assert database.closed
+second = main.build_web_server(sim=True)
+assert second is not first
+assert second.shot_history.list_payload()["count"] == 1
+second.shot_history.close()
+second.tank.close()
+print("claim-ok")
+"""
+        result = self._run(script, backend=None)
+        self.assertIn("claim-ok", result.stdout)
+
 
 class TestReferencePath(unittest.TestCase):
     def test_sim_has_its_own_file_and_the_variable_overrides_both(self):
@@ -725,6 +1433,85 @@ class TestBeansPath(unittest.TestCase):
         with mock.patch.dict(os.environ, {"BEAN_BAGS_STATE": "/srv/beans.json"}):
             self.assertEqual(main._beans_path(True), "/srv/beans.json")
             self.assertEqual(main._beans_path(False), "/srv/beans.json")
+
+
+class TestDatabasePath(unittest.TestCase):
+    def test_beside_the_shot_history_and_sim_has_its_own(self):
+        import main
+        from baristaos.state_home import expand_state_path
+
+        env = {k: v for k, v in os.environ.items() if k != "SHOT_HISTORY_STATE"}
+        with mock.patch.dict(os.environ, env, clear=True):
+            folder = os.path.dirname(expand_state_path("~/.baristaos/x.json"))
+            self.assertEqual(
+                main._database_path(False), os.path.join(folder, "baristaos.db")
+            )
+            self.assertEqual(
+                main._database_path(True), os.path.join(folder, "sim_baristaos.db")
+            )
+        with mock.patch.dict(os.environ, {"SHOT_HISTORY_STATE": "/srv/bar/shots.json"}):
+            self.assertEqual(main._database_path(False), "/srv/bar/baristaos.db")
+            self.assertEqual(main._database_path(True), "/srv/bar/sim_baristaos.db")
+        home = os.path.expanduser("~")
+        with mock.patch.dict(os.environ, {"SHOT_HISTORY_STATE": "~/elsewhere/s.json"}):
+            self.assertEqual(
+                main._database_path(False),
+                os.path.join(home, "elsewhere", "baristaos.db"),
+            )
+
+    def test_its_names_are_the_file_its_wal_and_its_shm(self):
+        import main
+
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        folder = os.path.realpath(scratch.name)
+        path = os.path.join(folder, "baristaos.db")
+        self.assertEqual(
+            main._database_names(path),
+            frozenset({path, path + "-wal", path + "-shm"}),
+        )
+        self.assertEqual(main._database_names(None), frozenset())
+
+    def test_a_linked_database_counts_the_wal_and_shm_beside_its_target(self):
+        import main
+
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        folder = os.path.realpath(scratch.name)
+        os.mkdir(os.path.join(folder, "elsewhere"))
+        target = os.path.join(folder, "elsewhere", "real.db")
+        link = os.path.join(folder, "baristaos.db")
+        os.symlink(target, link)
+        names = main._database_names(link)
+        for name in (target, target + "-wal", target + "-shm"):
+            self.assertIn(name, names)
+        for name in (link + "-wal", link + "-shm"):
+            self.assertIn(name, names)
+
+    def test_an_open_database_keeps_the_file_its_link_led_to(self):
+        import types
+
+        import main
+        from baristaos.sqlite_store import Database, SqliteShotHistory
+
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        folder = os.path.realpath(scratch.name)
+        first = os.path.join(folder, "a.db")
+        second = os.path.join(folder, "b.db")
+        link = os.path.join(folder, "baristaos.db")
+        os.symlink(first, link)
+        history = SqliteShotHistory(Database(link))
+        self.addCleanup(history.close)
+        server = types.SimpleNamespace(shot_history=history)
+        # The link moves; the open connections stay on a.db.
+        os.remove(link)
+        os.symlink(second, link)
+        names = main._server_database_names(server)
+        for name in (first, first + "-wal", first + "-shm"):
+            self.assertIn(name, names)
+        for name in (second, second + "-wal", link + "-wal"):
+            self.assertIn(name, names)
 
 
 class TestVisualizerPath(unittest.TestCase):

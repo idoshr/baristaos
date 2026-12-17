@@ -16,7 +16,12 @@ from baristaos.bean_bags import BagError, BagNotFound, BagSaveError, BeanBags
 from baristaos.machine_profile import MachineProfileStore, ProfileError, global_settings
 from baristaos.machine_state import MachineStateClassifier
 from baristaos.reference_shots import ReferenceSaveError, ReferenceShots
-from baristaos.shot_history import ShotHistory
+from baristaos.shot_history import (
+    ShotHistory,
+    ShotPendingError,
+    ShotReadError,
+    ShotSaveError,
+)
 from baristaos.visualizer import (
     NoCurve,
     UploadError,
@@ -205,6 +210,8 @@ class StatusServer:
         self._register_routes()
 
     def _register_routes(self) -> None:
+        self.app.register_error_handler(ShotReadError, _shot_not_read)
+
         @self.app.route("/")
         def index():
             return send_from_directory(STATIC_DIR, "index.html")
@@ -258,14 +265,21 @@ class StatusServer:
             """
             Saved shots, newest first, without curve samples.
 
-            Optional ``limit`` keeps the newest N summaries. ``count`` is
-            always the number of shots on hand. Read from memory: the log
-            was loaded at startup and is appended when a pull finishes.
+            Optional ``offset`` skips the newest N, and optional ``limit``
+            keeps N summaries after that. With neither, every summary is
+            returned. ``count`` is always the number of shots on hand. Read
+            from memory: the summaries are loaded at startup and appended
+            when a shot is saved.
             """
             limit = _parse_limit(request.args.get("limit"))
             if limit is False:
                 return jsonify({"error": "invalid limit"}), 400
-            return jsonify(self.shot_history.list_payload(limit=limit))
+            offset = _parse_limit(request.args.get("offset"))
+            if offset is False:
+                return jsonify({"error": "invalid offset"}), 400
+            return jsonify(
+                self.shot_history.list_payload(limit=limit, offset=offset or 0)
+            )
 
         @self.app.route("/api/shots/current")
         def shot_current():
@@ -411,6 +425,14 @@ class StatusServer:
             shot = self.shot_history.update(shot_id, body)
         except ValueError as error:
             return jsonify({"error": str(error)}), 400
+        except ShotSaveError as error:
+            # The previous details stay in use, on disk and in memory.
+            print(error)
+            return jsonify({"error": "shot not saved"}), 503
+        except ShotReadError as error:
+            # Read before anything changed: nothing was saved.
+            print(error)
+            return jsonify({"error": "shot not read"}), 503
         if shot is None:
             return jsonify({"error": "shot not found"}), 404
         return jsonify(shot)
@@ -420,19 +442,36 @@ class StatusServer:
 
         A reference whose shot has left the log is cleared here, quietly,
         but not when the log failed to load: its shots may only be missing.
+        When the shots cannot be read, the references are served as they
+        are and none is cleared.
         """
-        return self.references.public(
-            self.shot_history.beans_of, keep_missing=not self.shot_history.loaded
-        )
+        try:
+            return self.references.public(
+                self.shot_history.beans_of, keep_missing=not self.shot_history.loaded
+            )
+        except ShotReadError as error:
+            print(error)
+            return self.references.current()
 
     def _reference_shots(self):
         return jsonify(self.references_payload())
 
     def _set_reference_shot(self, shot_id):
-        """Make a saved shot the reference for its bean, or the default without one."""
+        """Make a saved shot the reference for its bean, or the default without one.
+
+        A shot still being saved answers 503, as a reference not saved: the
+        previous references stay, and a later try can take it.
+        """
         if request.headers.get("X-Espresso-Dashboard") != "1":
             return jsonify({"error": "missing dashboard header"}), 403
-        kept = self.shot_history.beans_of([shot_id])
+        try:
+            kept = self.shot_history.beans_of([shot_id], saved_only=True)
+        except ShotPendingError as error:
+            print(error)
+            return jsonify({"error": "reference not saved"}), 503
+        except ShotReadError as error:
+            print(error)
+            return jsonify({"error": "shot not read"}), 503
         if shot_id not in kept:
             return jsonify({"error": "shot not found"}), 404
         try:
@@ -446,7 +485,12 @@ class StatusServer:
         """Stop comparing against this shot. Not a reference already is fine."""
         if request.headers.get("X-Espresso-Dashboard") != "1":
             return jsonify({"error": "missing dashboard header"}), 403
-        if shot_id not in self.shot_history.beans_of([shot_id]):
+        try:
+            kept = self.shot_history.beans_of([shot_id])
+        except ShotReadError as error:
+            print(error)
+            return jsonify({"error": "shot not read"}), 503
+        if shot_id not in kept:
             return jsonify({"error": "shot not found"}), 404
         try:
             self.references.clear(shot_id)
@@ -1224,6 +1268,15 @@ _VISUALIZER_REFUSALS = {
 }
 
 
+def _shot_not_read(error: ShotReadError) -> tuple[Response, int]:
+    """Any route: a stored shot that could not be read is answered 503.
+
+    Not "not found", and nothing was changed or sent on its account.
+    """
+    print(error)
+    return jsonify({"error": "shot not read"}), 503
+
+
 def _upload_request():
     """(confirm_suspect, started_at) from an upload's body, or what is wrong."""
     body = request.get_json(silent=True) if request.get_data() else {}
@@ -1285,7 +1338,10 @@ def _private_connection() -> bool:
 
 
 def _parse_limit(raw: Optional[str]):
-    """A non-negative int, None when the query omits it, or False when invalid."""
+    """A non-negative int, None when the query omits it, or False when invalid.
+
+    Used for ``limit`` and ``offset`` alike.
+    """
     if raw is None:
         return None
     try:

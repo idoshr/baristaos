@@ -1788,6 +1788,9 @@
   /* The strip above is a glance at duration. This list is the log: when
      the pull happened, and — once opened — the curves. */
   .history-list { display: flex; flex-direction: column; }
+  .history-note { margin: 0; padding: 4px 2px 8px; font-size: 13px; font-weight: 600; color: var(--mute); line-height: 1.4; }
+  .history-note p { margin: 0 0 6px; }
+  .history-note p:last-child { margin-bottom: 0; }
 
   button.shot-row {
     display: flex;
@@ -2593,6 +2596,7 @@
       </span>
     </div>
     <div id="pulls-body">
+    <div class="history-note" id="history-note" hidden></div>
     <div class="recent-tiles" id="recent-tiles" aria-label="Recent shots"></div>
     <div id="history-card" hidden>
       <div class="history-list" id="history-list"></div>
@@ -3037,11 +3041,34 @@ function renderMeters(pressure) {
 
 let pullsSig = '';
 
+let historyNoteSig = '';
+function paintHistoryNote(lines) {
+  const note = document.getElementById('history-note');
+  const sig = lines ? lines.join('\n') : '';
+  if (sig === historyNoteSig) return;
+  historyNoteSig = sig;
+  note.innerHTML = '';
+  note.hidden = !lines;
+  (lines || []).forEach(line => {
+    const para = document.createElement('p');
+    para.textContent = line;
+    note.append(para);
+  });
+}
+
 function renderRecent(block) {
   const card = document.getElementById('pulls-card');
   const recent = (block && block.recent) || [];
   const count = (block && block.count) || recent.length;
-  card.hidden = count === 0 && recent.length === 0;
+  // Empty right after the move to SQLite: say where the old shots are.
+  // Just after an update the page can run with the previous
+  // dashboard_logic.js from the cache, which has no historyUpgradeNote:
+  // no note then, rather than no status.
+  const upgradeNote = recent.length || typeof DashboardLogic.historyUpgradeNote !== 'function'
+    ? null
+    : DashboardLogic.historyUpgradeNote(block && block.before_upgrade);
+  paintHistoryNote(upgradeNote);
+  card.hidden = count === 0 && recent.length === 0 && !upgradeNote;
   const link = document.getElementById('all-shots');
   const linkInfo = DashboardLogic.allShotsLink(count, 4);
   link.hidden = linkInfo.hidden;

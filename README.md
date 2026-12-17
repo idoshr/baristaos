@@ -15,7 +15,7 @@ flow, shot time and volume on your phone, over your own network. It never
 controls the machine.
 
 - **Every shot is saved.** Each one keeps its pressure and flow curves,
-  time and volume. The history survives a reboot and keeps the last 200.
+  time and volume. The history survives a reboot and keeps every shot.
 - **Watch the shot as it runs.** The pressure curve draws live next to a
   shot timer and the 25 to 30 s window. Head and boiler pressure and flow
   update as you brew, and it knows when the machine is warming up, ready
@@ -219,6 +219,31 @@ sampler and DHT threads before the process exits. `WEB_ENABLE=false` still
 tracks machine state, the tank and shot history; only the HTTP server is
 absent.
 
+## Release notes
+
+### Shots, reference shots and bean bags move to SQLite
+
+BaristaOS now keeps shots, reference shots and bean bags in one SQLite
+database, `~/.baristaos/baristaos.db`, and keeps every shot instead of the
+last 200. Nothing is imported from the files the previous release wrote.
+
+- After the upgrade, history starts empty.
+- The pre-upgrade shots, references and bean bags are still in the
+  untouched JSON files in `~/.baristaos`: `shot_history.json`,
+  `reference_shots.json` and `beans.json`, and their `.bak` copies.
+  While SQLite is the backend, BaristaOS doesn't write, rename or delete
+  them.
+- To see them again, switch back to the JSON backend with the backend env
+  var: add `STORAGE_BACKEND=json` to `/etc/baristaos.env` and run
+  `sudo systemctl restart baristaos`. BaristaOS returns to the old data,
+  and shots saved in SQLite won't show there. Or reinstall the previous
+  release.
+
+Until the first shot is saved, the dashboard's shot history says the same.
+The JSON backend is kept for one release as a fallback, and it still keeps
+the last 200 shots. `visualizer.json` stays its own file. See
+[Storage](#storage).
+
 ## Upgrading from Smart Espresso
 
 Prefer `sudo ./install.sh` for a new install and for later updates.
@@ -325,10 +350,11 @@ export WATER_TANK_STATE="~/.baristaos/water_tank.json"
 export MACHINE_PROFILE=""          # Unset until a model is chosen
 export MACHINE_PROFILE_STATE="~/.baristaos/machine_profile.json"
 
-export SHOT_HISTORY_STATE="~/.baristaos/shot_history.json"
-export SHOT_HISTORY_MAX="200"      # Completed shots kept on disk
-export REFERENCE_SHOTS_STATE="~/.baristaos/reference_shots.json"
-export BEAN_BAGS_STATE="~/.baristaos/beans.json"
+export STORAGE_BACKEND="sqlite"    # or "json", the previous release's files
+export SHOT_HISTORY_STATE="~/.baristaos/shot_history.json"  # Its folder holds baristaos.db
+export SHOT_HISTORY_MAX="200"      # JSON only: completed shots kept on disk
+export REFERENCE_SHOTS_STATE="~/.baristaos/reference_shots.json"  # JSON only
+export BEAN_BAGS_STATE="~/.baristaos/beans.json"                  # JSON only
 export VISUALIZER_STATE="~/.baristaos/visualizer.json"  # Mode 0600
 
 export DHT_ENABLE="True"          # Ambient DHT22/AM2302 sensor (GPIO)
@@ -361,6 +387,76 @@ export CHANNELING_WINDOW_SECONDS="1.5" # A change counts within this many second
 export CHANNELING_DROP_BAR="1.5"       # Head pressure falls by at least this
 export CHANNELING_FLOW_RISE_MLS="1"    # or flow rises by this, pressure flat or falling
 ```
+
+### Storage
+
+`STORAGE_BACKEND` picks where shots, reference shots and bean bags are
+kept:
+
+- `sqlite` (the default, also when unset or empty): one database,
+  `baristaos.db`, in the folder of `SHOT_HISTORY_STATE`
+  (`~/.baristaos` by default). The simulator uses `sim_baristaos.db` in
+  the same folder. Every shot is kept, and `SHOT_HISTORY_MAX` is not
+  used. `SHOT_HISTORY_STATE`, `REFERENCE_SHOTS_STATE` and
+  `BEAN_BAGS_STATE` still name the previous release's JSON files: SQLite
+  never reads or writes them, but keeps them as they are for going back.
+  Startup refuses settings that would let another file overwrite them,
+  and the empty history's note points to them. Two installs whose
+  `SHOT_HISTORY_STATE` files are in one folder share one database, so
+  give each install its own folder.
+- `json`: the previous release's files, `SHOT_HISTORY_STATE`,
+  `REFERENCE_SHOTS_STATE` and `BEAN_BAGS_STATE`. The shot log still keeps
+  the last 200 shots (`SHOT_HISTORY_MAX`). This fallback is kept for one
+  release.
+
+Any other value stops BaristaOS at startup with an error that names
+`STORAGE_BACKEND`. The two backends don't share data: SQLite starts empty,
+and it never reads, writes, renames or deletes the JSON files.
+
+The database runs in WAL mode (`synchronous=NORMAL`, a busy timeout), so
+the dashboard can read while a shot is written. It and its `-wal` and
+`-shm` files are mode `0600`. A shot is written once, as one transaction,
+when it is saved. Each commit is followed by a checkpoint that syncs it to
+the card, and a shot is reported saved only once that has worked, so a
+saved shot survives a power cut, as it does with the JSON files. If the
+checkpoint fails, the shot is kept, the checkpoint alone is tried again
+(after half a second, then less often, up to every 30 seconds), and the
+shot counts as saved once a checkpoint works. Opening the database runs
+a checkpoint too: shots that a run stopped after a failed checkpoint left
+only in the WAL count as saved once it, or a later try, works. A reference
+shot or bean bag change answers once its commit is in, as the JSON files
+answer once written; if its checkpoint fails, that checkpoint is tried
+again the same way. A checkpoint that works, after any store's commit,
+counts for every shot committed before it. A profile, tank, calibration
+or Visualizer file that would be the database, or its `-wal` or `-shm`, is
+refused at startup, and so is a Visualizer file that would be one of the
+JSON files kept for going back.
+So is a `SHOT_HISTORY_STATE`, `REFERENCE_SHOTS_STATE` or `BEAN_BAGS_STATE`
+file that would be the database, its `-wal` or `-shm`, or a profile, tank
+or calibration file, counting each file's `.bak`: those files are kept as
+they are for going back to JSON. Nor can the database be the Visualizer
+file of another dashboard open in the same process. While a SQLite
+dashboard is open, another dashboard in the same process can't use one of
+the JSON files it keeps, or its `.bak`, as a store file, database or
+Visualizer file. Nor can it keep, as one of its own JSON files, a file an
+open dashboard writes or uses as its Visualizer file. Two SQLite dashboards
+may keep the same JSON files: neither writes them.
+BaristaOS marks its database with its own SQLite `application_id`. An
+unmarked database counts as BaristaOS's only when its tables and indexes
+are exactly BaristaOS's, as a test build of this release left them, and it
+is marked then. Before opening the file, BaristaOS reads its header as
+plain bytes. A marked file is opened when its schema version isn't newer
+and its `-wal` holds no copy of the header with another mark or version.
+Any other file is checked in a temporary copy of it and its `-wal`, so the
+file, its `-wal` and its `-shm` are not opened for that check. A file at
+the database's path that is another program's database (one with tables,
+or marked by another program even with no tables yet) or from a newer
+release stops BaristaOS at startup and is left as it was, `-wal` and
+`-shm` included. An empty file is set up as a new database. So is an
+unmarked SQLite file with no tables and no schema version: a first start
+cut off by a power cut leaves that, since switching a new file to WAL
+mode writes its header before the tables are made. `visualizer.json` is
+never stored in the database.
 
 `MACHINE_PROFILE` chooses the machine. Leave it unset on a fresh
 install and the state is Machine not set: tank capacity is null and
@@ -473,11 +569,11 @@ python scripts/hil_checklist.py --sim
 
 `SIM_SEED` (default 59) only shifts the flow square wave. The demo cycle
 heats, runs a shot, flushes, steams, faults the head for two seconds,
-and repeats. Simulator shot history defaults to
-`~/.baristaos/sim_shot_history.json`, its reference shots to
-`~/.baristaos/sim_reference_shots.json`, its bean bags to
-`~/.baristaos/sim_beans.json`, and its Visualizer account to
-`~/.baristaos/sim_visualizer.json`.
+and repeats. Simulator shots, reference shots and bean bags default to
+`~/.baristaos/sim_baristaos.db`, and its Visualizer account to
+`~/.baristaos/sim_visualizer.json`. With `STORAGE_BACKEND=json`, they go
+to `~/.baristaos/sim_shot_history.json`,
+`~/.baristaos/sim_reference_shots.json` and `~/.baristaos/sim_beans.json`.
 
 `--record` writes `t,ch,volts` (channel 0 head, 1 boiler, 2 flow).
 CI replays `baristaos/test/replay/session.csv`: three shots and one
@@ -670,14 +766,23 @@ so the chart shows the pressure profile as it happened. The duration above
 the chart does not count those pauses. Peaks are taken from every reading,
 including ones that fell between two stored points.
 
-The log is written to `SHOT_HISTORY_STATE` (default
-`~/.baristaos/shot_history.json`) once per completed shot. The write
-runs off the render thread. The temp file and its directory are fsynced,
-and the previous good file is kept as `shot_history.json.bak`.
-`SHOT_HISTORY_MAX` (default 200) caps the file; the oldest shots fall off.
-An idle machine does not rewrite it. A missing file starts an empty log.
-An unreadable file is renamed to `shot_history.json.corrupt-<time>` and is
-not overwritten; the `.bak` is loaded when one is there.
+Each shot is written once, when it is saved, as one transaction in the
+`shots` table of the database (see [Storage](#storage)). The write runs
+off the render thread, and samples are never written while a shot runs.
+Every shot is kept. Only the shot summaries and the newest shots' curves
+stay in memory; any other curve is read from the database when
+`GET /api/shots/<id>` asks for it. Today's totals and bag usage are summed
+in SQL. Editing a shot's details is one transaction too: one that fails
+leaves the shot as it was in the database.
+
+With `STORAGE_BACKEND=json`, the log is written to `SHOT_HISTORY_STATE`
+(default `~/.baristaos/shot_history.json`) once per completed shot. The
+temp file and its directory are fsynced, and the previous good file is
+kept as `shot_history.json.bak`. `SHOT_HISTORY_MAX` (default 200) caps the
+file; the oldest shots fall off. An idle machine does not rewrite it. A
+missing file starts an empty log. An unreadable file is renamed to
+`shot_history.json.corrupt-<time>` and is not overwritten; the `.bak` is
+loaded when one is there.
 
 #### Possible channeling
 
@@ -722,12 +827,22 @@ when it is true.
 
 `GET /api/status` includes a small `shots` block (`count`, and `recent`
 newest first, without curves) so the dashboard list updates on the poll it
-already does. `GET /api/shots` is that list on its own; `?limit=20` returns
-the newest 20 summaries and `count` is still the whole log.
+already does. While SQLite has no shots and the previous release's JSON
+files are still there, that block also has `before_upgrade`, with the
+`folders` they are in and the `setting` that switches back to them, for the
+empty history (see [Release notes](#release-notes)). `GET /api/shots` is
+that list on its own; `?limit=20` returns the newest 20 summaries and
+`count` is still the whole log. `?offset=20&limit=20` skips the newest 20
+and returns the next 20, still newest first and without curves. A missing
+`offset` is 0, so with neither `limit` nor `offset` the response is every
+summary, as before. A negative or non-numeric `offset` or `limit` answers
+`400`.
 `GET /api/shots/<id>` returns one shot with its curves. That object is what
 a later shareable shot card would be drawn from — start, duration, volume,
 peaks and curves. This change charts the shot; it does not render the card.
-An unknown id answers `404`.
+An unknown id answers `404`. With SQLite, a shot or list the database can't
+read right now answers `503` with `{"error": "shot not read"}`, and so does
+a Visualizer download or upload of that shot.
 
 ```json
 {
@@ -766,16 +881,31 @@ curve. A switch to another bag changes it on the next status update. With
 no bag in use, it is the reference for the last bean saved, or the
 default. **Reference during a shot** in Settings turns that off.
 
-References live outside the shot records, in `REFERENCE_SHOTS_STATE`
-(default `~/.baristaos/reference_shots.json`), written the same way as the
-shot log, with a `.bak`. The shot records and their schema do not change.
-A reference whose shot has left the last 200, or now has another bean, is
-cleared quietly the next time the references are read. When the shot log
-did not load at start-up (its file or `.bak` was there but unreadable, or
-an earlier start had kept it aside as `.corrupt-*`), a reference whose shot
+References live outside the shot records, in the database's
+`reference_shots` and `reference_settings` tables. With
+`STORAGE_BACKEND=json` they are in `REFERENCE_SHOTS_STATE` (default
+`~/.baristaos/reference_shots.json`), written the same way as the shot
+log, with a `.bak`, in the shape below. The shot records and their schema
+do not change. A reference whose shot is no longer stored (with JSON, one
+that has left the last 200), or now has another bean, is cleared quietly
+the next time the references are read. With JSON, when the shot log did
+not load at start-up (its file or `.bak` was there but unreadable, or an
+earlier start had kept it aside as `.corrupt-*`), a reference whose shot
 is missing is kept until a start where the log loads. One whose shot is
-there with another bean is still cleared. New shots meanwhile get ids above
-the ones those references name, so a reference never points at a new shot.
+there with another bean is still cleared. New shots meanwhile get ids
+above the ones those references name, so a reference never points at a
+new shot. A database that cannot be read stops BaristaOS at start-up
+instead, and while its shots cannot be read later, the references are
+served as they are and none is cleared. That includes a database whose
+shots can be read but whose reference or bean bag tables can't: the
+dashboard doesn't start without them, rather than start with them empty.
+`STORAGE_BACKEND=json` runs on the JSON files meanwhile, without the shots
+saved in SQLite. With SQLite, a shot whose save was refused stays in
+memory for download until a restart, but it can't become a reference:
+`POST /api/shots/<id>/reference` answers `404`. A shot still being saved
+is waited for up to a second first. If it is still being saved after
+that, the answer is `503` with `{"error": "reference not saved"}`, the
+previous reference stays, and a later try can set it.
 
 ```json
 {"version": 1, "beans": {"ethiopia guji": 76}, "default": 80, "live_overlay": true}
@@ -807,10 +937,12 @@ bag's weight minus the doses its shots carry now. Saving a dose later, or
 changing one, moves the figure straight away. A shot without a dose
 doesn't change it, and the dashboard says how many shots had no dose. If
 the doses add up to more than the bag's weight, the amount shows 0 g with
-a notice saying by how much, so a negative amount is never shown. The log
-keeps the last 200 shots. When an older shot falls off, its dose is kept
-in a small per-bag tally in the shot log, with the bag's last 5 doses, so
-neither the amount left nor the usual dose jumps.
+a notice saying by how much, so a negative amount is never shown. SQLite
+keeps every shot, so nothing falls off. The JSON log keeps the last 200
+shots: when an older shot falls off, its dose is kept in a small per-bag
+tally in the shot log, with the bag's last 5 doses, so neither the amount
+left nor the usual dose jumps. SQLite still counts a tally like that when
+one is in its `retired_bags` table, and adds none.
 
 Shots left is the amount left divided by the usual dose, rounded down. The
 usual dose is the average of the bag's last 5 doses, or, before the bag
@@ -829,9 +961,12 @@ Dates are `YYYY-MM-DD`. A date that doesn't exist, a date more than a day
 ahead of the Pi's date, and an open date before the roast date are refused
 with a message that names the field.
 
-Bags live in `BEAN_BAGS_STATE` (default `~/.baristaos/beans.json`),
-written the same way as the shot log, with a `.bak`. A reinstall keeps it,
-like everything else in `~/.baristaos`.
+Bags live in the database's `bean_bags` and `bean_settings` tables. A
+change is one transaction, so a refused one leaves the bags as they were.
+With `STORAGE_BACKEND=json` they are in `BEAN_BAGS_STATE` (default
+`~/.baristaos/beans.json`), written the same way as the shot log, with a
+`.bak`, in the shape below. A reinstall keeps them, like everything else
+in `~/.baristaos`.
 
 ```json
 {"version": 1, "next_id": 2, "active_id": 1, "low_shots": 3,
@@ -1040,10 +1175,10 @@ itself, so it never crosses the network in clear (see
 - **Tank count looks wrong**: It counts measured water only. Delete
   `WATER_TANK_STATE` to start over, and press _I refilled the tank_ at every refill
 - **Shot history looks wrong**: A saved shot flowed for at least 2 s, reached
-  5 ml, and peaked at 2 bar. Delete `SHOT_HISTORY_STATE` and its `.bak` to
-  start the log over, and move any `.corrupt-*` copies of either out of the
-  folder too, or reference shots are kept until a restart after the new log
-  is saved
+  5 ml, and peaked at 2 bar. With `STORAGE_BACKEND=json`, delete
+  `SHOT_HISTORY_STATE` and its `.bak` to start the log over, and move any
+  `.corrupt-*` copies of either out of the folder too, or reference shots
+  are kept until a restart after the new log is saved
 - **Permissions**: `sudo usermod -a -G spi,i2c,gpio pi && sudo reboot`
 
 ## Project Structure
@@ -1058,7 +1193,9 @@ baristaos/
 │   ├── water_flow_sensor.py       # Water flow meter (pulse) sensor
 │   └── dht22_sensor.py            # DHT22 temp/humidity sensor
 ├── machine_state.py               # Machine state classifier + shot timer
-├── shot_history.py                # Persisted shot log and curves
+├── shot_history.py                # Shot log and curves (JSON backend)
+├── sqlite_store.py                # Shots, references and bags in SQLite
+├── storage.py                     # STORAGE_BACKEND: sqlite or json
 ├── channeling_guard.py            # Possible channeling, derived when served
 ├── reference_shots.py             # Reference shot per bean, outside the log
 ├── bean_bags.py                   # Bean bags: amount left, roast age

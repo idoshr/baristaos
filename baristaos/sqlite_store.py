@@ -1085,14 +1085,35 @@ class SqliteShotHistory(ShotHistory):
         if dropped:
             raise ShotSaveError(f"Could not save shot {shot_id} to {self.state_path}")
         with self._lock:
-            # As it is now: another edit of this shot that was dropped while
-            # this one waited has been undone in the live record since.
-            picked = dict(self._index.get(shot_id, picked))
+            # As it is now: an earlier edit of this shot that was dropped
+            # while this one waited has been undone since. One queued after
+            # this one and not written yet may still be dropped, so what it
+            # replaced is shown instead.
+            current = self._index.get(shot_id)
+            if current is not None:
+                picked = self._without_later_edits(shot_id, current, generation)
         if derived is None:
             derived = self._derive(picked, samples)
             with self._lock:
                 self._derived[shot_id] = derived
         return self._present(picked, derived, samples)
+
+    def _without_later_edits(self, shot_id: int, shot: dict, generation: int) -> dict:
+        """``shot`` with what each edit queued after ``generation``, and not
+        written yet, replaced put back. Hold ``_lock``."""
+        shown = dict(shot)
+        restored = set()
+        for later in sorted(key for key in self._edits if key > generation):
+            for (edited, field), value in self._edits[later].items():
+                if edited != shot_id or field in restored:
+                    continue
+                # The first such edit replaced the value this one left.
+                restored.add(field)
+                if value is _ABSENT:
+                    shown.pop(field, None)
+                else:
+                    shown[field] = value
+        return shown
 
     def _undo_dropped_edit(self, generation: int) -> None:
         """Put back what a dropped edit replaced. Called by the writer.

@@ -1,5 +1,6 @@
 """The SQLite backend: shots, reference shots and bean bags in one database."""
 
+import itertools
 import json
 import os
 import sqlite3
@@ -904,6 +905,60 @@ class TestWrites(Scratch):
         self.assertIsInstance(refused.get("error"), ShotSaveError)
         self.assertEqual(kept["value"]["note"], "sweet")
         self.assertEqual(kept["value"]["dose"], 18.0)
+        self.assertEqual(history.get(1)["dose"], 18.0)
+        self.assertEqual(self.rows("SELECT dose, note FROM shots"), [(18.0, "sweet")])
+
+    def test_an_edit_answers_without_a_later_edit_not_written_yet(self):
+        database = self.database()
+        history = self.sqlite_history(database)
+        record(history)
+        history.update(1, {"dose": 18.0})
+        self.refuse_doses(20.0)
+        real = database.transaction
+        entered = [threading.Event(), threading.Event()]
+        gates = [threading.Event(), threading.Event()]
+        for gate in gates:
+            self.addCleanup(gate.set)
+        count = itertools.count()
+
+        @contextmanager
+        def held():
+            # Each of the next two transactions waits for its gate.
+            turn = next(count)
+            with real() as connection:
+                if turn < 2:
+                    entered[turn].set()
+                    gates[turn].wait(5.0)
+                yield connection
+
+        database.transaction = held
+        flushing = threading.Event()
+
+        def flush(timeout=5.0):
+            # _cv is reentrant: the note's flush takes its target under it,
+            # so the 20 g is queued after that target.
+            with history._cv:
+                flushing.set()
+                return ShotHistory.flush(history, timeout)
+
+        history.flush = flush
+        note, kept = self.in_thread(history.update, 1, {"note": "sweet"})
+        self.assertTrue(entered[0].wait(5.0))
+        self.assertTrue(flushing.wait(5.0))
+        start = history._generation
+        # Queued after the note, while the note is being written.
+        dose, refused = self.in_thread(history.update, 1, {"dose": 20.0})
+        self.wait_for_generation(history, start + 1)
+        gates[0].set()
+        # The note is written and answers while the 20 g is not yet refused.
+        self.assertTrue(entered[1].wait(5.0))
+        note.join(5.0)
+        self.assertFalse(note.is_alive())
+        self.assertEqual(kept["value"]["note"], "sweet")
+        self.assertEqual(kept["value"]["dose"], 18.0)
+        gates[1].set()
+        dose.join(5.0)
+        self.assertIsInstance(refused.get("error"), ShotSaveError)
         self.assertEqual(history.get(1)["dose"], 18.0)
         self.assertEqual(self.rows("SELECT dose, note FROM shots"), [(18.0, "sweet")])
 

@@ -319,7 +319,102 @@ def _storable(shot_id) -> bool:
     )
 
 
-class Database:
+class DatabaseFile:
+    """A database's name, and the checks run on it before SQLite opens it.
+
+    ``path`` is the configured name. A link is followed: SQLite keeps the
+    ``-wal`` and ``-shm`` beside the file it leads to, ``real_path``.
+    :meth:`check_before_open` opens, creates and changes nothing, so it
+    can be run on a database another process has open.
+    """
+
+    def __init__(self, path: str):
+        self.path = expand_state_path(path)
+        self.real_path = os.path.realpath(self.path)
+
+    def check_before_open(self) -> None:
+        """Refuse a file that is not BaristaOS's before SQLite opens it.
+
+        Opening a database can change it: SQLite recovers a WAL another
+        program left, and checkpoints it into the file when the connection
+        closes. So the header is read as plain bytes first. No file is
+        opened as new. A file marked as ours is opened when its ``-wal``
+        holds no copy of the header with another mark or version, and its
+        version is not newer than this release's. Anything else is looked
+        at in a copy, and the file and its ``-wal`` and ``-shm`` are left
+        as they were unless the copy shows it can be used.
+        """
+        try:
+            with open(self.real_path, "rb") as handle:
+                header = handle.read(_HEADER_SIZE)
+        except FileNotFoundError:
+            return
+        if not header:
+            # Empty: a new database.
+            return
+        if len(header) < _HEADER_SIZE or not header.startswith(_HEADER_MAGIC):
+            raise StorageError(f"The database {self.path} is not a SQLite database")
+        if _header_value(header, _OWNER_AT) == APPLICATION_ID and _wal_agrees(
+            self.real_path + "-wal", header
+        ):
+            # The mark and version SQLite will read.
+            self._check_version(_header_value(header, _VERSION_AT))
+            return
+        self._check_copy()
+
+    def _check_copy(self) -> None:
+        """Run the ownership and version checks on a copy of the file and
+        its ``-wal``."""
+        with tempfile.TemporaryDirectory() as folder:
+            copy = os.path.join(folder, "probe.db")
+            shutil.copyfile(self.real_path, copy)
+            if os.path.exists(self.real_path + "-wal"):
+                shutil.copyfile(self.real_path + "-wal", copy + "-wal")
+            connection = sqlite3.connect(copy, isolation_level=None)
+            try:
+                version = connection.execute("PRAGMA user_version").fetchone()[0]
+                self._check_ours(connection, version)
+                self._check_version(version)
+            finally:
+                connection.close()
+
+    def _check_version(self, version: int) -> None:
+        """Refuse a database from a newer release: it is never changed."""
+        if version > SCHEMA_VERSION:
+            raise StorageError(
+                f"The database {self.path} is from a newer release "
+                f"(schema {version}; this release reads {SCHEMA_VERSION})"
+            )
+
+    def _check_ours(self, connection: sqlite3.Connection, version: int) -> None:
+        """Refuse a database that is not BaristaOS's.
+
+        A BaristaOS database has :data:`APPLICATION_ID` in its header,
+        written in the transaction that made its tables. A new file has no
+        tables, no version and no application id yet. A database made by an
+        earlier build of this release, before the mark, is accepted only
+        when its tables and indexes are exactly these, and is marked then.
+        Anything else is another program's, and is left exactly as it was.
+        """
+        owner = connection.execute("PRAGMA application_id").fetchone()[0]
+        if owner == APPLICATION_ID:
+            return
+        objects = _schema_objects(connection)
+        if owner == 0 and not objects and version == 0:
+            return
+        if owner == 0 and version == SCHEMA_VERSION and objects == _our_objects():
+            row = connection.execute(
+                "SELECT value FROM meta WHERE key = 'schema_version'"
+            ).fetchone()
+            if row is not None and row[0] == version:
+                return
+        raise StorageError(
+            f"The database {self.path} is not a BaristaOS database: it belongs "
+            "to another program"
+        )
+
+
+class Database(DatabaseFile):
     """One SQLite file: a write connection and a read connection.
 
     Each connection has its own lock, so one thread uses it at a time.
@@ -333,8 +428,7 @@ class Database:
     """
 
     def __init__(self, path: str):
-        self.path = expand_state_path(path)
-        self.real_path = os.path.realpath(self.path)
+        super().__init__(path)
         self._write_lock = threading.Lock()
         self._read_lock = threading.Lock()
         self._closed = False
@@ -350,7 +444,7 @@ class Database:
         reader = None
         try:
             os.makedirs(os.path.dirname(self.real_path) or ".", exist_ok=True)
-            self._check_before_open()
+            self.check_before_open()
             _create_private(self.real_path)
             writer = self._connect()
             self._prepare(writer)
@@ -398,52 +492,6 @@ class Database:
         """The last commit on disk: every one up to it is. 0 is the rows
         there at open, and -1 while their checkpoint has not worked."""
         return self._synced_through
-
-    def _check_before_open(self) -> None:
-        """Refuse a file that is not BaristaOS's before SQLite opens it.
-
-        Opening a database can change it: SQLite recovers a WAL another
-        program left, and checkpoints it into the file when the connection
-        closes. So the header is read as plain bytes first. No file is
-        opened as new. A file marked as ours is opened when its ``-wal``
-        holds no copy of the header with another mark or version, and its
-        version is not newer than this release's. Anything else is looked
-        at in a copy, and the file and its ``-wal`` and ``-shm`` are left
-        as they were unless the copy shows it can be used.
-        """
-        try:
-            with open(self.real_path, "rb") as handle:
-                header = handle.read(_HEADER_SIZE)
-        except FileNotFoundError:
-            return
-        if not header:
-            # Empty: a new database.
-            return
-        if len(header) < _HEADER_SIZE or not header.startswith(_HEADER_MAGIC):
-            raise StorageError(f"The database {self.path} is not a SQLite database")
-        if _header_value(header, _OWNER_AT) == APPLICATION_ID and _wal_agrees(
-            self.real_path + "-wal", header
-        ):
-            # The mark and version SQLite will read.
-            self._check_version(_header_value(header, _VERSION_AT))
-            return
-        self._check_copy()
-
-    def _check_copy(self) -> None:
-        """Run the ownership and version checks on a copy of the file and
-        its ``-wal``."""
-        with tempfile.TemporaryDirectory() as folder:
-            copy = os.path.join(folder, "probe.db")
-            shutil.copyfile(self.real_path, copy)
-            if os.path.exists(self.real_path + "-wal"):
-                shutil.copyfile(self.real_path + "-wal", copy + "-wal")
-            connection = sqlite3.connect(copy, isolation_level=None)
-            try:
-                version = connection.execute("PRAGMA user_version").fetchone()[0]
-                self._check_ours(connection, version)
-                self._check_version(version)
-            finally:
-                connection.close()
 
     def _connect(self) -> sqlite3.Connection:
         # isolation_level=None: no implicit transactions. Writes open their
@@ -494,41 +542,6 @@ class Database:
             if connection.in_transaction:
                 connection.execute("ROLLBACK")
             raise
-
-    def _check_version(self, version: int) -> None:
-        """Refuse a database from a newer release: it is never changed."""
-        if version > SCHEMA_VERSION:
-            raise StorageError(
-                f"The database {self.path} is from a newer release "
-                f"(schema {version}; this release reads {SCHEMA_VERSION})"
-            )
-
-    def _check_ours(self, connection: sqlite3.Connection, version: int) -> None:
-        """Refuse a database that is not BaristaOS's.
-
-        A BaristaOS database has :data:`APPLICATION_ID` in its header,
-        written in the transaction that made its tables. A new file has no
-        tables, no version and no application id yet. A database made by an
-        earlier build of this release, before the mark, is accepted only
-        when its tables and indexes are exactly these, and is marked then.
-        Anything else is another program's, and is left exactly as it was.
-        """
-        owner = connection.execute("PRAGMA application_id").fetchone()[0]
-        if owner == APPLICATION_ID:
-            return
-        objects = _schema_objects(connection)
-        if owner == 0 and not objects and version == 0:
-            return
-        if owner == 0 and version == SCHEMA_VERSION and objects == _our_objects():
-            row = connection.execute(
-                "SELECT value FROM meta WHERE key = 'schema_version'"
-            ).fetchone()
-            if row is not None and row[0] == version:
-                return
-        raise StorageError(
-            f"The database {self.path} is not a BaristaOS database: it belongs "
-            "to another program"
-        )
 
     def secure_files(self) -> None:
         """Make the database and its ``-wal`` and ``-shm`` files 0600.
@@ -796,10 +809,7 @@ class SqliteShotHistory(ShotHistory):
                 shots.append(shot)
         self._shots = shots
         self._index = {shot["id"]: shot for shot in shots}
-        next_id = meta.get("next_id")
-        if isinstance(next_id, bool) or not isinstance(next_id, int) or next_id < 1:
-            next_id = 1
-        self._next_id = max(next_id, (highest or 0) + 1)
+        self._next_id = next_shot_id(meta.get("next_id"), highest)
         self._last_dose, self._last_bean = _memory_from_disk(
             {"last_dose": meta.get("last_dose"), "last_bean": meta.get("last_bean")}
         )
@@ -824,12 +834,8 @@ class SqliteShotHistory(ShotHistory):
                 self._unsynced_commit = 0
 
     def _summary_from_row(self, row: tuple) -> Optional[dict]:
-        raw = dict(zip(_SHOT_COLUMNS, row))
-        raw["clock_synced"] = raw["clock_synced"] == 1
-        raw["simulated"] = raw["simulated"] == 1
-        raw["samples"] = []
         try:
-            shot = _shot_from_disk(raw)
+            shot = shot_from_row(row, [])
         except (TypeError, ValueError) as error:
             print(f"Ignoring unreadable shot in {self.state_path}: {error}")
             return None
@@ -1606,6 +1612,75 @@ def _retired_payload(rows: list) -> dict:
     return payload
 
 
+def next_shot_id(stored, highest: Optional[int]) -> int:
+    """The id the next shot takes: above every stored shot, and not below
+    the ``next_id`` kept in ``meta``. A bad stored value counts as 1."""
+    if isinstance(stored, bool) or not isinstance(stored, int) or stored < 1:
+        stored = 1
+    return max(stored, (highest or 0) + 1)
+
+
+def shot_from_row(row: Sequence, samples: list) -> dict:
+    """A ``shots`` row, without ``samples_json``, and its curve as the JSON
+    log's record: read by the JSON log's own rules.
+
+    Raises ``TypeError`` or ``ValueError`` for a row the JSON log would
+    not load.
+    """
+    raw = dict(zip(_SHOT_COLUMNS, row))
+    raw["clock_synced"] = raw["clock_synced"] == 1
+    raw["simulated"] = raw["simulated"] == 1
+    raw["samples"] = samples
+    return _shot_from_disk(raw)
+
+
+def read_references(connection: sqlite3.Connection) -> dict:
+    """The reference shots as the JSON file's loader returns them."""
+    beans = connection.execute(
+        "SELECT bean_key, shot_id FROM reference_shots"
+    ).fetchall()
+    settings = connection.execute(
+        "SELECT default_id, live_overlay FROM reference_settings LIMIT 1"
+    ).fetchone()
+    payload: dict = {"beans": dict(beans)}
+    if settings is not None:
+        payload["default"] = settings[0]
+        payload["live_overlay"] = {0: False, 1: True}.get(settings[1], True)
+    parsed = _parse_references(payload)
+    parsed["beans"] = dict(sorted(parsed["beans"].items()))
+    return parsed
+
+
+def read_bags(connection: sqlite3.Connection) -> dict:
+    """The bean bags and their settings as the JSON file's loader returns
+    them."""
+    rows = connection.execute(
+        "SELECT id, name, roaster, roast_date, weight_g, open_date, archived "
+        "FROM bean_bags ORDER BY id"
+    ).fetchall()
+    settings = connection.execute(
+        "SELECT next_id, active_id, low_shots FROM bean_settings LIMIT 1"
+    ).fetchone()
+    payload: dict = {
+        "version": BEANS_FILE_VERSION,
+        "bags": [
+            {
+                "id": bag_id,
+                "name": name,
+                "roaster": roaster,
+                "roast_date": roast_date,
+                "weight_g": weight_g,
+                "open_date": open_date,
+                "archived": archived == 1,
+            }
+            for bag_id, name, roaster, roast_date, weight_g, open_date, archived in rows
+        ],
+    }
+    if settings is not None:
+        payload["next_id"], payload["active_id"], payload["low_shots"] = settings
+    return _parse_beans(payload)
+
+
 def _insert_shot(row: tuple, next_id: int) -> Callable[[sqlite3.Connection], None]:
     def op(connection: sqlite3.Connection) -> None:
         connection.execute(_INSERT_SHOT, row)
@@ -1689,19 +1764,7 @@ class SqliteReferenceShots(ReferenceShots):
 
     def _read_stored(self) -> dict:
         with self.database.reading() as connection:
-            beans = connection.execute(
-                "SELECT bean_key, shot_id FROM reference_shots"
-            ).fetchall()
-            settings = connection.execute(
-                "SELECT default_id, live_overlay FROM reference_settings LIMIT 1"
-            ).fetchone()
-        payload: dict = {"beans": dict(beans)}
-        if settings is not None:
-            payload["default"] = settings[0]
-            payload["live_overlay"] = {0: False, 1: True}.get(settings[1], True)
-        parsed = _parse_references(payload)
-        parsed["beans"] = dict(sorted(parsed["beans"].items()))
-        return parsed
+            return read_references(connection)
 
     def _save_locked(self) -> None:
         try:
@@ -1758,31 +1821,7 @@ class SqliteBeanBags(BeanBags):
 
     def _read_stored(self) -> dict:
         with self.database.reading() as connection:
-            rows = connection.execute(
-                "SELECT id, name, roaster, roast_date, weight_g, open_date, archived "
-                "FROM bean_bags ORDER BY id"
-            ).fetchall()
-            settings = connection.execute(
-                "SELECT next_id, active_id, low_shots FROM bean_settings LIMIT 1"
-            ).fetchone()
-        payload: dict = {
-            "version": BEANS_FILE_VERSION,
-            "bags": [
-                {
-                    "id": bag_id,
-                    "name": name,
-                    "roaster": roaster,
-                    "roast_date": roast_date,
-                    "weight_g": weight_g,
-                    "open_date": open_date,
-                    "archived": archived == 1,
-                }
-                for bag_id, name, roaster, roast_date, weight_g, open_date, archived in rows
-            ],
-        }
-        if settings is not None:
-            payload["next_id"], payload["active_id"], payload["low_shots"] = settings
-        return _parse_beans(payload)
+            return read_bags(connection)
 
     def _save_locked(self, keep_backup: bool = True) -> None:
         # keep_backup is the JSON file's .bak. A transaction needs none.

@@ -15,7 +15,9 @@
 Nothing moves between them. SQLite starts empty and never reads, writes,
 renames or deletes the JSON files, so switching back to ``json`` returns
 to the data from before the upgrade. Shots saved in SQLite don't show
-there. Any other value is refused at startup.
+there unless ``main.py export-json`` (``json_export.py``) wrote them out
+as new JSON files first, for going back. Any other value is refused at
+startup.
 """
 
 import os

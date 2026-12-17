@@ -1,0 +1,365 @@
+"""Write the SQLite stores back out as the previous release's JSON files.
+
+This is for going back: to a release that reads only JSON, or to
+``STORAGE_BACKEND=json``. The shots, reference shots and bean bags in the
+database are written as the three files the JSON backend loads, in its
+format: the shot log, the reference shots and the bean bags. Each file is
+named after the setting the JSON backend reads it from
+(``SHOT_HISTORY_STATE``, ``REFERENCE_SHOTS_STATE`` and ``BEAN_BAGS_STATE``,
+so ``shot_history.json``, ``reference_shots.json`` and ``beans.json`` by
+default, and the ``sim_`` names for the simulator). Every value is read
+with the rules the SQLite stores load with, so the files hold what the
+dashboard showed. Nothing is imported the other way.
+
+It only reads, and is run with the service stopped:
+
+- The database is opened in SQLite's exclusive locking mode, which a
+  connection gets only while no other one has the file open. While the
+  service, or any other process, has the database open, the export stops
+  and says to stop the service. It never takes the database from a
+  writer. Once it holds it, every table is read in one transaction, so the
+  three files agree with each other.
+- The files go into a new folder, which must not exist yet. They are
+  written in a hidden folder beside it, which is renamed into place once
+  all three are complete, so a failed export leaves no folder behind. No
+  file that exists is replaced: not the JSON files the SQLite backend left
+  as they were, which stay as the backup, and not anything else.
+- Every shot is written. The database is not trimmed, changed, renamed or
+  deleted. ``visualizer.json`` is not read or written.
+
+Closing the last connection folds the WAL into the database file and
+removes the ``-wal`` and ``-shm``, as the service does when it stops. The
+rows are left as they were.
+"""
+
+import os
+import shutil
+import sqlite3
+import tempfile
+from contextlib import contextmanager
+from dataclasses import dataclass
+from datetime import datetime
+from typing import Callable, Iterator, Optional, TextIO, TypeVar
+from urllib.parse import quote
+
+from baristaos.bean_bags import FILE_VERSION as BEANS_FILE_VERSION
+from baristaos.json_store import _fsync_directory, dumps_compact
+from baristaos.reference_shots import FILE_VERSION as REFERENCES_FILE_VERSION
+from baristaos.shot_history import FILE_VERSION as SHOTS_FILE_VERSION
+from baristaos.shot_history import ShotHistory, _memory_from_disk, _retired_from_disk
+from baristaos.sqlite_store import (
+    _SHOT_COLUMNS,
+    DatabaseFile,
+    StorageError,
+    _retired_payload,
+    _samples_from_json,
+    next_shot_id,
+    read_bags,
+    read_references,
+    shot_from_row,
+)
+from baristaos.state_home import expand_state_path
+
+# The JSON backend's files are 0600: they are written through mkstemp.
+FILE_MODE = 0o600
+# How many shots the previous release keeps in its JSON log.
+PREVIOUS_CAP = ShotHistory.MAX_SHOTS
+FOLDER_PREFIX = "json-export-"
+T = TypeVar("T")
+STOP_THE_SERVICE = (
+    "Another process has the database {path} open, most likely BaristaOS "
+    "itself. Stop the service first (sudo systemctl stop baristaos), then "
+    "run the export again. Nothing was written."
+)
+
+
+class ExportError(RuntimeError):
+    """The export did not run, or stopped. It left no folder behind."""
+
+
+@dataclass(frozen=True)
+class ExportedFile:
+    """One file of the export, the setting that names it, and where the JSON
+    backend reads it from: ``rollback_path``."""
+
+    setting: str
+    path: str
+    rollback_path: str
+    count: int
+
+
+@dataclass(frozen=True)
+class ExportResult:
+    """What an export wrote. ``skipped`` counts rows that could not be read:
+    the SQLite store does not show them either."""
+
+    database: str
+    folder: str
+    shot_log: ExportedFile
+    references: ExportedFile
+    beans: ExportedFile
+    skipped: int
+
+    @property
+    def files(self) -> tuple:
+        return (self.shot_log, self.references, self.beans)
+
+    @property
+    def past_previous_cap(self) -> bool:
+        """Whether the previous release keeps fewer shots than were written."""
+        return self.shot_log.count > PREVIOUS_CAP
+
+
+def default_folder(database: str, now: Optional[datetime] = None) -> str:
+    """A new folder beside the database, named for the local time."""
+    moment = now or datetime.now()
+    folder = os.path.dirname(expand_state_path(database))
+    return os.path.join(folder, FOLDER_PREFIX + moment.strftime("%Y%m%d-%H%M%S"))
+
+
+def export_json(
+    database: str,
+    folder: str,
+    shot_history_path: str,
+    reference_path: str,
+    beans_path: str,
+) -> ExportResult:
+    """Write the database's stores as JSON files in the new ``folder``.
+
+    ``database`` is the SQLite file. The three JSON paths are the files the
+    JSON backend reads with the same settings: each file in ``folder``
+    takes the name of its path, and ``rollback_path`` in the result is
+    where it goes. Raises :class:`ExportError`, leaving no folder, when the
+    database is open elsewhere, cannot be read, or the folder exists.
+    """
+    source = DatabaseFile(database)
+    targets = (
+        ("SHOT_HISTORY_STATE", expand_state_path(shot_history_path)),
+        ("REFERENCE_SHOTS_STATE", expand_state_path(reference_path)),
+        ("BEAN_BAGS_STATE", expand_state_path(beans_path)),
+    )
+    names = _file_names(targets)
+    out = os.path.abspath(expand_state_path(folder))
+    if os.path.lexists(out):
+        raise ExportError(
+            f"{out} already exists. Name a folder that does not exist yet: "
+            "the export never replaces a file."
+        )
+    if not os.path.isfile(source.real_path):
+        raise ExportError(
+            f"There is no database at {source.path}. Check SHOT_HISTORY_STATE "
+            "and whether this is the simulator (--sim or ADC_TYPE=SIM): the "
+            "database is in that file's folder."
+        )
+    try:
+        source.check_before_open()
+    except StorageError as error:
+        raise ExportError(f"{error}. Nothing was written.") from error
+    except OSError as error:
+        raise ExportError(
+            f"Could not read the database {source.path}: {error}"
+        ) from error
+
+    parent = os.path.dirname(out)
+    if not os.path.isdir(parent):
+        raise ExportError(f"Could not create {out}: there is no folder {parent}")
+    try:
+        staging = tempfile.mkdtemp(prefix=f".{os.path.basename(out)}.tmp-", dir=parent)
+    except OSError as error:
+        raise ExportError(f"Could not create {out}: {error}") from error
+    try:
+        counts = _write_all(source, staging, names)
+        _fsync_directory(staging)
+        # Fails on a folder that appeared meanwhile with something in it.
+        os.rename(staging, out)
+    except BaseException as error:
+        shutil.rmtree(staging, ignore_errors=True)
+        if isinstance(error, OSError):
+            raise ExportError(f"Could not write {out}: {error}") from error
+        raise
+    try:
+        _fsync_directory(parent)
+    except OSError as error:
+        print(f"The export is complete, but {parent} could not be synced: {error}")
+
+    files = [
+        ExportedFile(setting, os.path.join(out, name), rollback, count)
+        for (setting, rollback), name, count in zip(targets, names, counts["files"])
+    ]
+    return ExportResult(
+        database=source.path,
+        folder=out,
+        shot_log=files[0],
+        references=files[1],
+        beans=files[2],
+        skipped=counts["skipped"],
+    )
+
+
+def _file_names(targets) -> list:
+    """Each target's file name. They must differ, or one would hide another."""
+    names = []
+    for setting, path in targets:
+        name = os.path.basename(path)
+        if not name:
+            raise ExportError(f"{setting} {path!r} names a folder, not a file")
+        if name in names:
+            raise ExportError(
+                f"{setting} has the same file name, {name}, as another JSON "
+                "store. Give each one its own file name for the export."
+            )
+        names.append(name)
+    return names
+
+
+def _write_all(source: DatabaseFile, staging: str, names: list) -> dict:
+    """Read the database alone, in one transaction, into the three files."""
+    try:
+        with _alone(source) as connection:
+            shots, skipped = _write_file(
+                staging, names[0], lambda out: _write_shot_log(connection, out)
+            )
+            references = read_references(connection)
+            _write_file(
+                staging,
+                names[1],
+                lambda out: out.write(_references_text(references)),
+            )
+            bags = read_bags(connection)
+            _write_file(staging, names[2], lambda out: out.write(_bags_text(bags)))
+    except sqlite3.Error as error:
+        if _busy(error):
+            raise ExportError(STOP_THE_SERVICE.format(path=source.path)) from error
+        raise ExportError(
+            f"Could not read the database {source.path}: {error}. Nothing was "
+            "written."
+        ) from error
+    held = len(references["beans"]) + (references["default"] is not None)
+    return {"files": (shots, held, len(bags["bags"])), "skipped": skipped}
+
+
+@contextmanager
+def _alone(source: DatabaseFile) -> Iterator[sqlite3.Connection]:
+    """The database, open in this connection only, in one read transaction.
+
+    In exclusive locking mode a WAL database needs an exclusive lock on the
+    file, which SQLite cannot get while any other connection has it open.
+    It does not wait for one (``timeout=0``): a running service is reported,
+    not waited out. ``mode=rw`` opens only a file that exists.
+    """
+    uri = f"file:{quote(source.real_path)}?mode=rw"
+    connection = sqlite3.connect(uri, uri=True, timeout=0, isolation_level=None)
+    try:
+        connection.execute("PRAGMA locking_mode = EXCLUSIVE")
+        # EXCLUSIVE also covers a database that is not in WAL mode.
+        connection.execute("BEGIN EXCLUSIVE")
+        try:
+            yield connection
+        finally:
+            # Nothing was written: this ends the read.
+            if connection.in_transaction:
+                connection.execute("ROLLBACK")
+    finally:
+        connection.close()
+
+
+def _busy(error: sqlite3.Error) -> bool:
+    """Whether SQLite refused because another connection has the file."""
+    code = getattr(error, "sqlite_errorcode", None)
+    return code is not None and code & 0xFF in (
+        sqlite3.SQLITE_BUSY,
+        sqlite3.SQLITE_LOCKED,
+    )
+
+
+def _write_file(folder: str, name: str, write: Callable[[TextIO], T]) -> T:
+    """Create ``name`` in ``folder``, which must not hold it, and sync it.
+
+    ``write`` gets the open file and returns what the result reports.
+    """
+    path = os.path.join(folder, name)
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, FILE_MODE)
+    with os.fdopen(fd, "w", encoding="utf-8") as handle:
+        result = write(handle)
+        handle.flush()
+        os.fsync(handle.fileno())
+    return result
+
+
+def _write_shot_log(connection: sqlite3.Connection, out: TextIO) -> tuple:
+    """Every shot, one at a time, in the JSON log's file format.
+
+    The same text :meth:`ShotHistory._snapshot_locked` writes: the version
+    and next id, the shots oldest first, then the remembered dose and bean
+    and the bags' tally of shots that left the log, each only when set.
+    Shots are streamed, so a database with years of curves is never held
+    in memory at once. Returns how many shots were written and how many
+    rows could not be read.
+    """
+    meta = dict(connection.execute("SELECT key, value FROM meta"))
+    highest = connection.execute("SELECT MAX(id) FROM shots").fetchone()[0]
+    retired = _retired_from_disk(
+        _retired_payload(
+            connection.execute(
+                "SELECT bag_id, dosed_g, dosed_shots, undosed_shots, "
+                "recent_doses_json FROM retired_bags"
+            ).fetchall()
+        )
+    )
+    last_dose, last_bean = _memory_from_disk(
+        {"last_dose": meta.get("last_dose"), "last_bean": meta.get("last_bean")}
+    )
+    header = dumps_compact(
+        {
+            "version": SHOTS_FILE_VERSION,
+            "next_id": next_shot_id(meta.get("next_id"), highest),
+        }
+    )
+    out.write(header[:-1] + ',"shots":[')
+    written = skipped = 0
+    columns = ", ".join(_SHOT_COLUMNS)
+    rows = connection.execute(f"SELECT {columns}, samples_json FROM shots ORDER BY id")
+    for row in rows:
+        try:
+            shot = shot_from_row(row[:-1], _samples_from_json(row[-1]))
+        except (TypeError, ValueError) as error:
+            print(f"Leaving out a shot that cannot be read: {error}")
+            skipped += 1
+            continue
+        if written:
+            out.write(",")
+        out.write(dumps_compact(shot))
+        written += 1
+    out.write("]")
+    memory: dict = {}
+    if last_dose is not None:
+        memory["last_dose"] = last_dose
+    if last_bean:
+        memory["last_bean"] = last_bean
+    if retired:
+        memory["retired_bags"] = {
+            str(bag_id): retired[bag_id] for bag_id in sorted(retired)
+        }
+    if memory:
+        out.write("," + dumps_compact(memory)[1:-1])
+    out.write("}\n")
+    return written, skipped
+
+
+def _references_text(references: dict) -> str:
+    """The reference file as :class:`ReferenceShots` writes it."""
+    payload = {"version": REFERENCES_FILE_VERSION}
+    payload.update(references)
+    return dumps_compact(payload) + "\n"
+
+
+def _bags_text(bags: dict) -> str:
+    """The bean bags file as :class:`BeanBags` writes it."""
+    payload = {
+        "version": BEANS_FILE_VERSION,
+        "next_id": bags["next_id"],
+        "active_id": bags["active_id"],
+        "low_shots": bags["low_shots"],
+        "bags": [dict(bag) for bag in bags["bags"].values()],
+    }
+    return dumps_compact(payload) + "\n"

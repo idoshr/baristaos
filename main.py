@@ -1,5 +1,6 @@
 import argparse
 import os
+import sys
 from contextlib import ExitStack, contextmanager
 from typing import TYPE_CHECKING, Dict, FrozenSet, Optional, Set, Tuple
 
@@ -13,6 +14,10 @@ from baristaos.app import BaristaOS
 from baristaos.bean_bags import DEFAULT_STATE_PATH as DEFAULT_BEANS_PATH
 from baristaos.channeling_guard import thresholds_from_env as channeling_from_env
 from baristaos.flow_calibration import calibration_path, load_pulses_per_liter
+from baristaos.json_export import PREVIOUS_CAP as PREVIOUS_SHOT_CAP
+from baristaos.json_export import ExportError
+from baristaos.json_export import default_folder as default_export_folder
+from baristaos.json_export import export_json
 from baristaos.machine_profile import DEFAULT_STATE_PATH as DEFAULT_MACHINE_PROFILE_PATH
 from baristaos.machine_profile import MachineProfileStore
 from baristaos.machine_state import MachineStateClassifier
@@ -976,15 +981,97 @@ def parse_args(argv=None):
         metavar="CSV",
         help="Replay a t,ch,volts recording and print the shots",
     )
+    commands = parser.add_subparsers(dest="command", metavar="COMMAND")
+    export = commands.add_parser(
+        EXPORT_JSON,
+        help="Write the SQLite shots, reference shots and bean bags as the "
+        "previous release's JSON files, to roll back. Stop the service first.",
+        description="Write the shots, reference shots and bean bags in the "
+        "SQLite database as the JSON files the previous release loads, in a "
+        "new folder. Run it with the service stopped. No file that exists is "
+        "replaced, and the database is kept.",
+    )
+    export.add_argument(
+        "--out",
+        metavar="FOLDER",
+        help="A folder that does not exist yet. Default: json-export-<time> "
+        "beside the database",
+    )
+    export.add_argument(
+        "--sim",
+        dest="export_sim",
+        action="store_true",
+        help="Export the simulator's database (same as ADC_TYPE=SIM)",
+    )
     return parser.parse_args(argv)
+
+
+EXPORT_JSON = "export-json"
+
+
+def export_json_files(sim, out=None) -> int:
+    """``main.py export-json``: the SQLite stores as the JSON backend's files.
+
+    The database and the file names are the ones these settings use:
+    ``SHOT_HISTORY_STATE`` (the database is in its folder),
+    ``REFERENCE_SHOTS_STATE``, ``BEAN_BAGS_STATE``, and the simulator's
+    names with ``sim``. ``visualizer.json`` is not part of it. Returns the
+    exit status.
+    """
+    database = _database_path(sim)
+    try:
+        result = export_json(
+            database,
+            out or default_export_folder(database),
+            _state_paths(sim)[2],
+            _reference_path(sim),
+            _beans_path(sim),
+        )
+    except ExportError as error:
+        print(f"Export stopped: {error}", file=sys.stderr)
+        return 1
+    print(f"Exported {result.database} to {result.folder}:")
+    nouns = ("shot", "reference shot", "bean bag")
+    for exported, noun in zip(result.files, nouns):
+        print(
+            f"  {os.path.basename(exported.path)}: {_counted(exported.count, noun)}. "
+            f"To roll back, it goes to {exported.rollback_path} "
+            f"({exported.setting})"
+        )
+    if result.skipped:
+        print(
+            f"Left out {_counted(result.skipped, 'shot')} that could not be "
+            "read. The dashboard does not show them either."
+        )
+    if result.past_previous_cap:
+        print(
+            f"The previous release keeps the last {PREVIOUS_SHOT_CAP} shots. "
+            "When it loads this shot log it keeps the newest "
+            f"{PREVIOUS_SHOT_CAP} and counts the older shots' doses in their "
+            "bags. The database still has every shot."
+        )
+    print(
+        "The database and the JSON files already in place were not changed. "
+        "To roll back, keep the service stopped, keep a copy of the old JSON "
+        "files, and copy these into place. See Rolling back to the JSON "
+        "files in the README."
+    )
+    return 0
+
+
+def _counted(count: int, noun: str) -> str:
+    return f"{count} {noun}" + ("" if count == 1 else "s")
 
 
 def main(argv=None):
     global client_ha, web_server
     from baristaos.state_home import state_dir
 
-    state_dir()
     args = parse_args(argv)
+    sim = args.sim or _sim_requested()
+    if args.command == EXPORT_JSON:
+        return export_json_files(sim or args.export_sim, args.out)
+    state_dir()
     if args.seed is not None:
         os.environ["SIM_SEED"] = str(args.seed)
     if args.replay:
@@ -997,7 +1084,6 @@ def main(argv=None):
             print(f"  {shot['seconds']} s  {shot['ml']} ml")
         print("states " + " ".join(collapsed(states)))
         return 0
-    sim = args.sim or _sim_requested()
     recorder = None
     if args.record:
         from baristaos.sim.adc import CsvRecorder
@@ -1069,5 +1155,5 @@ def main(argv=None):
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())
 # sudo ip route add 192.168.68.56 via 192.168.68.1 dev wlan0

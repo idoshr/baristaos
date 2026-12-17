@@ -41,6 +41,7 @@ the same either way.
 import os
 import shutil
 import sqlite3
+import sys
 import tempfile
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -331,13 +332,15 @@ def _keep_wal(connection: sqlite3.Connection, source: DatabaseFile) -> None:
     ``-wal`` this connection made, which is empty, is still removed. In
     exclusive locking mode the ``-shm`` is never opened.
     """
+    if sys.version_info < (3, 12):
+        # Connection.setconfig is 3.12 and later: see the module docstring.
+        return
     try:
         held = os.path.getsize(source.real_path + "-wal") > 0
     except OSError:
         return
-    setconfig = getattr(connection, "setconfig", None)
-    if held and setconfig is not None:
-        setconfig(sqlite3.SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, True)
+    if held:
+        connection.setconfig(sqlite3.SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, True)
 
 
 def _busy(error: sqlite3.Error) -> bool:

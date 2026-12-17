@@ -493,6 +493,49 @@ print("headless-ok")
             names,
         )
 
+    def test_with_the_dashboard_off_sqlite_never_reads_the_json_references(self):
+        # The JSON files from before the upgrade, the log unreadable: the
+        # SQLite log loads, so the reference file is not read for its ids.
+        self.state.mkdir(parents=True)
+        (self.state / "sim_shot_history.json").write_text("{not json")
+        references = self.state / "sim_reference_shots.json"
+        references.write_text(
+            json.dumps({"version": 1, "beans": {"kenya": 81}, "default": 90})
+        )
+        before = references.read_bytes()
+        script = """
+from unittest import mock
+
+from baristaos.app import BaristaOS
+
+def _report(self, max_ticks=None, max_seconds=None):
+    history = self.shot_history
+    print("LOADED", history.loaded)
+    history.open()
+    history.sample(0.0, 9.0, 1.2, 1.5)
+    print("ID", history.commit(28.0, 36.0)["id"])
+    history.close()
+    for sensor in self.all_sensors:
+        stop = getattr(sensor, "stop", None)
+        if stop is not None:
+            stop()
+    return 0
+
+BaristaOS.run = _report
+import main
+
+with mock.patch.object(main, "saved_shot_ids", side_effect=AssertionError("read")):
+    assert main.main(["--sim"]) == 0
+assert main.web_server is None
+print("headless-ok")
+"""
+        result = self._run(script, backend=None, WEB_ENABLE="false")
+        self.assertIn("headless-ok", result.stdout)
+        self.assertIn("LOADED True", result.stdout)
+        self.assertIn("ID 1", result.stdout)
+        self.assertEqual(references.read_bytes(), before)
+        self.assertTrue((self.state / "sim_baristaos.db").exists())
+
     def test_with_the_dashboard_off_the_bag_file_is_no_other_stores(self):
         # The bags file is still opened with the dashboard off, and a file
         # it cannot read is moved aside: refused before anything is built.

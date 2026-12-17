@@ -404,6 +404,65 @@ class TestLeavesEverythingElseAlone(Folder):
         # And the service opens it again as before.
         self.assertEqual(self.stores().shot_history.list_payload()["count"], 4)
 
+    def crash_after_writing(self, *statements):
+        """A process that commits to the -wal and dies without closing, as a
+        service that did not stop cleanly does."""
+        script = (
+            "import os, sqlite3\n"
+            f"c = sqlite3.connect({self.database!r}, isolation_level=None)\n"
+            "c.execute('PRAGMA wal_autocheckpoint = 0')\n"
+            + "".join(f"c.execute({statement!r})\n" for statement in statements)
+            + "os._exit(0)\n"
+        )
+        subprocess.run([sys.executable, "-c", script], check=True, timeout=60)
+        self.assertGreater(os.path.getsize(self.database + "-wal"), 0)
+
+    def database_files(self):
+        found = {}
+        for suffix in ("", "-wal", "-shm"):
+            with open(self.database + suffix, "rb") as handle:
+                found[suffix] = handle.read()
+        return found
+
+    @unittest.skipUnless(
+        hasattr(sqlite3.Connection, "setconfig"), "Connection.setconfig: 3.12+"
+    )
+    def test_a_wal_left_with_changes_is_read_and_left_as_it_was(self):
+        stores = self.stores()
+        self.fill(stores)
+        stores.close()
+        self.crash_after_writing(
+            "DELETE FROM shots WHERE id = (SELECT MIN(id) FROM shots)"
+        )
+        before = self.database_files()
+        result = self.export()
+        # The change in the -wal is in the export, and no file changed.
+        self.assertEqual(result.shot_log.count, 3)
+        self.assertEqual(self.database_files(), before)
+
+    @unittest.skipUnless(
+        hasattr(sqlite3.Connection, "setconfig"), "Connection.setconfig: 3.12+"
+    )
+    def test_a_wal_refused_under_the_lock_is_left_as_it_was(self):
+        self.stores().close()
+        check = DatabaseFile.check_before_open
+        crashed = {}
+
+        def then_a_newer_release_crashed(source):
+            check(source)
+            self.crash_after_writing("PRAGMA user_version = 2")
+            crashed.update(self.database_files())
+
+        with mock.patch.object(
+            DatabaseFile, "check_before_open", then_a_newer_release_crashed
+        ):
+            with self.assertRaises(ExportError) as caught:
+                self.export()
+        self.assertIn("from a newer release", str(caught.exception))
+        # The newer release's -wal is not folded into the file it refused.
+        self.assertEqual(self.database_files(), crashed)
+        self.assertEqual(sorted(os.listdir(self.dir)), ["state"])
+
     def test_a_folder_that_exists_is_refused_and_left_as_it_was(self):
         self.old_files()
         self.stores().close()
@@ -425,18 +484,49 @@ class TestLeavesEverythingElseAlone(Folder):
         with open(existing_file, encoding="utf-8") as handle:
             self.assertEqual(handle.read(), "keep me\n")
 
-    def test_json_files_with_one_name_are_refused(self):
+    def test_json_files_with_one_name_get_their_setting_in_front(self):
+        self.stores().close()
+        elsewhere = os.path.join(self.dir, "elsewhere", "shot_history.json")
+        result = export_json(
+            self.database,
+            os.path.join(self.dir, "export"),
+            self.paths[0],
+            elsewhere,
+            self.paths[2],
+        )
+        renamed = "REFERENCE_SHOTS_STATE-shot_history.json"
+        self.assertEqual(
+            sorted(os.listdir(result.folder)),
+            sorted(["shot_history.json", renamed, "beans.json"]),
+        )
+        self.assertEqual(result.references.path, os.path.join(result.folder, renamed))
+        self.assertEqual(result.references.rollback_path, elsewhere)
+        self.assertEqual(result.shot_log.rollback_path, self.paths[0])
+        with open(result.references.path, encoding="utf-8") as handle:
+            self.assertIn("default", json.load(handle))
+
+    def test_a_file_name_taken_even_with_the_setting_in_front_is_refused(self):
         self.stores().close()
         with self.assertRaises(ExportError) as caught:
             export_json(
                 self.database,
                 os.path.join(self.dir, "export"),
-                self.paths[0],
-                os.path.join(self.dir, "elsewhere", "shot_history.json"),
-                self.paths[2],
+                os.path.join(self.state, "BEAN_BAGS_STATE-bags.json"),
+                os.path.join(self.state, "bags.json"),
+                os.path.join(self.dir, "elsewhere", "bags.json"),
             )
-        self.assertIn("same file name", str(caught.exception))
-        self.assertFalse(os.path.exists(os.path.join(self.dir, "export")))
+        self.assertIn("BEAN_BAGS_STATE gives a file name", str(caught.exception))
+        self.assertEqual(sorted(os.listdir(self.dir)), ["state"])
+
+    def test_relative_settings_are_reported_as_absolute_paths(self):
+        self.stores().close()
+        self.addCleanup(os.chdir, os.getcwd())
+        os.chdir(self.dir)
+        relative = [os.path.join("state", name) for name in NAMES]
+        result = export_json(self.database, "export", *relative)
+        self.assertEqual(result.folder, os.path.join(os.getcwd(), "export"))
+        for exported, name in zip(result.files, relative):
+            self.assertEqual(exported.rollback_path, os.path.join(os.getcwd(), name))
 
     def test_a_folder_in_a_folder_that_does_not_exist_is_refused(self):
         self.stores().close()

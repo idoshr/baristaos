@@ -280,11 +280,14 @@ release or to `STORAGE_BACKEND=json`. It only reads the database.
 
    It writes `shot_history.json`, `reference_shots.json` and `beans.json`
    to a new folder beside the database, `~/.baristaos/json-export-<date>-<time>`,
-   and prints where each file goes. `--out FOLDER` names another new
-   folder instead; it must not exist yet. `--sim` (or `ADC_TYPE=SIM`)
-   exports the simulator's `sim_baristaos.db` as `sim_shot_history.json`,
-   `sim_reference_shots.json` and `sim_beans.json`. With a custom path,
-   each file takes the name its setting gives.
+   and prints the full path where each file goes. `--out FOLDER` names
+   another new folder instead; it must not exist yet, and should be in a
+   folder only you can change, as the default is. `--sim` (or
+   `ADC_TYPE=SIM`) exports the simulator's `sim_baristaos.db` as
+   `sim_shot_history.json`, `sim_reference_shots.json` and
+   `sim_beans.json`. With a custom path, each file takes the name its
+   setting gives. When two have the same name in different folders, the
+   second gets its setting in front, such as `BEAN_BAGS_STATE-beans.json`.
 
    The export never replaces a file. The JSON files already in
    `~/.baristaos`, their `.bak` copies and the database are left as they
@@ -293,14 +296,18 @@ release or to `STORAGE_BACKEND=json`. It only reads the database.
 
 3. With the service still stopped, keep the old JSON files and put the
    exported ones in place, as the service account (`sudo -u pi -i`).
-   This is for the default paths, where all three go to `~/.baristaos`.
-   Set `EXPORT` to the folder the export printed:
+   This is for the default paths, where all three go to one folder,
+   `/home/pi/.baristaos`. Set `EXPORT` to the full path of the folder the
+   export printed, and `STATE` to the folder of the destinations it
+   printed. On an install whose saved state was not moved yet, those are
+   in `/home/pi/.smart_espresso`: use that folder.
 
    ```bash
-   cd ~/.baristaos
-   EXPORT=json-export-20261217-183000
+   EXPORT=/home/pi/.baristaos/json-export-20261217-183000
+   STATE=/home/pi/.baristaos
    (
      set -e
+     cd "$STATE"
      backup="before-rollback-$(date +%Y%m%d-%H%M%S)"
      mkdir "$backup"
      for name in shot_history.json reference_shots.json beans.json; do
@@ -309,19 +316,21 @@ release or to `STORAGE_BACKEND=json`. It only reads the database.
        done
      done
      for name in shot_history.json reference_shots.json beans.json; do
-       cp -p "$EXPORT/$name" "$name.rollback"
-       mv "$name.rollback" "$name"
+       new=$(mktemp "$name.rollback.XXXXXX")
+       cp -p "$EXPORT/$name" "$new"
+       mv "$new" "$name"
      done
-     echo "Done. The old JSON files are in ~/.baristaos/$backup"
+     echo "Done. The old JSON files are in $STATE/$backup"
    )
    ```
 
    It stops at the first step that fails, and copies no exported file
-   until every old one is in the backup folder. Each file is copied
-   beside its place and then renamed over it, so a `.bak` that is a link
-   to the old file keeps the old contents. If it stops, fix what it says
-   and run it again: it makes a new backup folder, and the first one
-   keeps the files from before.
+   until every old one is in the backup folder. Each file is copied to a
+   new name beside its place, made fresh by `mktemp`, and then renamed
+   over it. No other file is written, and a `.bak` that is a link to the
+   old file keeps the old contents. If it stops, fix what it says and run
+   it again: it makes a new backup folder, and the first one keeps the
+   files from before.
 
    The simulator's files start with `sim_`. With a custom
    `SHOT_HISTORY_STATE`, `REFERENCE_SHOTS_STATE` or `BEAN_BAGS_STATE`,

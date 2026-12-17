@@ -30,9 +30,12 @@ It only reads, and is run with the service stopped:
   the service would move to ``~/.baristaos`` on its next start is read
   where it is.
 
-Closing the last connection folds the WAL into the database file and
-removes the ``-wal`` and ``-shm``, as the service does when it stops. The
-rows are left as they were.
+A ``-wal`` that a service which did not stop cleanly left with changes in
+it is read, and left as it is with the database file: the service folds it
+in when it starts again. Python 3.11 cannot ask SQLite for that
+(``Connection.setconfig`` is 3.12 and later), so there closing the
+connection folds it in, as the service does when it stops. The rows are
+the same either way.
 """
 
 import os
@@ -135,18 +138,21 @@ def export_json(
     ``database`` is the SQLite file. The three JSON paths are the files the
     JSON backend reads with the same settings: each file in ``folder``
     takes the name of its path, and ``rollback_path`` in the result is
-    where it goes. ``previous_cap`` is the JSON log's cap the rollback
+    where it goes, as an absolute path. ``previous_cap`` is the JSON log's cap the rollback
     gets (``SHOT_HISTORY_MAX``); it only goes into the result. Raises
     :class:`ExportError`, leaving no folder, when the database is open
     elsewhere, cannot be read, or the folder exists.
     """
     source = DatabaseFile(database, move_legacy=False)
-    targets = (
+    named = (
         ("SHOT_HISTORY_STATE", _named(shot_history_path)),
         ("REFERENCE_SHOTS_STATE", _named(reference_path)),
         ("BEAN_BAGS_STATE", _named(beans_path)),
     )
-    names = _file_names(targets)
+    names = _file_names(named)
+    # Absolute, as the service resolves them from its working folder: the
+    # restore is run from another one.
+    targets = [(setting, os.path.abspath(path)) for setting, path in named]
     out = os.path.abspath(_named(folder))
     if os.path.lexists(out):
         raise ExportError(_already_exists(out))
@@ -238,16 +244,24 @@ def _publish(staging: str, out: str) -> None:
 
 
 def _file_names(targets) -> list:
-    """Each target's file name. They must differ, or one would hide another."""
-    names = []
+    """Each target's file name in the export.
+
+    Two stores can have the same file name in different folders. The later
+    one then gets its setting in front (``BEAN_BAGS_STATE-beans.json``), so
+    neither hides the other; where each goes is in the result.
+    """
+    names: list = []
     for setting, path in targets:
         name = os.path.basename(path)
         if not name:
             raise ExportError(f"{setting} {path!r} names a folder, not a file")
         if name in names:
+            name = f"{setting}-{name}"
+        if name in names:
             raise ExportError(
-                f"{setting} has the same file name, {name}, as another JSON "
-                "store. Give each one its own file name for the export."
+                f"{setting} gives a file name, {name}, that another JSON "
+                "store's file has in the export. Give each one its own file "
+                "name."
             )
         names.append(name)
     return names
@@ -305,7 +319,25 @@ def _alone(source: DatabaseFile) -> Iterator[sqlite3.Connection]:
             if connection.in_transaction:
                 connection.execute("ROLLBACK")
     finally:
+        _keep_wal(connection, source)
         connection.close()
+
+
+def _keep_wal(connection: sqlite3.Connection, source: DatabaseFile) -> None:
+    """Leave a ``-wal`` that holds changes as it is, with the database file.
+
+    Closing the last connection would fold the ``-wal`` into the database
+    file, even when the checks refused it. SQLite is asked not to. A
+    ``-wal`` this connection made, which is empty, is still removed. In
+    exclusive locking mode the ``-shm`` is never opened.
+    """
+    try:
+        held = os.path.getsize(source.real_path + "-wal") > 0
+    except OSError:
+        return
+    setconfig = getattr(connection, "setconfig", None)
+    if held and setconfig is not None:
+        setconfig(sqlite3.SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, True)
 
 
 def _busy(error: sqlite3.Error) -> bool:

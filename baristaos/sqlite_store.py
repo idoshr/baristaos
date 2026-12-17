@@ -83,10 +83,18 @@ SCHEMA_VERSION = 1
 # PRAGMA application_id of every BaristaOS database: "BrOS" in ASCII. A file
 # with tables and another id is another program's, and is left alone.
 APPLICATION_ID = 0x42724F53
-# A database file starts with this 100-byte header. The application id is
-# the big-endian 32-bit value at offset 68.
+# A database file starts with this 100-byte header. The schema version
+# (user_version) and application id are big-endian 32-bit values at offsets
+# 60 and 68.
 _HEADER_SIZE = 100
 _HEADER_MAGIC = b"SQLite format 3\x00"
+_VERSION_AT = 60
+_OWNER_AT = 68
+# A WAL starts with a 32-byte header, then frames: a 24-byte frame header,
+# whose first 4 bytes are the page number, and then the page.
+_WAL_MAGIC = (b"\x37\x7f\x06\x82", b"\x37\x7f\x06\x83")
+_WAL_HEADER_SIZE = 32
+_WAL_FRAME_HEADER_SIZE = 24
 BUSY_TIMEOUT_MS = 5000
 FILE_MODE = 0o600
 # Ids per ``IN (...)`` query. Older SQLite builds allow 999 parameters.
@@ -248,6 +256,45 @@ def _marks(count: int) -> str:
     return ", ".join("?" * count)
 
 
+def _header_value(header: bytes, offset: int) -> int:
+    return int.from_bytes(header[offset : offset + 4], "big", signed=True)
+
+
+def _wal_agrees(wal_path: str, header: bytes) -> bool:
+    """Whether every copy of page 1 in a WAL has ``header``'s mark and version.
+
+    SQLite reads page 1 from the last copy of it committed to the WAL, or
+    else from the file. When each copy there carries the file's application
+    id and user version, those are what SQLite will read. A WAL that can't
+    be read this way counts as not agreeing.
+    """
+    try:
+        handle = open(wal_path, "rb")
+    except FileNotFoundError:
+        return True
+    with handle:
+        wal_header = handle.read(_WAL_HEADER_SIZE)
+        if not wal_header:
+            return True
+        if len(wal_header) < _WAL_HEADER_SIZE or wal_header[:4] not in _WAL_MAGIC:
+            return False
+        page_size = int.from_bytes(wal_header[8:12], "big")
+        if not 512 <= page_size <= 65536 or page_size & (page_size - 1):
+            return False
+        offset = _WAL_HEADER_SIZE
+        while True:
+            handle.seek(offset)
+            frame = handle.read(_WAL_FRAME_HEADER_SIZE + _HEADER_SIZE)
+            if len(frame) < _WAL_FRAME_HEADER_SIZE:
+                return True
+            if int.from_bytes(frame[:4], "big") == 1:
+                page = frame[_WAL_FRAME_HEADER_SIZE:]
+                for at in (_VERSION_AT, _OWNER_AT):
+                    if page[at : at + 4] != header[at : at + 4]:
+                        return False
+            offset += _WAL_FRAME_HEADER_SIZE + page_size
+
+
 def _create_private(path: str) -> None:
     """Create a missing database file as 0600. An existing file is left as it
     is: its mode changes only once it is accepted as this release's database.
@@ -336,10 +383,12 @@ class Database:
 
         Opening a database can change it: SQLite recovers a WAL another
         program left, and checkpoints it into the file when the connection
-        closes. So the header is read as plain bytes first. A file marked
-        as ours, or no file, is opened. Anything else is looked at in a
-        copy, and the file and its ``-wal`` and ``-shm`` are left as they
-        were unless the copy shows it can be used.
+        closes. So the header is read as plain bytes first. No file is
+        opened as new. A file marked as ours is opened when its ``-wal``
+        holds no copy of the header with another mark or version, and its
+        version is not newer than this release's. Anything else is looked
+        at in a copy, and the file and its ``-wal`` and ``-shm`` are left
+        as they were unless the copy shows it can be used.
         """
         try:
             with open(self.real_path, "rb") as handle:
@@ -351,12 +400,17 @@ class Database:
             return
         if len(header) < _HEADER_SIZE or not header.startswith(_HEADER_MAGIC):
             raise StorageError(f"The database {self.path} is not a SQLite database")
-        if int.from_bytes(header[68:72], "big", signed=True) == APPLICATION_ID:
+        if _header_value(header, _OWNER_AT) == APPLICATION_ID and _wal_agrees(
+            self.real_path + "-wal", header
+        ):
+            # The mark and version SQLite will read.
+            self._check_version(_header_value(header, _VERSION_AT))
             return
         self._check_copy()
 
     def _check_copy(self) -> None:
-        """Run the ownership check on a copy of the file and its ``-wal``."""
+        """Run the ownership and version checks on a copy of the file and
+        its ``-wal``."""
         with tempfile.TemporaryDirectory() as folder:
             copy = os.path.join(folder, "probe.db")
             shutil.copyfile(self.real_path, copy)
@@ -366,6 +420,7 @@ class Database:
             try:
                 version = connection.execute("PRAGMA user_version").fetchone()[0]
                 self._check_ours(connection, version)
+                self._check_version(version)
             finally:
                 connection.close()
 
@@ -398,11 +453,7 @@ class Database:
         """
         version = connection.execute("PRAGMA user_version").fetchone()[0]
         self._check_ours(connection, version)
-        if version > SCHEMA_VERSION:
-            raise StorageError(
-                f"The database {self.path} is from a newer release "
-                f"(schema {version}; this release reads {SCHEMA_VERSION})"
-            )
+        self._check_version(version)
         self.secure_files()
         mode = connection.execute("PRAGMA journal_mode = WAL").fetchone()[0]
         if str(mode).lower() != "wal":
@@ -422,6 +473,14 @@ class Database:
             if connection.in_transaction:
                 connection.execute("ROLLBACK")
             raise
+
+    def _check_version(self, version: int) -> None:
+        """Refuse a database from a newer release: it is never changed."""
+        if version > SCHEMA_VERSION:
+            raise StorageError(
+                f"The database {self.path} is from a newer release "
+                f"(schema {version}; this release reads {SCHEMA_VERSION})"
+            )
 
     def _check_ours(self, connection: sqlite3.Connection, version: int) -> None:
         """Refuse a database that is not BaristaOS's.

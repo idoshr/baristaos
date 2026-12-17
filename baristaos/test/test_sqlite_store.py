@@ -320,9 +320,10 @@ class TestSchema(Scratch):
         return self.keep_as_left(connection.close)
 
     def keep_as_left(self, close):
-        """The file and its WAL as they are now, put back after ``close``."""
+        """The file, its WAL and its -shm as they are now, put back after
+        ``close``: what a power cut leaves."""
         saved = {}
-        for suffix in ("", "-wal"):
+        for suffix in ("", "-wal", "-shm"):
             with open(self.path + suffix, "rb") as handle:
                 saved[suffix] = handle.read()
         # Closing the last connection checkpoints and removes the WAL.
@@ -330,8 +331,12 @@ class TestSchema(Scratch):
         for suffix, data in saved.items():
             with open(self.path + suffix, "wb") as handle:
                 handle.write(data)
-        if os.path.exists(self.path + "-shm"):
-            os.remove(self.path + "-shm")
+        return saved
+
+    def assert_left_as_it_was(self, saved):
+        for suffix, data in saved.items():
+            with open(self.path + suffix, "rb") as handle:
+                self.assertEqual(handle.read(), data, suffix or "the file")
         return saved
 
     def test_another_programs_wal_is_left_as_it_was(self):
@@ -343,10 +348,45 @@ class TestSchema(Scratch):
         with self.assertRaises(StorageError) as caught:
             Database(self.path)
         self.assertIn("not a BaristaOS database", str(caught.exception))
-        for suffix, data in saved.items():
-            with open(self.path + suffix, "rb") as handle:
-                self.assertEqual(handle.read(), data, suffix)
-        self.assertFalse(os.path.exists(self.path + "-shm"))
+        self.assertTrue(saved["-shm"])
+        self.assert_left_as_it_was(saved)
+
+    def test_a_mark_the_wal_changed_is_not_trusted(self):
+        cases = (
+            ("PRAGMA application_id = 1234", "not a BaristaOS database"),
+            (f"PRAGMA user_version = {SCHEMA_VERSION + 1}", "newer release"),
+        )
+        for statement, refusal in cases:
+            with self.subTest(statement):
+                for suffix in sqlite_store.DATABASE_SUFFIXES:
+                    if os.path.exists(self.path + suffix):
+                        os.remove(self.path + suffix)
+                Database(self.path).close()
+                saved = self.left_with_a_wal(statement)
+                # The file still has the mark; only the WAL changed it.
+                marked = int.from_bytes(saved[""][68:72], "big", signed=True)
+                self.assertEqual(marked, APPLICATION_ID)
+                self.assertEqual(saved[""][60:64], SCHEMA_VERSION.to_bytes(4, "big"))
+                with self.assertRaises(StorageError) as caught:
+                    Database(self.path)
+                self.assertIn(refusal, str(caught.exception))
+                self.assert_left_as_it_was(saved)
+
+    def test_our_database_with_its_wal_opens_without_a_copy(self):
+        Database(self.path).close()
+        # Opening again writes the header: a copy of page 1 in the WAL.
+        database = Database(self.path)
+        saved = self.keep_as_left(database.close)
+        wal = saved["-wal"]
+        page_size = int.from_bytes(wal[8:12], "big")
+        pages = [
+            int.from_bytes(wal[at : at + 4], "big")
+            for at in range(32, len(wal), 24 + page_size)
+        ]
+        self.assertIn(1, pages)
+        with mock.patch.object(Database, "_check_copy", side_effect=AssertionError):
+            self.database()
+        self.assertEqual(self.rows("PRAGMA application_id"), [(APPLICATION_ID,)])
 
     def test_our_mark_still_in_the_wal_is_found(self):
         # A first start cut off before its tables reached the file itself.

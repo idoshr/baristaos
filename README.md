@@ -431,12 +431,19 @@ file of another dashboard open in the same process.
 BaristaOS marks its database with its own SQLite `application_id`. An
 unmarked database counts as BaristaOS's only when its tables and indexes
 are exactly BaristaOS's, as a test build of this release left them, and it
-is marked then. An unmarked file is checked in a temporary copy of it and
-its `-wal`, so the file and its `-wal` are not opened for that check. A
-file at the database's path that is another program's database (even one
-with no tables yet) or from a newer release stops BaristaOS at startup and
-is left as it was, `-wal` included. An empty file is set up as a new
-database. `visualizer.json` is never stored in the database.
+is marked then. Before opening the file, BaristaOS reads its header as
+plain bytes. A marked file is opened when its schema version isn't newer
+and its `-wal` holds no copy of the header with another mark or version.
+Any other file is checked in a temporary copy of it and its `-wal`, so the
+file, its `-wal` and its `-shm` are not opened for that check. A file at
+the database's path that is another program's database (one with tables,
+or marked by another program even with no tables yet) or from a newer
+release stops BaristaOS at startup and is left as it was, `-wal` and
+`-shm` included. An empty file is set up as a new database. So is an
+unmarked SQLite file with no tables and no schema version: a first start
+cut off by a power cut leaves that, since switching a new file to WAL
+mode writes its header before the tables are made. `visualizer.json` is
+never stored in the database.
 
 `MACHINE_PROFILE` chooses the machine. Leave it unset on a fresh
 install and the state is Machine not set: tank capacity is null and

@@ -842,9 +842,11 @@ pressure (bar), this shot minus the reference. The yield difference is
 `?` when either volume is suspect. A shot with no reference for its bean
 is compared with the default reference.
 
-While a shot runs, the Now view shows the reference for the last bean
-saved, or the default, behind the live pressure curve. **Reference during
-a shot** in Settings turns that off.
+While a shot runs, the Now view shows the reference for the bean bag in
+use, or the default when that bean has none, behind the live pressure
+curve. A switch to another bag changes it on the next status update. With
+no bag in use, it is the reference for the last bean saved, or the
+default. **Reference during a shot** in Settings turns that off.
 
 References live outside the shot records, in the database's
 `reference_shots` and `reference_settings` tables. With
@@ -853,7 +855,15 @@ References live outside the shot records, in the database's
 log, with a `.bak`, in the shape below. The shot records and their schema
 do not change. A reference whose shot is no longer stored (with JSON, one
 that has left the last 200), or now has another bean, is cleared quietly
-the next time the references are read.
+the next time the references are read. With JSON, when the shot log did
+not load at start-up (its file or `.bak` was there but unreadable, or an
+earlier start had kept it aside as `.corrupt-*`), a reference whose shot
+is missing is kept until a start where the log loads. One whose shot is
+there with another bean is still cleared. New shots meanwhile get ids
+above the ones those references name, so a reference never points at a
+new shot. A database that cannot be read stops BaristaOS at start-up
+instead, and while its shots cannot be read later, the references are
+served as they are and none is cleared.
 
 ```json
 {"version": 1, "beans": {"ethiopia guji": 76}, "default": 80, "live_overlay": true}
@@ -876,7 +886,9 @@ the bag they were made with.
 
 Each new shot is linked to the bag in use through `bean_bag_id` on the
 shot. When you edit that shot, its bean is filled in with the bag's name,
-and its dose with the last dose you saved.
+and its dose with the last dose you saved. The default reference shot is
+the exception: it has no bean, so its bean is left empty, and saving a
+note or a rating keeps it the default.
 
 How much is left is worked out from the shots every time it is shown: the
 bag's weight minus the doses its shots carry now. Saving a dose later, or
@@ -1122,7 +1134,9 @@ itself, so it never crosses the network in clear (see
   `WATER_TANK_STATE` to start over, and press _I refilled the tank_ at every refill
 - **Shot history looks wrong**: A saved shot flowed for at least 2 s, reached
   5 ml, and peaked at 2 bar. With `STORAGE_BACKEND=json`, delete
-  `SHOT_HISTORY_STATE` to start the log over
+  `SHOT_HISTORY_STATE` and its `.bak` to start the log over, and move any
+  `.corrupt-*` copies of either out of the folder too, or reference shots
+  are kept until a restart after the new log is saved
 - **Permissions**: `sudo usermod -a -G spi,i2c,gpio pi && sudo reboot`
 
 ## Project Structure

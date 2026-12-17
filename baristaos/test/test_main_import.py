@@ -554,7 +554,9 @@ def _report(self, max_ticks=None, max_seconds=None):
 BaristaOS.run = _report
 import main
 
-with mock.patch.object(main, "saved_shot_ids", side_effect=AssertionError("read")):
+with mock.patch(
+    "baristaos.storage.saved_shot_ids", side_effect=AssertionError("read")
+):
     assert main.main(["--sim"]) == 0
 assert main.web_server is None
 print("headless-ok")
@@ -594,6 +596,134 @@ print("refused-ok")
         result = self._run(script)
         self.assertIn("refused-ok", result.stdout)
         self.assertEqual(self._real_files(), [])
+
+    def test_with_the_dashboard_off_the_bag_file_is_not_the_reference_file(self):
+        # The bags loader would move the reference file aside: it is not
+        # bags. Refused before it is opened, on the Pi's files and the
+        # simulator's, and for a REFERENCE_SHOTS_STATE set elsewhere.
+        self.state.mkdir(parents=True)
+        saved = json.dumps({"version": 1, "beans": {"kenya": 81}, "default": 90})
+        for name in ("reference_shots.json", "sim_reference_shots.json"):
+            (self.state / name).write_text(saved)
+        elsewhere = self.home / "elsewhere"
+        elsewhere.mkdir()
+        (elsewhere / "refs.json").write_text(saved)
+        script = (
+            _NO_SENSORS
+            + """
+from baristaos.state_home import expand_state_path
+
+def refused(sim, environ):
+    environ = dict(environ, WEB_ENABLE="false")
+    try:
+        main.build_from_env(sim=sim, environ=environ)
+    except ValueError as error:
+        assert "BEAN_BAGS_STATE" in str(error), error
+        assert "also a state file of this machine" in str(error), error
+    else:
+        raise AssertionError(f"a bags file on the references was opened: {environ}")
+
+for sim, name in ((True, "sim_reference_shots.json"), (False, "reference_shots.json")):
+    assert main._reference_path(sim) == "~/.baristaos/" + name, sim
+    for bags in ("~/.baristaos/" + name, "~/.baristaos/" + name + ".bak"):
+        refused(sim, {"BEAN_BAGS_STATE": bags})
+        refused(sim, {"BEAN_BAGS_STATE": expand_state_path(bags)})
+    custom = "~/elsewhere/refs.json"
+    for bags in (custom, custom + ".bak"):
+        refused(sim, {"REFERENCE_SHOTS_STATE": custom, "BEAN_BAGS_STATE": bags})
+assert built == [], built
+# The whole start stops there too, before the shot log opens.
+import os
+os.environ["WEB_ENABLE"] = "false"
+os.environ["BEAN_BAGS_STATE"] = "~/.baristaos/sim_reference_shots.json"
+try:
+    main.main(["--sim"])
+except ValueError as error:
+    assert "BEAN_BAGS_STATE" in str(error), error
+else:
+    raise AssertionError("main ran with the bags on the reference file")
+print("reference-ok")
+"""
+        )
+        result = self._run(script)
+        self.assertIn("reference-ok", result.stdout, result.stderr)
+        # Nothing was read as bags: no file moved aside, rewritten or added.
+        self.assertEqual(
+            sorted(path.name for path in self.state.iterdir()),
+            ["reference_shots.json", "sim_reference_shots.json"],
+        )
+        for path in (
+            self.state / "reference_shots.json",
+            self.state / "sim_reference_shots.json",
+            elsewhere / "refs.json",
+        ):
+            self.assertEqual(path.read_text(), saved, path)
+        self.assertEqual(sorted(p.name for p in elsewhere.iterdir()), ["refs.json"])
+
+    def test_on_json_no_state_file_is_the_database_or_its_wal_or_shm(self):
+        # SQLite is the default: a JSON store, Visualizer or calibration
+        # file on its database would replace the shots kept there. Refused
+        # with the dashboard on and off, the database where SQLite would
+        # put it: in the shot history's folder, sim_ in the simulator.
+        script = (
+            _NO_SENSORS
+            + """
+from baristaos.state_home import expand_state_path
+
+STORES = (
+    "MACHINE_PROFILE_STATE",
+    "WATER_TANK_STATE",
+    "SHOT_HISTORY_STATE",
+    "REFERENCE_SHOTS_STATE",
+    "BEAN_BAGS_STATE",
+    "FLOW_CALIBRATION_PATH",
+)
+checked = 0
+for sim, name in ((True, "sim_baristaos.db"), (False, "baristaos.db")):
+    for folder in ("~/.baristaos", "~/elsewhere"):
+        database = f"{folder}/{name}"
+        assert main._database_path(sim) == expand_state_path(
+            f"~/.baristaos/{name}"
+        ), sim
+        for web in ("true", "false"):
+            variables = STORES + (("VISUALIZER_STATE",) if web == "true" else ())
+            for variable in variables:
+                for suffix in ("", "-wal", "-shm"):
+                    environ = {
+                        "WEB_ENABLE": web,
+                        "SHOT_HISTORY_STATE": f"{folder}/shots.json",
+                        variable: database + suffix,
+                    }
+                    try:
+                        main.build_from_env(sim=sim, environ=environ)
+                    except ValueError as error:
+                        message = str(error)
+                        assert variable in message, (environ, message)
+                        assert "is the database" in message, (environ, message)
+                        assert "STORAGE_BACKEND=sqlite" in message, message
+                    else:
+                        raise AssertionError(f"accepted: {environ}, sim={sim}")
+                    checked += 1
+assert checked == 2 * 2 * (6 + 7) * 3, checked
+assert built == [], built
+# The database follows the shot history's folder: another folder's name
+# is not this one's database.
+main.build_from_env(
+    sim=True,
+    environ={
+        "WEB_ENABLE": "false",
+        "SHOT_HISTORY_STATE": "~/elsewhere/shots.json",
+        "BEAN_BAGS_STATE": "~/.baristaos/sim_baristaos.db-wal",
+    },
+)
+print("database-ok")
+"""
+        )
+        result = self._run(script)
+        self.assertIn("database-ok", result.stdout, result.stderr)
+        # Refused before anything opened: no database, no store file.
+        self.assertFalse(self.state.exists())
+        self.assertFalse((self.home / "elsewhere").exists())
 
     def test_bad_web_setting_fails_before_the_sensors_are_built(self):
         script = (
@@ -1260,13 +1390,14 @@ print("writers-ok")
     def test_a_failed_headless_start_closes_what_it_opened(self):
         script = """
 import main
+from baristaos import storage
 from baristaos.sqlite_store import StorageError
 
 opened = []
 tanks = []
 sensors = []
 stopped = []
-open_history = main.open_shot_history
+open_history = storage.open_shot_history
 build = main.build_from_env
 
 def spy_build(*args, **kwargs):
@@ -1295,12 +1426,12 @@ class Tank(main.WaterTank):
         super().__init__(*args, **kwargs)
         tanks.append(self)
 
-def unreadable_bags(history, sim):
+def unreadable_bags(history, beans_path):
     raise StorageError("Could not read the bean bags")
 
-main.open_shot_history = spy
+storage.open_shot_history = spy
 main.WaterTank = Tank
-main._link_saved_bag = unreadable_bags
+storage.saved_bag_source = unreadable_bags
 main.build_from_env = spy_build
 try:
     main.main(["--sim"])

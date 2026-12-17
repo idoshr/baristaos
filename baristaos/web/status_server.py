@@ -22,6 +22,7 @@ from baristaos.shot_history import (
     ShotReadError,
     ShotSaveError,
 )
+from baristaos.storage import Stores
 from baristaos.visualizer import (
     NoCurve,
     UploadError,
@@ -113,6 +114,7 @@ class StatusServer:
         beans: Optional[BeanBags] = None,
         visualizer: Optional[VisualizerSettings] = None,
         visualizer_client: Optional[VisualizerClient] = None,
+        stores: Optional[Stores] = None,
     ):
         """
         Initialize the status server.
@@ -139,6 +141,9 @@ class StatusServer:
                 memory only.
             visualizer_client: Sends shots to Visualizer. Omitted, the real
                 site is used; the tests pass one aimed at a mock server.
+            stores: The shot log, references and bean bags as one
+                interface, as ``storage.open_stores`` opens them. Give it
+                or the three stores above, not both.
         """
         self.host = host
         self.port = port
@@ -152,18 +157,23 @@ class StatusServer:
             active = self.profiles.active()
             capacity = None if active is None else active.tank_capacity_ml
             self.tank = WaterTank(capacity_ml=capacity)
-        self.shot_history = shot_history if shot_history is not None else ShotHistory()
-        self.references = (
-            references if references is not None else ReferenceShots(state_path=None)
-        )
-        if not self.shot_history.loaded:
-            # The log lost shots, and the references to them are kept. A new
-            # shot must not reuse one of their ids, or a reference would
-            # point at it, and a set or clear on it would change that one.
-            held = self.references.held_ids()
-            if held:
-                self.shot_history.start_ids_after(max(held))
-        self.beans = beans if beans is not None else BeanBags(state_path=None)
+        if stores is None:
+            stores = Stores(
+                shot_history if shot_history is not None else ShotHistory(),
+                (
+                    references
+                    if references is not None
+                    else ReferenceShots(state_path=None)
+                ),
+                beans if beans is not None else BeanBags(state_path=None),
+            )
+        elif any(store is not None for store in (shot_history, references, beans)):
+            raise ValueError("pass stores or the stores it holds, not both")
+        # Every stored shot, reference and bag is reached through this.
+        self.stores = stores
+        # New shots go to the active bag, and after a failed load they take
+        # no id a kept reference names. See ``Stores.link``.
+        self.stores.link()
         self.visualizer = (
             visualizer
             if visualizer is not None
@@ -172,10 +182,6 @@ class StatusServer:
         self.visualizer_client = (
             visualizer_client if visualizer_client is not None else VisualizerClient()
         )
-        self.shot_history.link_bags(self.beans.active_id)
-        # A bag file restored from its .bak can miss a bag whose shots are
-        # still in the log. Its id stays taken, so no new bag inherits them.
-        self.beans.reserve_ids(self.shot_history.bag_usage()[0])
         self.classifier = (
             classifier
             if classifier is not None
@@ -437,21 +443,28 @@ class StatusServer:
             return jsonify({"error": "shot not found"}), 404
         return jsonify(shot)
 
+    @property
+    def shot_history(self) -> ShotHistory:
+        """The shot log of ``stores``."""
+        return self.stores.shot_history
+
+    @property
+    def references(self) -> ReferenceShots:
+        """The reference shots of ``stores``."""
+        return self.stores.references
+
+    @property
+    def beans(self) -> BeanBags:
+        """The bean bags of ``stores``."""
+        return self.stores.beans
+
     def references_payload(self) -> dict:
         """Reference shot ids by bean, the default, and the live setting.
 
-        A reference whose shot has left the log is cleared here, quietly,
-        but not when the log failed to load: its shots may only be missing.
-        When the shots cannot be read, the references are served as they
-        are and none is cleared.
+        Pruned only when the shot log loaded. See
+        ``Stores.references_payload``.
         """
-        try:
-            return self.references.public(
-                self.shot_history.beans_of, keep_missing=not self.shot_history.loaded
-            )
-        except ShotReadError as error:
-            print(error)
-            return self.references.current()
+        return self.stores.references_payload()
 
     def _reference_shots(self):
         return jsonify(self.references_payload())
@@ -522,13 +535,11 @@ class StatusServer:
 
     def beans_payload(self) -> dict:
         """Every bean bag, newest first, with what its shots say about it."""
-        usage, last_dose = self.shot_history.bag_usage()
-        return self.beans.public(usage, last_dose)
+        return self.stores.beans_payload()
 
     def active_bean_payload(self) -> dict:
         """The active bag only, and the low-bag threshold, for /api/status."""
-        usage, last_dose = self.shot_history.bag_usage()
-        return self.beans.active_public(usage, last_dose)
+        return self.stores.active_bean_payload()
 
     def _bean_bags(self):
         return jsonify(self.beans_payload())

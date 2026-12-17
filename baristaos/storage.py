@@ -16,6 +16,13 @@ Nothing moves between them. SQLite starts empty and never reads, writes,
 renames or deletes the JSON files, so switching back to ``json`` returns
 to the data from before the upgrade. Shots saved in SQLite don't show
 there. Any other value is refused at startup.
+
+:class:`Stores` is the one interface the dashboard reaches the three
+through, on either backend. It holds the rules that span them: new shots
+link to the active bag, the shots' bag ids stay taken, and references are
+pruned only when the shot log loaded. A machine running without the
+dashboard opens the shot log alone with :func:`open_headless_log`, which
+applies the same rules and only reads the references and the bags.
 """
 
 import os
@@ -24,8 +31,8 @@ from typing import Callable, Mapping, Optional
 
 from baristaos.bean_bags import BeanBags
 from baristaos.channeling_guard import ChannelingThresholds
-from baristaos.reference_shots import ReferenceShots
-from baristaos.shot_history import ShotHistory
+from baristaos.reference_shots import ReferenceShots, saved_shot_ids
+from baristaos.shot_history import ShotHistory, ShotReadError
 from baristaos.sqlite_store import (
     DATABASE_NAME,
     SIM_DATABASE_NAME,
@@ -97,15 +104,99 @@ def before_upgrade_note(
 
 @dataclass
 class Stores:
-    """The three stores of one backend. ``close`` closes the database too."""
+    """The shot log, the reference shots and the bean bags, as one interface.
 
-    backend: str
+    The dashboard reads and writes stored data through this, whichever
+    backend holds it. Each store keeps its own API. The rules that need two
+    of them are here, so both backends follow them the same way:
+
+    - ``loaded`` says whether the shot log loaded. When it did not, a shot
+      it lacks may only be missing: references to it are kept, and new
+      shots take ids above theirs.
+    - ``link`` ties the stores together once, when the dashboard starts.
+    - ``references_payload`` prunes a reference only when the log loaded.
+    - ``beans_payload`` and ``active_bean_payload`` count each bag's doses
+      from the shots.
+
+    ``close`` closes the shot log, and with SQLite the database too.
+    """
+
     shot_history: ShotHistory
     references: ReferenceShots
     beans: BeanBags
 
+    @property
+    def backend(self) -> str:
+        """``sqlite`` or ``json``: the backend that holds the shot log."""
+        return SQLITE if isinstance(self.shot_history, SqliteShotHistory) else JSON
+
+    @property
+    def loaded(self) -> bool:
+        """Whether the shot log loaded, so a shot it lacks is really gone.
+
+        False only on JSON, when the log or its ``.bak`` was there and could
+        not be used, or an earlier start kept it aside (see
+        ``ShotHistory.loaded``). A SQLite log that cannot be read stops the
+        start instead.
+        """
+        return self.shot_history.loaded
+
+    def link(self) -> None:
+        """Tie the stores together. Changes memory only; writes nothing.
+
+        New shots go to the active bag. The bag ids the shots use stay
+        taken, so a bags file restored from its ``.bak`` does not give a new
+        bag the doses of one it lost. After a failed load, new shots take
+        ids above every id a reference names (see :func:`keep_ids_free`).
+        """
+        self.shot_history.link_bags(self.beans.active_id)
+        self.beans.reserve_ids(self.shot_history.bag_usage()[0])
+        keep_ids_free(self.shot_history, self.references.held_ids)
+
+    def references_payload(self) -> dict:
+        """Reference shot ids by bean, the default, and the live setting.
+
+        A reference whose shot has left the log is cleared here, quietly,
+        but only when the log loaded: after a failed load its shot may only
+        be missing. One whose shot is there with another bean is cleared
+        either way. When the shots cannot be read, the references are
+        served as they are and none is cleared.
+        """
+        try:
+            return self.references.public(
+                self.shot_history.beans_of, keep_missing=not self.loaded
+            )
+        except ShotReadError as error:
+            print(error)
+            return self.references.current()
+
+    def beans_payload(self) -> dict:
+        """Every bean bag, newest first, with what its shots say about it."""
+        usage, last_dose = self.shot_history.bag_usage()
+        return self.beans.public(usage, last_dose)
+
+    def active_bean_payload(self) -> dict:
+        """The active bag only, and the low-bag threshold."""
+        usage, last_dose = self.shot_history.bag_usage()
+        return self.beans.active_public(usage, last_dose)
+
     def close(self) -> None:
         self.shot_history.close()
+
+
+def keep_ids_free(history: ShotHistory, held_ids: Callable[[], set]) -> None:
+    """After a failed load, give new shots ids above every reference's.
+
+    A reference kept for a shot that did not load still names its id. A
+    new shot with that id would become that reference, and a set or clear
+    on it would change the reference. ``held_ids`` is read only when the
+    log did not load, so a log that loaded never reads the references.
+    """
+    if history.loaded:
+        return
+    held = held_ids()
+    if held:
+        history.start_ids_after(max(held))
 
 
 def open_shot_history(
@@ -115,7 +206,7 @@ def open_shot_history(
     max_shots: int = ShotHistory.MAX_SHOTS,
     channeling: Optional[ChannelingThresholds] = None,
 ) -> ShotHistory:
-    """The shot log alone, for a machine running without the dashboard."""
+    """The shot log alone, on ``backend``, with nothing linked to it."""
     if backend == JSON:
         return ShotHistory(
             state_path=shot_history_path,
@@ -164,7 +255,38 @@ def open_stores(
     except BaseException:
         history.close()
         raise
-    return Stores(backend, history, references, beans)
+    return Stores(history, references, beans)
+
+
+def open_headless_log(
+    backend: str,
+    shot_history_path: str,
+    reference_path: str,
+    beans_path: str,
+    sim: bool,
+    max_shots: int = ShotHistory.MAX_SHOTS,
+    channeling: Optional[ChannelingThresholds] = None,
+) -> ShotHistory:
+    """The shot log for a machine running without the dashboard.
+
+    The same rules as :meth:`Stores.link`, with the references and bags
+    only read: nothing changes them while the dashboard is off. New shots
+    go to the bag saved as active. After a failed load, new shots take ids
+    above every id the reference file names, read without moving it aside
+    or writing it. Only the JSON log can fail to load, so on SQLite the
+    JSON reference file is never read. With JSON, ``main.py`` checks that
+    ``beans_path`` is no other store's file before this opens it.
+    """
+    history = open_shot_history(
+        backend, shot_history_path, sim, max_shots=max_shots, channeling=channeling
+    )
+    try:
+        history.link_bags(saved_bag_source(history, beans_path))
+        keep_ids_free(history, lambda: saved_shot_ids(reference_path))
+    except BaseException:
+        history.close()
+        raise
+    return history
 
 
 def saved_bag_source(

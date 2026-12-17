@@ -267,8 +267,11 @@ release or to `STORAGE_BACKEND=json`. It only reads the database.
    a hand-copied unit), from `/opt/baristaos`, the unit's working folder,
    so a relative path names the same file as for the service. Use the
    same `SHOT_HISTORY_STATE`, `REFERENCE_SHOTS_STATE`, `BEAN_BAGS_STATE`,
+   `MACHINE_PROFILE_STATE`, `WATER_TANK_STATE`, `VISUALIZER_STATE`,
    `ADC_TYPE` and `SHOT_HISTORY_MAX` as `/etc/baristaos.env`, if it sets
-   any, as `NAME=value` after `-H`. With `pi` as the account:
+   any, as `NAME=value` after `-H`. The machine profile, water tank and
+   Visualizer settings only keep `--out` off those files. With `pi` as
+   the account:
 
    ```bash
    cd /opt/baristaos

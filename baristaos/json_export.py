@@ -46,7 +46,7 @@ import tempfile
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Callable, Iterator, Optional, TextIO, TypeVar
+from typing import Callable, Iterator, Optional, Sequence, TextIO, Tuple, TypeVar
 from urllib.parse import quote
 
 from baristaos.bean_bags import FILE_VERSION as BEANS_FILE_VERSION
@@ -147,6 +147,7 @@ def export_json(
     reference_path: str,
     beans_path: str,
     previous_cap: int = PREVIOUS_CAP,
+    others: Sequence[Tuple[str, str]] = (),
 ) -> ExportResult:
     """Write the database's stores as JSON files in the new ``folder``.
 
@@ -154,7 +155,10 @@ def export_json(
     JSON backend reads with the same settings: each file in ``folder``
     takes the name of its path, and ``rollback_path`` in the result is
     where it goes, as an absolute path. ``previous_cap`` is the JSON log's cap the rollback
-    gets (``SHOT_HISTORY_MAX``); it only goes into the result. Raises
+    gets (``SHOT_HISTORY_MAX``); it only goes into the result. ``others``
+    pairs each other state file the service keeps with its setting, such as
+    ``("MACHINE_PROFILE_STATE", path)``: the folder may not take their
+    names either. Raises
     :class:`ExportError`, leaving no folder, when the database is open
     elsewhere, cannot be read, or the folder exists.
     """
@@ -172,7 +176,8 @@ def export_json(
     out = os.path.abspath(_named(folder))
     if os.path.lexists(out):
         raise ExportError(_already_exists(out))
-    _check_name_is_free(out, targets, source)
+    kept = [(setting, _absolute(_named(path))) for setting, path in others if path]
+    _check_name_is_free(out, targets + kept, source)
     if not os.path.isfile(source.real_path):
         raise ExportError(
             f"There is no database at {source.path}. Check SHOT_HISTORY_STATE "
@@ -244,11 +249,12 @@ def _resolved(path: str) -> set:
 
 
 def _check_name_is_free(out: str, targets: list, source: DatabaseFile) -> None:
-    """Refuse an ``out`` that is a name a JSON file or the database uses.
+    """Refuse an ``out`` that is a name a state file or the database uses.
 
     Such a name can be free now, as a JSON file SQLite never made, or a
     ``-wal`` after a clean stop. A folder there would stop the restore
-    copying the file in, or SQLite opening the database again.
+    copying the file in, the service loading that store, or SQLite opening
+    the database again.
     """
     taken = _resolved(out)
     reserved = [

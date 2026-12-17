@@ -1028,6 +1028,11 @@ def export_json_files(sim, out=None) -> int:
             _reference_path(sim),
             _beans_path(sim),
             previous_cap=cap or ShotHistory.MAX_SHOTS,
+            others=(
+                ("MACHINE_PROFILE_STATE", _state_paths(sim)[0]),
+                ("WATER_TANK_STATE", _state_paths(sim)[1]),
+                ("VISUALIZER_STATE", _visualizer_path(sim)),
+            ),
         )
     except ExportError as error:
         print(f"Export stopped: {error}", file=sys.stderr)

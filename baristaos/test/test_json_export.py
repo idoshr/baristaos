@@ -911,6 +911,41 @@ class TestCommand(unittest.TestCase):
         self.assertEqual(self.shots_in(os.path.join(folder, "my_shots.json")), 4)
         self.assertIn(os.path.join(self.home, "other", "my_bags.json"), printed)
 
+    def test_an_out_folder_on_another_state_files_name_is_refused(self):
+        state = os.path.join(self.home, ".baristaos")
+        self.fill(os.path.join(state, "shot_history.json"), False, 1)
+        self.fill(os.path.join(state, "shot_history.json"), True, 1)
+        profiles = os.path.join(self.home, "profiles")
+        os.makedirs(profiles)
+        before = sorted(os.listdir(state))
+        cases = (
+            ((), "MACHINE_PROFILE_STATE", "machine_profile.json"),
+            ((), "WATER_TANK_STATE", "water_tank.json.bak"),
+            ((), "VISUALIZER_STATE", "visualizer.json"),
+            (("--sim",), "MACHINE_PROFILE_STATE", "sim_machine_profile.json"),
+            (("--sim",), "WATER_TANK_STATE", "sim_water_tank.json"),
+            (("--sim",), "VISUALIZER_STATE", "sim_visualizer.json"),
+        )
+        for flags, setting, name in cases:
+            with self.subTest(flags=flags, name=name):
+                out = os.path.join(state, name)
+                argv = (*flags, "export-json", "--out", out)
+                status, _, errors = self.run_main(*argv)
+                self.assertEqual(status, 1)
+                self.assertIn(setting, errors)
+                self.assertIn("Nothing was written", errors)
+                self.assertEqual(sorted(os.listdir(state)), before)
+        custom = os.path.join(profiles, "mine.json")
+        os.environ["MACHINE_PROFILE_STATE"] = custom
+        status, _, errors = self.run_main("export-json", "--out", custom)
+        self.assertEqual(status, 1)
+        self.assertIn(f"{custom} (or its .bak), the file MACHINE_PROFILE_STATE", errors)
+        self.assertEqual(os.listdir(profiles), [])
+        # The default name is free again once the setting names another file.
+        out = os.path.join(state, "machine_profile.json")
+        self.assertEqual(self.run_main("export-json", "--out", out)[0], 0)
+        self.assertEqual(sorted(os.listdir(out)), sorted(NAMES))
+
     def test_a_refusal_exits_non_zero_from_the_command_line(self):
         environ = dict(os.environ, PYTHONPATH=str(ROOT))
         done = subprocess.run(

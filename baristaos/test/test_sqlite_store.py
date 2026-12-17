@@ -18,6 +18,7 @@ from baristaos.bean_bags import BagSaveError, BeanBags
 from baristaos.reference_shots import ReferenceSaveError, ReferenceShots
 from baristaos.shot_history import ShotHistory, ShotReadError, ShotSaveError
 from baristaos.sqlite_store import (
+    APPLICATION_ID,
     BUSY_TIMEOUT_MS,
     SCHEMA_VERSION,
     Database,
@@ -201,6 +202,7 @@ class TestSchema(Scratch):
         }
         self.assertLessEqual({"started_at", "bean_bag_id"}, indexed)
         self.assertEqual(self.rows("PRAGMA user_version"), [(SCHEMA_VERSION,)])
+        self.assertEqual(self.rows("PRAGMA application_id"), [(APPLICATION_ID,)])
         self.assertEqual(
             self.rows("SELECT value FROM meta WHERE key = 'schema_version'"),
             [(SCHEMA_VERSION,)],
@@ -249,7 +251,11 @@ class TestSchema(Scratch):
         self.assertEqual(stat.S_IMODE(os.stat(self.path).st_mode), 0o644)
 
     def test_a_database_from_a_newer_release_is_refused_and_left_alone(self):
-        self.execute("PRAGMA user_version = 99", "CREATE TABLE later (x)")
+        self.execute(
+            "PRAGMA user_version = 99",
+            f"PRAGMA application_id = {APPLICATION_ID}",
+            "CREATE TABLE later (x)",
+        )
         os.chmod(self.path, 0o644)
         with open(self.path, "rb") as handle:
             before = handle.read()
@@ -263,14 +269,33 @@ class TestSchema(Scratch):
             self.assertFalse(os.path.exists(self.path + suffix), suffix)
 
     def test_another_programs_database_is_refused_and_left_alone(self):
-        for version in (0, 1):
-            with self.subTest(user_version=version):
+        cases = {
+            "tables": ["CREATE TABLE inventory (item TEXT)"],
+            "tables and a version": [
+                "PRAGMA user_version = 1",
+                "CREATE TABLE inventory (item TEXT)",
+            ],
+            # The same version and meta row a BaristaOS database has.
+            "a meta table like ours": [
+                "PRAGMA user_version = 1",
+                "CREATE TABLE meta (key TEXT PRIMARY KEY, value)",
+                "INSERT INTO meta VALUES ('schema_version', 1)",
+            ],
+            "no tables, but its own id": ["PRAGMA application_id = 1234"],
+            "no tables, but a version": ["PRAGMA user_version = 1"],
+            # Unmarked: BaristaOS's tables are not enough with one more.
+            "our tables and another": [
+                *sqlite_store._SCHEMA,
+                "PRAGMA user_version = 1",
+                "INSERT INTO meta VALUES ('schema_version', 1)",
+                "CREATE TABLE inventory (item TEXT)",
+            ],
+        }
+        for case, statements in cases.items():
+            with self.subTest(case):
                 if os.path.exists(self.path):
                     os.remove(self.path)
-                self.execute(
-                    f"PRAGMA user_version = {version}",
-                    "CREATE TABLE inventory (item TEXT)",
-                )
+                self.execute(*statements)
                 os.chmod(self.path, 0o644)
                 with open(self.path, "rb") as handle:
                     before = handle.read()
@@ -282,6 +307,22 @@ class TestSchema(Scratch):
                 self.assertEqual(stat.S_IMODE(os.stat(self.path).st_mode), 0o644)
                 for suffix in ("-wal", "-shm"):
                     self.assertFalse(os.path.exists(self.path + suffix), suffix)
+
+    def test_a_database_made_before_the_mark_is_marked_and_kept(self):
+        database = self.database()
+        history = self.sqlite_history(database)
+        record(history)
+        history.close()
+        # As an earlier build of this release left it.
+        self.execute("PRAGMA application_id = 0")
+        history = self.sqlite_history()
+        self.assertEqual(self.rows("PRAGMA application_id"), [(APPLICATION_ID,)])
+        self.assertEqual([shot["id"] for shot in history.list_payload()["shots"]], [1])
+
+    def test_an_empty_file_is_made_a_new_database(self):
+        open(self.path, "wb").close()
+        self.database().close()
+        self.assertEqual(self.rows("PRAGMA application_id"), [(APPLICATION_ID,)])
 
     def test_a_linked_database_keeps_its_wal_and_shm_beside_the_target(self):
         target = os.path.join(self.dir, "elsewhere", "real.db")
@@ -598,10 +639,11 @@ class TestWrites(Scratch):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(self.rows("SELECT dose FROM shots"), [(19.0,)])
 
-    def failing_checkpoint(self, database, answer=None):
-        """The next checkpoint raises, or answers ``answer`` when given."""
+    def failing_checkpoint(self, database, answer=None, times=1):
+        """The next ``times`` checkpoints raise, or answer ``answer`` when
+        given. Returns the count left, which the test can set to 0."""
         real = database._writer
-        state = {"left": 1}
+        state = {"left": times}
 
         class Answer:
             def fetchone(self):
@@ -620,23 +662,41 @@ class TestWrites(Scratch):
                 return real.execute(sql, *args)
 
         database._writer = Connection()
+        return state
 
     def saved_only_once_synced(self, answer):
         database = self.database()
         history = self.sqlite_history(database)
-        self.failing_checkpoint(database, answer)
+        history.SYNC_RETRY = (0.05, 0.1)
+        inserts = []
+        real_insert = sqlite_store._insert_shot
+
+        def counted(row, next_id):
+            op = real_insert(row, next_id)
+
+            def counting(connection):
+                inserts.append(next_id)
+                op(connection)
+
+            return counting
+
+        patcher = mock.patch.object(sqlite_store, "_insert_shot", counted)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        state = self.failing_checkpoint(database, answer, times=10**6)
         record(history, wait=False)
         history.flush()
         self.assertFalse(database.synced)
-        # In the database, and never written again, but not reported saved.
+        # In the database but not reported saved: still waiting on the sync.
         self.assertEqual(self.rows("SELECT id FROM shots"), [(1,)])
-        self.assertEqual(history.wait_until_saved(1, 0.2), "failed")
-        # The next write's checkpoint syncs both.
-        record(history)
+        self.assertEqual(history.wait_until_saved(1, 0.3), "pending")
+        # The writer tries the checkpoint again with no other write queued.
+        state["left"] = 0
+        self.assertEqual(history.wait_until_saved(1, 5.0), "saved")
         self.assertTrue(database.synced)
-        self.assertEqual(history.wait_until_saved(1, 2.0), "saved")
-        self.assertEqual(history.wait_until_saved(2, 2.0), "saved")
-        self.assertEqual(self.rows("SELECT id FROM shots ORDER BY id"), [(1,), (2,)])
+        # The insert ran once: only the checkpoint was tried again.
+        self.assertEqual(inserts, [2])
+        self.assertEqual(self.rows("SELECT id FROM shots"), [(1,)])
 
     def test_a_shot_is_not_saved_while_its_checkpoint_failed(self):
         self.saved_only_once_synced(None)
@@ -644,6 +704,46 @@ class TestWrites(Scratch):
     def test_a_shot_is_not_saved_while_its_checkpoint_could_not_finish(self):
         # busy = 1: a read held frames back, so the WAL may not be synced.
         self.saved_only_once_synced((1, 4, 2))
+
+    def test_the_next_write_syncs_a_shot_whose_checkpoint_failed(self):
+        database = self.database()
+        history = self.sqlite_history(database)
+        # No retry before the next write.
+        history.SYNC_RETRY = (60.0, 60.0)
+        self.failing_checkpoint(database)
+        record(history, wait=False)
+        history.flush()
+        self.assertEqual(history.wait_until_saved(1, 0.2), "pending")
+        record(history)
+        self.assertTrue(database.synced)
+        self.assertEqual(history.wait_until_saved(1, 2.0), "saved")
+        self.assertEqual(history.wait_until_saved(2, 2.0), "saved")
+        self.assertEqual(self.rows("SELECT id FROM shots ORDER BY id"), [(1,), (2,)])
+
+    def test_a_failing_checkpoint_is_tried_less_often(self):
+        database = self.database()
+        history = self.sqlite_history(database)
+        history.SYNC_RETRY = (0.02, 0.08)
+        tries = []
+        real_sync = database.sync
+
+        def sync():
+            tries.append(time.monotonic())
+            return real_sync()
+
+        database.sync = sync
+        self.failing_checkpoint(database, times=10**6)
+        record(history, wait=False)
+        history.flush()
+        deadline = time.monotonic() + 5.0
+        while len(tries) < 5 and time.monotonic() < deadline:
+            time.sleep(0.01)
+        self.assertGreaterEqual(len(tries), 5)
+        gaps = [later - earlier for earlier, later in zip(tries, tries[1:])]
+        # 0.02, 0.04, 0.08, then no longer than 0.08.
+        self.assertGreater(gaps[1], 0.035)
+        self.assertGreater(gaps[2], 0.07)
+        self.assertEqual(history.wait_until_saved(1, 0.0), "pending")
 
     def refuse_doses(self, *doses):
         """The database refuses an edit that sets one of ``doses``."""
@@ -783,6 +883,29 @@ class TestWrites(Scratch):
             self.rows("SELECT id, dose, note FROM shots ORDER BY id"),
             [(1, 18.0, None), (2, None, "sweet")],
         )
+
+    def test_an_edit_answers_with_a_dropped_edit_of_the_same_shot_undone(self):
+        database = self.database()
+        history = self.sqlite_history(database)
+        record(history)
+        history.update(1, {"dose": 18.0})
+        self.refuse_doses(20.0)
+        entered, release = self.hold_writer(database)
+        first, refused = self.in_thread(history.update, 1, {"dose": 20.0})
+        self.assertTrue(entered.wait(5.0))
+        start = history._generation
+        # A note on the same shot, while the refused 20 g is in its record.
+        second, kept = self.in_thread(history.update, 1, {"note": "sweet"})
+        self.wait_for_generation(history, start + 1)
+        release.set()
+        for worker in (first, second):
+            worker.join(5.0)
+            self.assertFalse(worker.is_alive())
+        self.assertIsInstance(refused.get("error"), ShotSaveError)
+        self.assertEqual(kept["value"]["note"], "sweet")
+        self.assertEqual(kept["value"]["dose"], 18.0)
+        self.assertEqual(history.get(1)["dose"], 18.0)
+        self.assertEqual(self.rows("SELECT dose, note FROM shots"), [(18.0, "sweet")])
 
     def test_an_edit_whose_curve_cannot_be_read_changes_nothing(self):
         history = self.sqlite_history()
@@ -1156,6 +1279,36 @@ class TestWhileWritesWaitOrReadsFail(Scratch):
             totals = history._totals_in_memory(date(*time.localtime(NOW)[:3]))
         # Shot 2's known flag still counts; only shot 1 is counted as reliable.
         self.assertEqual(totals, (2, 36.0, 160.0))
+
+    def test_flags_read_before_a_curve_read_failed_still_count(self):
+        history = self.sqlite_history(sample_interval=0.3)
+        record(history)
+        samples = curve(change=drop_at(15.0))
+        flagged = record(history, curve_points(samples), seconds=30.0, ml=160.0)
+        self.assertTrue(flagged["volume_suspect"])
+        record(history)
+        with history._lock:
+            # Shots 2 and 3 as old shots, read one per chunk, 2 first.
+            for shot_id in (2, 3):
+                del history._curves[shot_id]
+                del history._derived[shot_id]
+        real_chunks = sqlite_store._chunks
+        real_read = history._read_curves
+        calls = []
+
+        def read_once(ids):
+            calls.append(ids)
+            if len(calls) > 1:
+                raise sqlite3.OperationalError("disk I/O error")
+            return real_read(ids)
+
+        with mock.patch.object(
+            sqlite_store, "_chunks", lambda items: real_chunks(items, 1)
+        ), mock.patch.object(history, "_read_curves", side_effect=read_once):
+            totals = history._totals_in_memory(date(*time.localtime(NOW)[:3]))
+        self.assertEqual(calls, [[2], [3]])
+        # Shot 2's flag, worked out before shot 3's read failed, counts.
+        self.assertEqual(totals, (3, 72.0, 160.0))
 
     def test_references_stay_as_they_are_when_a_shot_cannot_be_read(self):
         database = self.database()

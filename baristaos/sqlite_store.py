@@ -17,8 +17,9 @@ lock: Flask serves from several threads, and a status poll can read while
 a shot is written. Each commit is followed by a checkpoint, which syncs
 the WAL and the database file. A write is reported saved only once its
 checkpoint has worked, so a saved shot survives a power cut, as the JSON
-log's fsynced file does. If the checkpoint fails, the rows stay and the
-write counts as saved once a later write's checkpoint works.
+log's fsynced file does. If the checkpoint fails, the rows stay, the writer
+tries the checkpoint alone again, less often while it keeps failing, and
+the write counts as saved once a checkpoint works.
 
 Shots are kept for good. The log is not capped, so nothing falls off and
 nothing is added to ``retired_bags``. That table stays, and a tally in it
@@ -39,6 +40,7 @@ import json
 import os
 import sqlite3
 import threading
+import time
 from contextlib import contextmanager
 from datetime import date, timedelta
 from typing import Callable, Iterator, Optional, Sequence
@@ -76,6 +78,9 @@ SIM_DATABASE_NAME = "sim_baristaos.db"
 DATABASE_SUFFIXES = ("", "-wal", "-shm")
 # Bump when a table changes. PRAGMA user_version holds it for a migration.
 SCHEMA_VERSION = 1
+# PRAGMA application_id of every BaristaOS database: "BrOS" in ASCII. A file
+# with tables and another id is another program's, and is left alone.
+APPLICATION_ID = 0x42724F53
 BUSY_TIMEOUT_MS = 5000
 FILE_MODE = 0o600
 # Ids per ``IN (...)`` query. Older SQLite builds allow 999 parameters.
@@ -210,6 +215,24 @@ def database_names(path: str) -> tuple:
     return tuple(path + suffix for suffix in DATABASE_SUFFIXES)
 
 
+def _schema_objects(connection: sqlite3.Connection) -> set:
+    """Every table and index of a database, as SQLite stores their SQL."""
+    return set(
+        connection.execute("SELECT type, name, tbl_name, sql FROM sqlite_master")
+    )
+
+
+def _our_objects() -> set:
+    """The tables and indexes :data:`_SCHEMA` makes in an empty database."""
+    connection = sqlite3.connect(":memory:")
+    try:
+        for statement in _SCHEMA:
+            connection.execute(statement)
+        return _schema_objects(connection)
+    finally:
+        connection.close()
+
+
 def _chunks(items: Sequence, size: int = _CHUNK) -> Iterator[list]:
     for start in range(0, len(items), size):
         yield list(items[start : start + size])
@@ -248,8 +271,8 @@ class Database:
     Each connection has its own lock, so one thread uses it at a time.
     :meth:`transaction` is the only way to write, and it either commits
     everything inside it or leaves the previous rows. Opening refuses a
-    file that is not a database, or a database from a newer release,
-    without changing it, its mode included.
+    file that is not a database, another program's database, or a
+    database from a newer release, without changing it, its mode included.
 
     ``path`` is the configured name. A link is followed: SQLite keeps the
     ``-wal`` and ``-shm`` beside the file it leads to, ``real_path``.
@@ -327,12 +350,12 @@ class Database:
         anything is written to it.
         """
         version = connection.execute("PRAGMA user_version").fetchone()[0]
+        self._check_ours(connection, version)
         if version > SCHEMA_VERSION:
             raise StorageError(
                 f"The database {self.path} is from a newer release "
                 f"(schema {version}; this release reads {SCHEMA_VERSION})"
             )
-        self._check_ours(connection, version)
         self.secure_files()
         mode = connection.execute("PRAGMA journal_mode = WAL").fetchone()[0]
         if str(mode).lower() != "wal":
@@ -346,6 +369,7 @@ class Database:
                 (SCHEMA_VERSION,),
             )
             connection.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+            connection.execute(f"PRAGMA application_id = {APPLICATION_ID}")
             connection.execute("COMMIT")
         except BaseException:
             if connection.in_transaction:
@@ -353,25 +377,30 @@ class Database:
             raise
 
     def _check_ours(self, connection: sqlite3.Connection, version: int) -> None:
-        """Refuse a database that holds anything but BaristaOS's tables.
+        """Refuse a database that is not BaristaOS's.
 
-        A new file holds nothing yet. A BaristaOS database has its schema in
-        ``user_version`` and the same number in ``meta``, both written in
-        the transaction that made its tables. Anything else is another
-        program's, and is left exactly as it was.
+        A BaristaOS database has :data:`APPLICATION_ID` in its header,
+        written in the transaction that made its tables. A new file has no
+        tables, no version and no application id yet. A database made by an
+        earlier build of this release, before the mark, is accepted only
+        when its tables and indexes are exactly these, and is marked then.
+        Anything else is another program's, and is left exactly as it was.
         """
-        names = {row[0] for row in connection.execute("SELECT name FROM sqlite_master")}
-        if not names:
+        owner = connection.execute("PRAGMA application_id").fetchone()[0]
+        if owner == APPLICATION_ID:
             return
-        if version >= 1 and "meta" in names:
+        objects = _schema_objects(connection)
+        if owner == 0 and not objects and version == 0:
+            return
+        if owner == 0 and version == SCHEMA_VERSION and objects == _our_objects():
             row = connection.execute(
                 "SELECT value FROM meta WHERE key = 'schema_version'"
             ).fetchone()
             if row is not None and row[0] == version:
                 return
         raise StorageError(
-            f"The database {self.path} is not a BaristaOS database: it holds "
-            "another program's tables"
+            f"The database {self.path} is not a BaristaOS database: it belongs "
+            "to another program"
         )
 
     def secure_files(self) -> None:
@@ -395,7 +424,8 @@ class Database:
         in an unsynced WAL until the next automatic checkpoint, and a power
         cut could take it. The checkpoint waits for reads that began before
         the commit, so it copies every frame. When it fails or cannot finish,
-        the commit stands and :attr:`synced` is False until a later one works.
+        the commit stands and :attr:`synced` is False until a later one, or
+        :meth:`sync`, works.
         """
         with self._write_lock:
             connection = self._writer
@@ -411,6 +441,12 @@ class Database:
                         print(f"Could not roll back {self.path}: {error}")
                 raise
             self._synced = self._checkpoint(connection)
+
+    def sync(self) -> bool:
+        """Run the checkpoint again, after one failed. True once it worked."""
+        with self._write_lock:
+            self._synced = self._checkpoint(self._writer)
+            return self._synced
 
     def _checkpoint(self, connection: sqlite3.Connection) -> bool:
         """Sync the WAL and the database file. True once every frame is in."""
@@ -511,6 +547,9 @@ class SqliteShotHistory(ShotHistory):
     # How long a total waits for queued writes, so it counts the newest
     # shot. A disk that hangs longer is not waited for.
     SETTLE_SECONDS = 1.0
+    # Seconds before a failed checkpoint is tried again, doubling up to the
+    # second number while it keeps failing.
+    SYNC_RETRY = (0.5, 30.0)
 
     def __init__(
         self,
@@ -542,6 +581,9 @@ class SqliteShotHistory(ShotHistory):
         # (None, "last_dose" / "last_bean") -> the value before. Kept until
         # the edit is written or dropped; the writer undoes a dropped one.
         self._edits: dict[int, dict] = {}
+        # The last generation committed while its checkpoint failed, until
+        # a checkpoint works. Under _cv; only the writer changes it.
+        self._unsynced: Optional[int] = None
         # The last bag usage read, served while the database cannot be read.
         self._last_usage: tuple = ({}, None)
         super().__init__(
@@ -677,14 +719,17 @@ class SqliteShotHistory(ShotHistory):
                 fresh[shot["id"]] = self._derive(shot, held[shot["id"]])
             else:
                 stored.append(shot)
-        for chunk in _chunks(stored):
-            curves = self._read_curves([shot["id"] for shot in chunk])
-            for shot in chunk:
-                fresh[shot["id"]] = self._derive(shot, curves.get(shot["id"], []))
-        if fresh:
-            with self._lock:
-                self._derived.update(fresh)
-            known.update(fresh)
+        try:
+            for chunk in _chunks(stored):
+                curves = self._read_curves([shot["id"] for shot in chunk])
+                for shot in chunk:
+                    fresh[shot["id"]] = self._derive(shot, curves.get(shot["id"], []))
+        finally:
+            # Kept even when a later chunk cannot be read.
+            if fresh:
+                with self._lock:
+                    self._derived.update(fresh)
+        known.update(fresh)
         return known
 
     def _present(self, shot: dict, derived: dict, samples: Optional[list]) -> dict:
@@ -890,18 +935,19 @@ class SqliteShotHistory(ShotHistory):
                 for shot in self._shots
                 if _local_day(shot.get("started_at", "")) == stamp
             ]
-            known = {
-                shot["id"]: self._derived[shot["id"]]
-                for shot in picked
-                if shot["id"] in self._derived
-            }
         try:
             derived = self._derive_all(picked)
         except sqlite3.Error as error:
-            # The flags already worked out still count. Only a shot whose
-            # curve could not be read is counted as reliable.
+            # The flags already worked out still count, those of the curves
+            # read before the error included. Only a shot whose curve could
+            # not be read is counted as reliable.
             print(f"Could not read today's curves from {self.state_path}: {error}")
-            derived = known
+            with self._lock:
+                derived = {
+                    shot["id"]: self._derived[shot["id"]]
+                    for shot in picked
+                    if shot["id"] in self._derived
+                }
         reliable = omitted = 0.0
         for shot in picked:
             volume = float(shot["ml"])
@@ -1038,6 +1084,10 @@ class SqliteShotHistory(ShotHistory):
             dropped = generation in self._dropped
         if dropped:
             raise ShotSaveError(f"Could not save shot {shot_id} to {self.state_path}")
+        with self._lock:
+            # As it is now: another edit of this shot that was dropped while
+            # this one waited has been undone in the live record since.
+            picked = dict(self._index.get(shot_id, picked))
         if derived is None:
             derived = self._derive(picked, samples)
             with self._lock:
@@ -1114,15 +1164,27 @@ class SqliteShotHistory(ShotHistory):
                 del self._curves[shot_id]
 
     def wait_until_saved(self, shot_id: int, timeout: float) -> str:
-        """As :meth:`ShotHistory.wait_until_saved`, with dropped writes failed."""
+        """As :meth:`ShotHistory.wait_until_saved`, with dropped writes
+        failed, and a commit whose checkpoint failed pending until the
+        writer's next try of it works."""
         with self._lock:
             needed = self._queued_in.get(shot_id)
-        status = super().wait_until_saved(shot_id, timeout)
-        if needed is not None:
-            with self._cv:
+        if needed is None or not self.state_path:
+            return "saved"
+        deadline = time.monotonic() + timeout
+        with self._cv:
+            while True:
                 if needed in self._dropped:
                     return "failed"
-        return status
+                if self._saved >= needed:
+                    return "saved"
+                syncing = self._unsynced is not None and self._unsynced >= needed
+                if self._written >= self._generation and not syncing:
+                    return "failed"
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    return "pending"
+                self._cv.wait(remaining)
 
     def close(self) -> None:
         """Flush, stop the writer, and close the database.
@@ -1167,46 +1229,82 @@ class SqliteShotHistory(ShotHistory):
                 self.database.close()
 
     def _write_batches(self) -> None:
+        delay = self.SYNC_RETRY[0]
         while True:
-            with self._cv:
-                while not self._stop and not self._has_new_ops():
+            batch = self._next_batch(delay)
+            if batch is None:
+                return
+            if not batch:
+                # Only the checkpoint is run again; the commits stand.
+                if self._retry_sync():
+                    delay = self.SYNC_RETRY[0]
+                else:
+                    delay = min(delay * 2, self.SYNC_RETRY[1])
+                continue
+            delay = self.SYNC_RETRY[0]
+            self._write_batch(batch)
+
+    def _next_batch(self, delay: float) -> Optional[list]:
+        """The ops to write, ``[]`` when a failed checkpoint is due to be
+        tried again, or None to stop."""
+        with self._cv:
+            due = False
+            while not self._stop and not self._has_new_ops() and not due:
+                if self._unsynced is None:
                     self._cv.wait()
-                if not self._has_new_ops():
-                    return
-                batch = list(self._ops)
-            done = durable = None
-            dropped = []
-            for generation, op in batch:
-                try:
-                    with self.database.transaction() as connection:
-                        op(connection)
-                except _PERMANENT as error:
-                    print(f"Dropping a shot history write that cannot succeed: {error}")
-                    dropped.append(generation)
-                    # Before anyone hears of the drop, waiting or not.
-                    self._undo_dropped_edit(generation)
-                except Exception as error:
-                    # Anything: a dead writer would leave every later shot
-                    # unsaved and every flush() timing out.
-                    print(f"Could not save shot history to {self.state_path}: {error}")
-                    break
-                done = generation
-                if self.database.synced:
-                    # This commit and every one before it are on disk.
-                    durable = generation
+                else:
+                    due = not self._cv.wait(delay)
+            if self._has_new_ops():
+                return list(self._ops)
+            return [] if due else None
+
+    def _retry_sync(self) -> bool:
+        with self._cv:
+            unsynced = self._unsynced
+        if unsynced is None or not self.database.sync():
+            return False
+        with self._cv:
+            self._saved = max(self._saved, unsynced)
+            self._unsynced = None
+            self._cv.notify_all()
+        return True
+
+    def _write_batch(self, batch: list) -> None:
+        done = durable = None
+        dropped = []
+        for generation, op in batch:
+            try:
+                with self.database.transaction() as connection:
+                    op(connection)
+            except _PERMANENT as error:
+                print(f"Dropping a shot history write that cannot succeed: {error}")
+                dropped.append(generation)
+                # Before anyone hears of the drop, waiting or not.
+                self._undo_dropped_edit(generation)
+            except Exception as error:
+                # Anything: a dead writer would leave every later shot
+                # unsaved and every flush() timing out.
+                print(f"Could not save shot history to {self.state_path}: {error}")
+                break
+            done = generation
+            if self.database.synced:
+                # This commit and every one before it are on disk.
+                durable = generation
+        if done is not None:
+            with self._lock:
+                for generation in [key for key in self._edits if key <= done]:
+                    del self._edits[generation]
+        with self._cv:
             if done is not None:
-                with self._lock:
-                    for generation in [key for key in self._edits if key <= done]:
-                        del self._edits[generation]
-            with self._cv:
-                if done is not None:
-                    # Written: never run again, even while not yet synced.
-                    self._ops = [item for item in self._ops if item[0] > done]
-                if durable is not None:
-                    self._saved = durable
-                self._dropped.update(dropped)
-                self._written = batch[-1][0]
-                self._cv.notify_all()
+                # Written: never run again, even while not yet synced.
+                self._ops = [item for item in self._ops if item[0] > done]
+                # Not synced yet: the checkpoint alone is tried again.
+                self._unsynced = None if durable == done else done
+            if durable is not None:
+                self._saved = durable
+            self._dropped.update(dropped)
+            self._written = batch[-1][0]
+            self._cv.notify_all()
 
     def _has_new_ops(self) -> bool:
         # Ops at or before _written were tried and failed: they wait for a

@@ -124,15 +124,66 @@ printf 'keep-note-\x02\n' | sudo -u keily tee /home/keily/.baristaos/shots/note.
 printf 'keep-refs-\x03\n' | sudo -u keily tee /home/keily/.baristaos/reference_shots.json >/dev/null
 printf 'keep-beans-\x04\n' | sudo -u keily tee /home/keily/.baristaos/beans.json >/dev/null
 printf 'keep-beans-bak-\x05\n' | sudo -u keily tee /home/keily/.baristaos/beans.json.bak >/dev/null
+# The Visualizer account. baristaos/visualizer.py writes it with mode 0600.
+printf 'keep-visualizer-\x06\n' | sudo -u keily tee /home/keily/.baristaos/visualizer.json >/dev/null
+sudo -u keily chmod 0600 /home/keily/.baristaos/visualizer.json
 
+# Each check names the file and the property that differs.
+expect_content() {
+  local when="$1" path="$2" expected="$3"
+  if [[ ! -f "${path}" ]]; then
+    printf 'ci_install: %s: %s is missing\n' "${when}" "${path}" >&2
+    exit 1
+  fi
+  if ! cmp -s <(printf '%b' "${expected}") "${path}"; then
+    printf 'ci_install: %s: the content of %s changed\n' "${when}" "${path}" >&2
+    exit 1
+  fi
+}
+
+expect_stat() {
+  local when="$1" path="$2" property="$3" expected="$4" format actual
+  case "${property}" in
+    mode) format=%a ;;
+    owner) format=%U ;;
+    *)
+      printf 'ci_install: unknown property %s\n' "${property}" >&2
+      exit 1
+      ;;
+  esac
+  if [[ ! -e "${path}" ]]; then
+    printf 'ci_install: %s: %s is missing\n' "${when}" "${path}" >&2
+    exit 1
+  fi
+  actual="$(stat -c "${format}" "${path}")"
+  if [[ "${actual}" != "${expected}" ]]; then
+    printf 'ci_install: %s: the %s of %s is %s, expected %s\n' \
+      "${when}" "${property}" "${path}" "${actual}" "${expected}" >&2
+    exit 1
+  fi
+}
+
+# The planted file starts with the mode and owner checked after the reinstall.
+expect_stat 'before the reinstall' /home/keily/.baristaos/visualizer.json mode 600
+expect_stat 'before the reinstall' /home/keily/.baristaos/visualizer.json owner keily
+
+# A missing file is listed, not a sha256sum error, so the diff below names it.
 hash_files() {
-  sha256sum \
+  local path
+  for path in \
     /home/keily/.baristaos/flow.json \
     /home/keily/.baristaos/shot_history.json \
     /home/keily/.baristaos/shots/note.json \
     /home/keily/.baristaos/reference_shots.json \
     /home/keily/.baristaos/beans.json \
-    /home/keily/.baristaos/beans.json.bak
+    /home/keily/.baristaos/beans.json.bak \
+    /home/keily/.baristaos/visualizer.json; do
+    if [[ -f "${path}" ]]; then
+      sha256sum "${path}"
+    else
+      printf 'missing  %s\n' "${path}"
+    fi
+  done
 }
 
 mkdir -p /root/.smart_espresso
@@ -142,17 +193,21 @@ before="$(hash_files)"
 bash "${install_sh}" 2>&1 | tee /logs/reinstall.log
 after="$(hash_files)"
 if [[ "${before}" != "${after}" ]]; then
-  printf 'ci_install: reinstall changed saved files\n' >&2
-  printf 'before:\n%s\nafter:\n%s\n' "${before}" "${after}" >&2
+  printf 'ci_install: after the reinstall: the content of saved files changed (< before, > after):\n' >&2
+  diff <(printf '%s\n' "${before}") <(printf '%s\n' "${after}") >&2 || true
   exit 1
 fi
 grep -q 'Keeping existing /home/keily/.baristaos/flow.json' /logs/reinstall.log
-cmp -s <(printf 'keep-flow-\x00\xff\n') /home/keily/.baristaos/flow.json
-cmp -s <(printf 'keep-shots-\x01\n') /home/keily/.baristaos/shot_history.json
-cmp -s <(printf 'keep-note-\x02\n') /home/keily/.baristaos/shots/note.json
-cmp -s <(printf 'keep-refs-\x03\n') /home/keily/.baristaos/reference_shots.json
-cmp -s <(printf 'keep-beans-\x04\n') /home/keily/.baristaos/beans.json
-cmp -s <(printf 'keep-beans-bak-\x05\n') /home/keily/.baristaos/beans.json.bak
+after_reinstall='after the reinstall'
+expect_content "${after_reinstall}" /home/keily/.baristaos/flow.json 'keep-flow-\x00\xff\n'
+expect_content "${after_reinstall}" /home/keily/.baristaos/shot_history.json 'keep-shots-\x01\n'
+expect_content "${after_reinstall}" /home/keily/.baristaos/shots/note.json 'keep-note-\x02\n'
+expect_content "${after_reinstall}" /home/keily/.baristaos/reference_shots.json 'keep-refs-\x03\n'
+expect_content "${after_reinstall}" /home/keily/.baristaos/beans.json 'keep-beans-\x04\n'
+expect_content "${after_reinstall}" /home/keily/.baristaos/beans.json.bak 'keep-beans-bak-\x05\n'
+expect_content "${after_reinstall}" /home/keily/.baristaos/visualizer.json 'keep-visualizer-\x06\n'
+expect_stat "${after_reinstall}" /home/keily/.baristaos/visualizer.json mode 600
+expect_stat "${after_reinstall}" /home/keily/.baristaos/visualizer.json owner keily
 
 grep -q 'User=keily' /etc/systemd/system/baristaos.service
 systemd-analyze verify /etc/systemd/system/baristaos.service

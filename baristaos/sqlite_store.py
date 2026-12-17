@@ -1015,10 +1015,13 @@ class SqliteShotHistory(ShotHistory):
             except TimeoutError:
                 # Still queued: kept, as a shot that may yet be written.
                 pass
-        with self._cv:
-            dropped = set(self._dropped)
-            waiting = {generation for generation, _ in self._ops}
         with self._lock:
+            # Read under the index's lock: a shot is kept and its insert
+            # queued in one hold of it, so a shot in the index has its
+            # insert waiting, dropped or written.
+            with self._cv:
+                dropped = set(self._dropped)
+                waiting = {generation for generation, _ in self._ops}
             pending = sorted(
                 shot_id for shot_id in wanted if self._queued_in.get(shot_id) in waiting
             )

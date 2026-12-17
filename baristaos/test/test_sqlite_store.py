@@ -1275,6 +1275,41 @@ class TestWrites(Scratch):
         self.assertEqual(client.get("/api/reference-shots").get_json()["default"], 1)
         self.assertEqual(self.rows("SELECT default_id FROM reference_settings"), [(1,)])
 
+    def test_a_shot_kept_while_its_bean_is_looked_up_takes_no_reference(self):
+        database = self.database()
+        history = self.sqlite_history(database)
+        references = SqliteReferenceShots(database)
+        record(history)
+        references.set(1, None)
+        client = self.server(history, references=references).app.test_client()
+        self.refuse_inserts()
+        entered, release = self.hold_writer(database)
+        caller = threading.current_thread()
+        late = {}
+
+        class Ops(list):
+            def __iter__(ops):
+                if threading.current_thread() is caller and not late:
+                    # Shot 2 is kept while the route reads the queue.
+                    late["worker"], _ = self.in_thread(
+                        record, history, None, 27.0, 36.0, False
+                    )
+                    late["worker"].join(0.5)
+                return super().__iter__()
+
+        with history._cv:
+            history._ops = Ops(history._ops)
+        answer = client.post(
+            "/api/shots/2/reference", headers={"X-Espresso-Dashboard": "1"}
+        )
+        self.assertIn(answer.status_code, (404, 503))
+        late["worker"].join(5.0)
+        self.assertTrue(entered.wait(5.0))
+        release.set()
+        self.assertEqual(history.wait_until_saved(2, 5.0), "failed")
+        self.assertEqual(client.get("/api/reference-shots").get_json()["default"], 1)
+        self.assertEqual(self.rows("SELECT default_id FROM reference_settings"), [(1,)])
+
     def test_a_checkpoint_that_worked_counts_when_the_next_one_fails(self):
         database = self.database()
         history = self.sqlite_history(database)

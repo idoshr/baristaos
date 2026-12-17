@@ -760,9 +760,11 @@ pressure (bar), this shot minus the reference. The yield difference is
 `?` when either volume is suspect. A shot with no reference for its bean
 is compared with the default reference.
 
-While a shot runs, the Now view shows the reference for the last bean
-saved, or the default, behind the live pressure curve. **Reference during
-a shot** in Settings turns that off.
+While a shot runs, the Now view shows the reference for the bean bag in
+use, or the default when that bean has none, behind the live pressure
+curve. A switch to another bag changes it on the next status update. With
+no bag in use, it is the reference for the last bean saved, or the
+default. **Reference during a shot** in Settings turns that off.
 
 References live outside the shot records, in `REFERENCE_SHOTS_STATE`
 (default `~/.baristaos/reference_shots.json`), written the same way as the
@@ -796,7 +798,9 @@ the bag they were made with.
 
 Each new shot is linked to the bag in use through `bean_bag_id` on the
 shot. When you edit that shot, its bean is filled in with the bag's name,
-and its dose with the last dose you saved.
+and its dose with the last dose you saved. The default reference shot is
+the exception: it has no bean, so its bean is left empty, and saving a
+note or a rating keeps it the default.
 
 How much is left is worked out from the shots every time it is shown: the
 bag's weight minus the doses its shots carry now. Saving a dose later, or

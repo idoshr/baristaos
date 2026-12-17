@@ -473,6 +473,40 @@ class TestReferenceRoutes(unittest.TestCase):
             {"beans": {}, "default": 79, "live_overlay": True},
         )
 
+    def test_a_note_and_rating_on_the_default_reference_keep_it_the_default(self):
+        # 79 has no bean. The shot form leaves its bean field empty and the
+        # bean out of the save. An explicit blank, as a page from before this
+        # change sends, keeps it the default too.
+        self.client.post("/api/shots/79/reference", headers=HEADER)
+        for body in (
+            {"note": "Syrupy", "rating": 4},
+            {"bean": "", "note": "Syrupy", "rating": 4},
+        ):
+            saved = self.client.post("/api/shots/79", json=body, headers=HEADER)
+            self.assertEqual(saved.status_code, 200)
+            shot = saved.get_json()
+            self.assertNotIn("bean", shot)
+            self.assertEqual((shot["note"], shot["rating"]), ("Syrupy", 4))
+            self.assertEqual(
+                self.client.get("/api/reference-shots").get_json()["default"], 79
+            )
+            status = self.client.get("/api/status").get_json()
+            self.assertEqual(status["shots"]["references"]["default"], 79)
+
+    def test_a_save_without_a_bean_keeps_one_another_screen_set(self):
+        # One screen opens 79's form while it has no bean. Another gives 79
+        # a bean and makes it that bean's reference. The first saves a note:
+        # it sends no bean, so the bean and its reference stay.
+        self.client.post("/api/shots/79", json={"bean": "Kenya"}, headers=HEADER)
+        self.client.post("/api/shots/79/reference", headers=HEADER)
+        saved = self.client.post(
+            "/api/shots/79", json={"note": "Syrupy"}, headers=HEADER
+        )
+        self.assertEqual(saved.get_json()["bean"], "Kenya")
+        self.assertEqual(
+            self.client.get("/api/reference-shots").get_json()["beans"], {"kenya": 79}
+        )
+
     def test_the_shot_records_are_not_touched(self):
         self.client.post("/api/shots/76/reference", headers=HEADER)
         self.client.post(

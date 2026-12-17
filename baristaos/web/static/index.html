@@ -3677,7 +3677,7 @@ function shotField(labelText, name, type, value, attrs) {
 
 function openShotForm(detail, shot) {
   const defaults = DashboardLogic.shotFormDefaults(
-    shot, shotMemory, { active: activeBag, names: beanNames }
+    shot, shotMemory, { active: activeBag, names: beanNames }, references
   );
   const form = document.createElement('form');
   form.className = 'shot-form';
@@ -3751,11 +3751,16 @@ async function saveShotDetails(detail, shot, form) {
   }
   const body = {
     dose: dose,
-    bean: form.elements.bean.value,
     grind: form.elements.grind.value,
     note: form.elements.note.value,
     rating: ratingRaw ? Number(ratingRaw) : null,
   };
+  // A blank bean on a shot that had none when the form opened is left out.
+  // There is nothing to remove, and another screen may have given the shot
+  // a bean since: a blank would take it away, and its reference with it.
+  const bean = form.elements.bean.value;
+  const hadBean = typeof shot.bean === 'string' && shot.bean.trim() !== '';
+  if (hadBean || bean.trim()) body.bean = bean;
   try {
     const res = await fetch(`/api/shots/${encodeURIComponent(shot.id)}`, {
       method: 'POST',
@@ -4918,8 +4923,18 @@ function repaintHeroCurve() {
   if (!heroRefreshing) paintHeroCurve(machineState, heroShotActive);
 }
 
+// The reference for the active bag's name, else for the last bean saved.
+// render() updates activeBag before refreshHeroCurve() asks, so a bag
+// switch moves it on the next status poll. syncLiveReference and
+// paintHeroCurve both ask here, so they never pick different shots.
+function wantedLiveReference() {
+  return DashboardLogic.liveReferenceId(
+    references, shotMemory.last_bean, activeBag ? activeBag.name : null
+  );
+}
+
 function syncLiveReference() {
-  const wanted = DashboardLogic.liveReferenceId(references, shotMemory.last_bean);
+  const wanted = wantedLiveReference();
   if (wanted !== liveRef.id) {
     liveRef = {
       id: wanted, samples: [], done: wanted == null, loading: false, failures: 0, retryAt: 0,
@@ -4976,7 +4991,7 @@ function paintHeroCurve(machine, shotActive) {
     guide.setAttribute('y2', String(figure.guideY));
   }
   // Only behind a running shot, and only the reference the setting allows.
-  const wanted = DashboardLogic.liveReferenceId(references, shotMemory.last_bean);
+  const wanted = wantedLiveReference();
   const refLine = slot.source === 'live' && wanted != null && wanted === liveRef.id
     ? DashboardLogic.heroReferenceLine(liveRef.samples)
     : '';

@@ -337,11 +337,11 @@ class Database:
         self._write_lock = threading.Lock()
         self._read_lock = threading.Lock()
         self._closed = False
-        # False while a commit's checkpoint has failed: its rows are there,
-        # but not known to be on disk until a later checkpoint works.
+        # False while a checkpoint has failed: the rows are there, but not
+        # known to be on disk until a later checkpoint works.
         self._synced = True
-        # Called when a commit's checkpoint fails, whichever store made it.
-        self._on_unsynced: list[Callable[[], None]] = []
+        # Called after each commit's checkpoint, whichever store made it.
+        self._on_checkpoint: list[Callable[[], None]] = []
         writer = None
         reader = None
         try:
@@ -350,6 +350,10 @@ class Database:
             _create_private(self.real_path)
             writer = self._connect()
             self._prepare(writer)
+            # Rows a run before this one committed may still be only in an
+            # unsynced WAL: one whose checkpoint failed and then stopped.
+            # They count as on disk once this works.
+            self._synced = self._checkpoint(writer)
             reader = self._connect()
             self.secure_files()
         except (OSError, sqlite3.Error) as error:
@@ -531,8 +535,10 @@ class Database:
         cut could take it. The checkpoint waits for reads that began before
         the commit, so it copies every frame. When it fails or cannot finish,
         the commit stands and :attr:`synced` is False until a later one, or
-        :meth:`sync`, works. Each callback given to :meth:`when_unsynced` is
-        called then, so the shot writer tries it again.
+        :meth:`sync`, works. Each callback given to :meth:`when_checkpointed`
+        is called after the checkpoint, worked or not: the shot writer tries
+        a failed one again, and counts its own commits on disk once any
+        store's checkpoint has worked.
         """
         with self._write_lock:
             connection = self._writer
@@ -547,14 +553,13 @@ class Database:
                     except sqlite3.Error as error:
                         print(f"Could not roll back {self.path}: {error}")
                 raise
-            self._synced = synced = self._checkpoint(connection)
-        if not synced:
-            for wake in list(self._on_unsynced):
-                wake()
+            self._synced = self._checkpoint(connection)
+        for wake in list(self._on_checkpoint):
+            wake()
 
-    def when_unsynced(self, wake: Callable[[], None]) -> None:
-        """Call ``wake`` after each commit whose checkpoint failed."""
-        self._on_unsynced.append(wake)
+    def when_checkpointed(self, wake: Callable[[], None]) -> None:
+        """Call ``wake`` after each commit's checkpoint, worked or not."""
+        self._on_checkpoint.append(wake)
 
     def sync(self) -> bool:
         """Run the checkpoint again, after one failed. True once it worked."""
@@ -709,9 +714,17 @@ class SqliteShotHistory(ShotHistory):
             simulated=simulated,
             channeling=channeling,
         )
+        # Shots read from a WAL the opening checkpoint could not sync are
+        # not on disk yet: they wait for the writer's next try, as a commit
+        # whose checkpoint failed does.
+        if not database.synced:
+            with self._cv:
+                self._saved = -1
+                self._unsynced = 0
         # The references and bags commit here too: a checkpoint one of them
-        # could not finish is tried again by this writer as well.
-        database.when_unsynced(self._wake_writer)
+        # could not finish is tried again by this writer, and one that
+        # worked syncs this writer's commits as well.
+        database.when_checkpointed(self._wake_writer)
 
     def _wake_writer(self) -> None:
         with self._cv:
@@ -943,9 +956,24 @@ class SqliteShotHistory(ShotHistory):
 
         A reference whose shot is stored stays, whether or not that shot's
         curve is in memory. Only an id the database does not hold is left
-        out, and so is one too large for any row.
+        out, and so is one too large for any row. A shot whose insert is
+        still queued is waited for a moment, as totals are, and one whose
+        insert was refused is left out: it is in memory only, for download,
+        and would be gone after a restart, with any reference made to it.
         """
         wanted = set(shot_ids)
+        with self._lock:
+            queued = [
+                self._queued_in[shot_id] for shot_id in wanted & set(self._queued_in)
+            ]
+        if queued:
+            try:
+                self.flush(timeout=self.SETTLE_SECONDS, through=max(queued))
+            except TimeoutError:
+                # Still queued: kept, as a shot that may yet be written.
+                pass
+        with self._cv:
+            dropped = set(self._dropped)
         with self._lock:
             # As written: a bean edit not written yet may still be dropped,
             # and a reference cleared for it would not come back.
@@ -955,6 +983,7 @@ class SqliteShotHistory(ShotHistory):
                 ).get("bean")
                 for shot_id in wanted
                 if shot_id in self._index
+                and self._queued_in.get(shot_id) not in dropped
             }
         rest = sorted(
             shot_id for shot_id in wanted if shot_id not in found and _storable(shot_id)
@@ -1331,11 +1360,13 @@ class SqliteShotHistory(ShotHistory):
     def wait_until_saved(self, shot_id: int, timeout: float) -> str:
         """As :meth:`ShotHistory.wait_until_saved`, with dropped writes
         failed, and a commit whose checkpoint failed pending until the
-        writer's next try of it works."""
-        with self._lock:
-            needed = self._queued_in.get(shot_id)
-        if needed is None or not self.state_path:
+        writer's next try of it works. A shot read at start is saved once
+        the database's opening checkpoint, or a later one, has worked."""
+        if not self.state_path:
             return "saved"
+        with self._lock:
+            # A shot read at start needs the opening checkpoint, generation 0.
+            needed = self._queued_in.get(shot_id, 0)
         deadline = time.monotonic() + timeout
         with self._cv:
             while True:
@@ -1417,6 +1448,10 @@ class SqliteShotHistory(ShotHistory):
             while not self._stop and not self._has_new_ops() and not due:
                 if self._unsynced is None and self.database.synced:
                     self._cv.wait()
+                elif self.database.synced:
+                    # Another store's checkpoint worked since: every commit
+                    # is in. One more confirms it at once.
+                    due = True
                 else:
                     due = not self._cv.wait(delay)
             if self._has_new_ops():

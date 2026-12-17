@@ -62,6 +62,36 @@ main.build_analog_devices = _none
 main.build_digital_sensors = _none
 """
 
+# Dashboards on their own folders under HOME, and a check that one is
+# refused with an error that says why.
+_FOLDERS = """
+import os
+from baristaos.state_home import expand_state_path
+
+
+def folder(name, **settings):
+    os.makedirs(expand_state_path(f"~/{name}"), exist_ok=True)
+    environ = {
+        "MACHINE_PROFILE_STATE": f"~/{name}/profile.json",
+        "WATER_TANK_STATE": f"~/{name}/tank.json",
+        "SHOT_HISTORY_STATE": f"~/{name}/shots.json",
+        "REFERENCE_SHOTS_STATE": f"~/{name}/refs.json",
+        "BEAN_BAGS_STATE": f"~/{name}/beans.json",
+        "VISUALIZER_STATE": f"~/{name}/visualizer.json",
+    }
+    environ.update(settings)
+    return environ
+
+
+def refused(environ, words):
+    try:
+        main.build_from_env(sim=True, environ=environ)
+    except ValueError as error:
+        assert words in str(error), error
+    else:
+        raise AssertionError(f"not refused: {environ}")
+"""
+
 # Stop ``BaristaOS.run`` before it starts sensors or the web server.
 _NO_RUN = """
 from baristaos.app import BaristaOS
@@ -1172,6 +1202,61 @@ print("account-file-ok")
         result = self._run(script, backend=None)
         self.assertIn("account-file-ok", result.stdout)
 
+    def test_an_open_sqlite_dashboards_json_files_stay_kept(self):
+        script = (
+            _NO_SENSORS
+            + _FOLDERS
+            + """
+kept = '{"version": 1, "beans": {}, "default": 7}'
+# A keeps its JSON bags where a later database's -shm would be.
+environ = folder("a", BEAN_BAGS_STATE="~/f/sim_baristaos.db-shm")
+with open(expand_state_path("~/a/refs.json"), "w") as handle:
+    handle.write(kept)
+_, _, _, serve, _ = main.build_from_env(sim=True, environ=environ)
+assert serve is not None
+words = "keeps for going back"
+# Removing this account would delete A's references.
+refused(folder("b", VISUALIZER_STATE="~/a/refs.json"), words)
+# A JSON store, or a tank, would write over them, or over their .bak.
+refused(folder("c", STORAGE_BACKEND="json", BEAN_BAGS_STATE="~/a/refs.json.bak"), words)
+refused(folder("d", WATER_TANK_STATE="~/a/shots.json"), words)
+# This database's -shm would be A's JSON bags.
+refused(folder("f"), words)
+# Another SQLite dashboard may keep the same file: neither writes it.
+_, _, _, other, _ = main.build_from_env(
+    sim=True, environ=folder("e", REFERENCE_SHOTS_STATE="~/a/refs.json")
+)
+assert other is not None and other is not serve
+with open(expand_state_path("~/a/refs.json")) as handle:
+    assert handle.read() == kept
+for name in "bcdf":
+    assert not os.path.exists(expand_state_path(f"~/{name}/sim_baristaos.db")), name
+print("kept-ok")
+"""
+        )
+        result = self._run(script, backend=None)
+        self.assertIn("kept-ok", result.stdout, result.stderr)
+
+    def test_a_sqlite_dashboard_keeps_no_file_an_open_one_writes(self):
+        script = (
+            _NO_SENSORS
+            + _FOLDERS
+            + """
+_, _, _, serve, _ = main.build_from_env(
+    sim=True, environ=folder("b", STORAGE_BACKEND="json")
+)
+assert serve is not None
+words = "state or Visualizer file of an open dashboard"
+refused(folder("a", REFERENCE_SHOTS_STATE="~/b/visualizer.json"), words)
+refused(folder("c", BEAN_BAGS_STATE="~/b/refs.json"), words)
+for name in "ac":
+    assert not os.path.exists(expand_state_path(f"~/{name}/sim_baristaos.db")), name
+print("writers-ok")
+"""
+        )
+        result = self._run(script, backend=None)
+        self.assertIn("writers-ok", result.stdout, result.stderr)
+
     def test_a_failed_headless_start_closes_what_it_opened(self):
         script = """
 import main
@@ -1179,7 +1264,26 @@ from baristaos.sqlite_store import StorageError
 
 opened = []
 tanks = []
+sensors = []
+stopped = []
 open_history = main.open_shot_history
+build = main.build_from_env
+
+def spy_build(*args, **kwargs):
+    built = build(*args, **kwargs)
+    devices, digital = built[0], built[1]
+    for sensor in (*devices, *digital):
+        stop = getattr(sensor, "stop", None)
+        if stop is None:
+            continue
+        sensors.append(sensor)
+
+        def spy_stop(stop=stop, sensor=sensor):
+            stopped.append(sensor)
+            stop()
+
+        sensor.stop = spy_stop
+    return built
 
 def spy(*args, **kwargs):
     history = open_history(*args, **kwargs)
@@ -1197,6 +1301,7 @@ def unreadable_bags(history, sim):
 main.open_shot_history = spy
 main.WaterTank = Tank
 main._link_saved_bag = unreadable_bags
+main.build_from_env = spy_build
 try:
     main.main(["--sim"])
 except StorageError:
@@ -1206,6 +1311,8 @@ else:
 assert len(opened) == 1, opened
 assert opened[0].closed and opened[0].database.closed
 assert len(tanks) == 1 and tanks[0].closed
+# The sampler threads already ran: they are stopped too.
+assert sensors and stopped == sensors[::-1], (sensors, stopped)
 print("cleanup-ok")
 """
         result = self._run(script, backend=None, WEB_ENABLE="false")

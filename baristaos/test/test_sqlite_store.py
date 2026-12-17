@@ -389,13 +389,31 @@ class TestSchema(Scratch):
         self.assertEqual(self.rows("PRAGMA application_id"), [(APPLICATION_ID,)])
 
     def test_our_mark_still_in_the_wal_is_found(self):
-        # A first start cut off before its tables reached the file itself.
-        database = Database(self.path)
+        # A first start cut off before its tables reached the file itself:
+        # before its opening checkpoint.
+        with mock.patch.object(Database, "_checkpoint", return_value=False):
+            database = Database(self.path)
         saved = self.keep_as_left(database.close)
         marked = int.from_bytes(saved[""][68:72], "big", signed=True)
         self.assertNotEqual(marked, APPLICATION_ID)
         self.database()
         self.assertEqual(self.rows("PRAGMA application_id"), [(APPLICATION_ID,)])
+
+    def test_the_opening_checkpoint_syncs_what_a_stopped_run_left(self):
+        # Committed while the checkpoint failed, and then the run stopped.
+        with mock.patch.object(Database, "_checkpoint", return_value=False):
+            database = Database(self.path)
+        saved = self.keep_as_left(database.close)
+        self.assertNotEqual(
+            int.from_bytes(saved[""][68:72], "big", signed=True), APPLICATION_ID
+        )
+        database = self.database()
+        self.assertTrue(database.synced)
+        with open(self.path, "rb") as handle:
+            header = handle.read(100)
+        self.assertEqual(
+            int.from_bytes(header[68:72], "big", signed=True), APPLICATION_ID
+        )
 
     def test_a_database_made_before_the_mark_is_marked_and_kept(self):
         database = self.database()
@@ -1149,6 +1167,89 @@ class TestWrites(Scratch):
             time.sleep(0.01)
         self.assertTrue(database.synced)
         self.assertEqual(self.rows("SELECT default_id FROM reference_settings"), [(1,)])
+
+    def test_a_shot_read_before_its_checkpoint_worked_is_not_saved_yet(self):
+        history = self.sqlite_history()
+        record(history)
+        history.close()
+        real = Database._checkpoint
+        working = threading.Event()
+
+        def checkpoint(database, connection):
+            return real(database, connection) if working.is_set() else False
+
+        with mock.patch.object(Database, "_checkpoint", checkpoint):
+            with mock.patch.object(SqliteShotHistory, "SYNC_RETRY", (0.05, 0.1)):
+                history = self.sqlite_history()
+            self.assertFalse(history.database.synced)
+            self.assertEqual(history.wait_until_saved(1, 0.2), "pending")
+            working.set()
+            self.assertEqual(history.wait_until_saved(1, 5.0), "saved")
+        self.assertTrue(history.database.synced)
+
+    def test_a_reference_checkpoint_that_worked_saves_a_waiting_shot(self):
+        database = self.database()
+        history = self.sqlite_history(database)
+        # The shot writer would not try again for a long while.
+        history.SYNC_RETRY = (30.0, 30.0)
+        references = SqliteReferenceShots(database)
+        real = Database._checkpoint
+        working = threading.Event()
+
+        def checkpoint(database, connection):
+            return real(database, connection) if working.is_set() else False
+
+        with mock.patch.object(Database, "_checkpoint", checkpoint):
+            record(history)
+            self.assertEqual(history.wait_until_saved(1, 0.2), "pending")
+            working.set()
+            references.set(1, None)
+            started = time.monotonic()
+            self.assertEqual(history.wait_until_saved(1, 5.0), "saved")
+            self.assertLess(time.monotonic() - started, 2.0)
+
+    def refuse_inserts(self):
+        def refusing(row, next_id):
+            def op(connection):
+                raise sqlite3.IntegrityError("refused")
+
+            return op
+
+        patcher = mock.patch.object(sqlite_store, "_insert_shot", refusing)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_a_refused_shot_takes_no_reference(self):
+        database = self.database()
+        history = self.sqlite_history(database)
+        references = SqliteReferenceShots(database)
+        record(history)
+        references.set(1, None)
+        self.refuse_inserts()
+        record(history)
+        self.assertEqual(history.wait_until_saved(2, 1.0), "failed")
+        self.assertEqual(history.beans_of([1, 2]), {1: None})
+        client = self.server(history, references=references).app.test_client()
+        answer = client.post(
+            "/api/shots/2/reference", headers={"X-Espresso-Dashboard": "1"}
+        )
+        self.assertEqual(answer.status_code, 404)
+        self.assertEqual(client.get("/api/reference-shots").get_json()["default"], 1)
+        self.assertEqual(self.rows("SELECT default_id FROM reference_settings"), [(1,)])
+        # Still in memory, for download.
+        self.assertEqual(client.get("/api/shots/2").status_code, 200)
+
+    def test_a_queued_shot_is_waited_for_before_its_bean_is_given(self):
+        database = self.database()
+        history = self.sqlite_history(database)
+        self.refuse_inserts()
+        entered, release = self.hold_writer(database)
+        record(history, wait=False)
+        self.assertTrue(entered.wait(5.0))
+        worker, found = self.in_thread(history.beans_of, [1])
+        release.set()
+        worker.join(5.0)
+        self.assertEqual(found.get("value"), {})
 
     def test_a_shot_whose_curve_cannot_be_read_answers_503(self):
         database = self.database()

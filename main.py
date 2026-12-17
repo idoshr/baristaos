@@ -237,6 +237,12 @@ def _check_database_file(own: FrozenSet[str], path: str) -> None:
                 f"The database {_state_file(path)} is already open by a dashboard "
                 "on other state files"
             )
+        if names & _server_kept_names(other):
+            raise ValueError(
+                f"The database {_state_file(path)} is a JSON file an open "
+                "dashboard keeps for going back to JSON, counting its -wal and "
+                "-shm and each file's .bak"
+            )
         # Clearing that dashboard's account deletes its Visualizer file.
         if names & _state_names(other.visualizer.state_path):
             raise ValueError(
@@ -253,11 +259,25 @@ def _check_json_files(own: FrozenSet[str], path: str, json_files) -> None:
     or its ``.bak``, may be the database at ``path`` or its ``-wal`` or
     ``-shm``, or a profile, tank or calibration file (``own``): a write to
     one would replace the shots, references or bags kept there, and opening
-    the database could take one as its WAL.
+    the database could take one as its WAL. Nor may one be a file an open
+    dashboard writes, or its Visualizer file, which removing the account
+    deletes. Once this dashboard is open, ``_server_kept_names`` keeps them
+    from later ones.
     """
     database = _database_names(path)
+    # What an open dashboard writes or, removing its account, deletes.
+    taken: Set[str] = set()
+    for other in _web_servers.values():
+        if not _web_server_is_released(other):
+            taken |= _server_names(other) | _state_names(other.visualizer.state_path)
     for setting, json_path in json_files:
         names = _state_names(json_path)
+        if names & taken:
+            raise ValueError(
+                f"{setting} {_state_file(json_path)} is a state or Visualizer "
+                "file of an open dashboard, counting each file's .bak: it is "
+                "kept as it is for going back to JSON"
+            )
         if names & database:
             raise ValueError(
                 f"{setting} {_state_file(json_path)} is the database "
@@ -273,10 +293,11 @@ def _check_json_files(own: FrozenSet[str], path: str, json_files) -> None:
 
 
 def _check_open_databases(own: FrozenSet[str]) -> None:
-    """Refuse a state file that is an open dashboard's database.
+    """Refuse a state file that is an open dashboard's database, or a JSON
+    file an open SQLite dashboard keeps for going back.
 
     ``own`` is every name this machine's stores write. The ``-wal`` and
-    ``-shm`` beside a database count too.
+    ``-shm`` beside a database count too, and each kept file's ``.bak``.
     """
     for other in _web_servers.values():
         if _web_server_is_released(other):
@@ -286,6 +307,11 @@ def _check_open_databases(own: FrozenSet[str]) -> None:
                 f"A state file of this machine is the database "
                 f"{_state_file(other.shot_history.state_path)} of an open "
                 "dashboard, counting its -wal and -shm"
+            )
+        if own & _server_kept_names(other):
+            raise ValueError(
+                "A state file of this machine is a JSON file an open dashboard "
+                "keeps for going back to JSON, counting each file's .bak"
             )
 
 
@@ -356,6 +382,16 @@ def _shot_history_max(backend: str = JSON) -> int:
 
 
 _web_servers: Dict[Tuple[str, ...], StatusServer] = {}
+# The attribute on an open SQLite dashboard that holds the JSON files it
+# keeps for going back, each with its .bak. While it is open, no other
+# store, database or Visualizer file may be one of them. Two SQLite
+# dashboards may keep the same ones: neither writes them.
+_KEPT_JSON = "_kept_json_names"
+
+
+def _server_kept_names(server: StatusServer) -> FrozenSet[str]:
+    """The JSON files an open SQLite dashboard keeps, or none."""
+    return getattr(server, _KEPT_JSON, frozenset())
 
 
 def build_web_server(sim=False):
@@ -375,9 +411,11 @@ def build_web_server(sim=False):
     the database and its ``-wal`` and ``-shm`` count as state files, and so
     do the profile, tank and calibration files that must not be them. The
     reference and bean bags files are not opened, but the Visualizer file
-    may not be one of the JSON files either: they are the way back. A
-    Visualizer file is not a calibration file of this build or an earlier
-    one either. Two dashboards may share a Visualizer file: it is read on
+    may not be one of the JSON files either: they are the way back. While
+    it is open, a later dashboard's stores, database or Visualizer file may
+    not be one of them, and they may not be a file an open dashboard writes
+    or its Visualizer file. A Visualizer file is not a calibration file of
+    this build or an earlier one either. Two dashboards may share a Visualizer file: it is read on
     each use, never cached.
     Once that server's stores are closed (the app shut down), a call builds a
     new one. With SQLite that waits until its database is closed too: a
@@ -515,6 +553,8 @@ def build_web_server(sim=False):
         )
         cleanup.pop_all()
     _web_servers[key] = server
+    if db_path is not None:
+        setattr(server, _KEPT_JSON, _state_names(shot_path, reference_path, beans_path))
     return server
 
 
@@ -590,6 +630,12 @@ def _check_visualizer_file(own: FrozenSet[str], path: str) -> None:
                 f"VISUALIZER_STATE {_state_file(path)} is already open "
                 "by a dashboard on other state files, counting each file's .bak"
             )
+        # Removing the account deletes the file.
+        if names & _server_kept_names(other):
+            raise ValueError(
+                f"VISUALIZER_STATE {_state_file(path)} is a JSON file an open "
+                "dashboard keeps for going back to JSON, counting each file's .bak"
+            )
         theirs = _state_names(other.visualizer.state_path)
         if theirs & own and theirs != names:
             raise ValueError(
@@ -642,6 +688,12 @@ def _claim_calibration_files() -> None:
                     f"{variable} puts a calibration file at {_state_file(path)}, "
                     "the database of an open dashboard, counting its -wal "
                     "and -shm"
+                )
+            if _state_names(path) & _server_kept_names(other):
+                raise ValueError(
+                    f"{variable} puts a calibration file at {_state_file(path)}, "
+                    "a JSON file an open dashboard keeps for going back to "
+                    "JSON, counting each file's .bak"
                 )
     _calibration_names.update(_state_names(*(path for _, path in files)))
 
@@ -960,6 +1012,11 @@ def main(argv=None):
         # Stop the writers this run starts if a later step raises. Once the
         # app is built, its shutdown closes them.
         with ExitStack() as cleanup:
+            # The sensors sample already: stop them too, as shutdown would.
+            for sensor in (*devices, *digital):
+                stop = getattr(sensor, "stop", None)
+                if stop is not None:
+                    cleanup.callback(stop)
             if serve is None:
                 # The dashboard is off, but the machine, tank and shot log
                 # still run. Sim uses its own files so it does not clobber

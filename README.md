@@ -396,10 +396,14 @@ kept:
 - `sqlite` (the default, also when unset or empty): one database,
   `baristaos.db`, in the folder of `SHOT_HISTORY_STATE`
   (`~/.baristaos` by default). The simulator uses `sim_baristaos.db` in
-  the same folder. Every shot is kept. `SHOT_HISTORY_MAX`,
-  `REFERENCE_SHOTS_STATE` and `BEAN_BAGS_STATE` are not used. Two
-  installs whose `SHOT_HISTORY_STATE` files are in one folder share one
-  database, so give each install its own folder.
+  the same folder. Every shot is kept, and `SHOT_HISTORY_MAX` is not
+  used. `SHOT_HISTORY_STATE`, `REFERENCE_SHOTS_STATE` and
+  `BEAN_BAGS_STATE` still name the previous release's JSON files: SQLite
+  never reads or writes them, but keeps them as they are for going back.
+  Startup refuses settings that would let another file overwrite them,
+  and the empty history's note points to them. Two installs whose
+  `SHOT_HISTORY_STATE` files are in one folder share one database, so
+  give each install its own folder.
 - `json`: the previous release's files, `SHOT_HISTORY_STATE`,
   `REFERENCE_SHOTS_STATE` and `BEAN_BAGS_STATE`. The shot log still keeps
   the last 200 shots (`SHOT_HISTORY_MAX`). This fallback is kept for one
@@ -417,17 +421,26 @@ the card, and a shot is reported saved only once that has worked, so a
 saved shot survives a power cut, as it does with the JSON files. If the
 checkpoint fails, the shot is kept, the checkpoint alone is tried again
 (after half a second, then less often, up to every 30 seconds), and the
-shot counts as saved once a checkpoint works. A reference shot or bean
-bag change answers once its commit is in, as the JSON files answer once
-written; if its checkpoint fails, that checkpoint is tried again the same
-way. A profile, tank, calibration or Visualizer file that would be the
-database, or its `-wal` or `-shm`, is refused at startup, and so is a
-Visualizer file that would be one of the JSON files kept for going back.
+shot counts as saved once a checkpoint works. Opening the database runs
+a checkpoint too: shots that a run stopped after a failed checkpoint left
+only in the WAL count as saved once it, or a later try, works. A reference
+shot or bean bag change answers once its commit is in, as the JSON files
+answer once written; if its checkpoint fails, that checkpoint is tried
+again the same way. A checkpoint that works, after any store's commit,
+counts for every shot committed before it. A profile, tank, calibration
+or Visualizer file that would be the database, or its `-wal` or `-shm`, is
+refused at startup, and so is a Visualizer file that would be one of the
+JSON files kept for going back.
 So is a `SHOT_HISTORY_STATE`, `REFERENCE_SHOTS_STATE` or `BEAN_BAGS_STATE`
 file that would be the database, its `-wal` or `-shm`, or a profile, tank
 or calibration file, counting each file's `.bak`: those files are kept as
 they are for going back to JSON. Nor can the database be the Visualizer
-file of another dashboard open in the same process.
+file of another dashboard open in the same process. While a SQLite
+dashboard is open, another dashboard in the same process can't use one of
+the JSON files it keeps, or its `.bak`, as a store file, database or
+Visualizer file. Nor can it keep, as one of its own JSON files, a file an
+open dashboard writes or uses as its Visualizer file. Two SQLite dashboards
+may keep the same JSON files: neither writes them.
 BaristaOS marks its database with its own SQLite `application_id`. An
 unmarked database counts as BaristaOS's only when its tables and indexes
 are exactly BaristaOS's, as a test build of this release left them, and it
@@ -883,7 +896,14 @@ there with another bean is still cleared. New shots meanwhile get ids
 above the ones those references name, so a reference never points at a
 new shot. A database that cannot be read stops BaristaOS at start-up
 instead, and while its shots cannot be read later, the references are
-served as they are and none is cleared.
+served as they are and none is cleared. That includes a database whose
+shots can be read but whose reference or bean bag tables can't: the
+dashboard doesn't start without them, rather than start with them empty.
+`STORAGE_BACKEND=json` runs on the JSON files meanwhile, without the shots
+saved in SQLite. With SQLite, a shot whose save was refused stays in
+memory for download until a restart, but it can't become a reference:
+`POST /api/shots/<id>/reference` answers `404`. A shot still being saved
+is waited for up to a second first.
 
 ```json
 {"version": 1, "beans": {"ethiopia guji": 76}, "default": 80, "live_overlay": true}

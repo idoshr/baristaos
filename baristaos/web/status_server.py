@@ -1256,7 +1256,7 @@ _VISUALIZER_REFUSALS = {
 }
 
 
-def _shot_not_read(error):
+def _shot_not_read(error: ShotReadError) -> tuple[Response, int]:
     """Any route: a stored shot that could not be read is answered 503.
 
     Not "not found", and nothing was changed or sent on its account.

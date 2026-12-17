@@ -725,6 +725,43 @@ print("database-ok")
         self.assertFalse(self.state.exists())
         self.assertFalse((self.home / "elsewhere").exists())
 
+    def test_on_json_an_open_dashboard_does_not_skip_the_database_check(self):
+        # The calibration files are not part of what an open dashboard is
+        # reused for, so a later build that puts one on the database must
+        # be refused too, not handed the open dashboard and its sensors.
+        script = (
+            _NO_SENSORS
+            + """
+import os
+
+from baristaos.state_home import expand_state_path
+
+for sim, name in ((False, "baristaos.db"), (True, "sim_baristaos.db")):
+    _, _, _, serve, _ = main.build_from_env(sim=sim)
+    assert serve is not None
+    database = expand_state_path("~/.baristaos/" + name)
+    for suffix in ("", "-wal", "-shm"):
+        environ = {"FLOW_CALIBRATION_PATH": database + suffix}
+        try:
+            main.build_from_env(sim=sim, environ=environ)
+        except ValueError as error:
+            assert "FLOW_CALIBRATION_PATH" in str(error), error
+            assert "is the database" in str(error), error
+        else:
+            raise AssertionError(f"the open dashboard was reused: {environ}")
+    # The same settings still get the open dashboard.
+    _, _, _, again, _ = main.build_from_env(sim=sim)
+    assert again is serve, sim
+    serve.shot_history.close()
+    serve.tank.close()
+    for suffix in ("", "-wal", "-shm"):
+        assert not os.path.exists(database + suffix), database + suffix
+print("cached-ok")
+"""
+        )
+        result = self._run(script)
+        self.assertIn("cached-ok", result.stdout, result.stderr)
+
     def test_bad_web_setting_fails_before_the_sensors_are_built(self):
         script = (
             _NO_SENSORS

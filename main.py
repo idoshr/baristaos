@@ -448,6 +448,21 @@ def build_web_server(sim=False):
         beans_file = _state_file(beans_path)
     visualizer_path = _visualizer_path(sim)
     visualizer_file = _state_file(visualizer_path)
+    if db_path is None:
+        # No store, Visualizer or calibration file is where SQLite keeps
+        # the database: switching back to it would open that file. Checked
+        # before an open dashboard is handed back, since the calibration
+        # files are not part of what it is reused for.
+        _check_off_the_database(
+            _database_path(sim),
+            (
+                ("MACHINE_PROFILE_STATE", profile_path),
+                ("WATER_TANK_STATE", tank_path),
+                *_json_files(sim),
+                ("VISUALIZER_STATE", visualizer_path),
+                *_calibration_files(),
+            ),
+        )
     key = tuple(
         os.path.abspath(os.path.expanduser(path))
         for path in (profile_path, tank_path, shot_path)
@@ -505,18 +520,6 @@ def build_web_server(sim=False):
             profile_path, tank_path, shot_path, reference_path, beans_path
         ) | _database_names(db_path)
     else:
-        # No store, Visualizer or calibration file is where SQLite keeps
-        # the database: switching back to it would open that file.
-        _check_off_the_database(
-            _database_path(sim),
-            (
-                ("MACHINE_PROFILE_STATE", profile_path),
-                ("WATER_TANK_STATE", tank_path),
-                *_json_files(sim),
-                ("VISUALIZER_STATE", visualizer_path),
-                *_calibration_files(),
-            ),
-        )
         # One writer per file: no name the reference or bean bags store
         # writes is a name another store writes, here or in another open
         # dashboard.

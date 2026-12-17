@@ -84,7 +84,8 @@ def before_upgrade_note(
         expanded = expand_state_path(path)
         if not (os.path.exists(expanded) or os.path.exists(expanded + ".bak")):
             continue
-        folder = os.path.dirname(expanded)
+        # Absolute, so a bare file name names the folder it is in.
+        folder = os.path.dirname(os.path.abspath(expanded))
         if folder == home or folder.startswith(home + os.sep):
             folder = "~" + folder[len(home) :]
         if folder not in folders:

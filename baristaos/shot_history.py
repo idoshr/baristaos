@@ -69,6 +69,13 @@ class ShotSaveError(RuntimeError):
     """
 
 
+class ShotReadError(RuntimeError):
+    """A stored shot could not be read, so nothing was changed.
+
+    Only the SQLite log raises it: the JSON log holds every shot in memory.
+    """
+
+
 def clock_is_synced(wall: float) -> bool:
     """True when systemd has synced, or the clock is already past 2020.
 

@@ -1001,6 +1001,45 @@ print("shutdown-ok")
             ["sim_baristaos.db"],
         )
 
+    def test_a_failed_headless_start_closes_what_it_opened(self):
+        script = """
+import main
+from baristaos.sqlite_store import StorageError
+
+opened = []
+tanks = []
+open_history = main.open_shot_history
+
+def spy(*args, **kwargs):
+    history = open_history(*args, **kwargs)
+    opened.append(history)
+    return history
+
+class Tank(main.WaterTank):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        tanks.append(self)
+
+def unreadable_bags(history, sim):
+    raise StorageError("Could not read the bean bags")
+
+main.open_shot_history = spy
+main.WaterTank = Tank
+main._link_saved_bag = unreadable_bags
+try:
+    main.main(["--sim"])
+except StorageError:
+    pass
+else:
+    raise AssertionError("the start did not fail")
+assert len(opened) == 1, opened
+assert opened[0].closed and opened[0].database.closed
+assert len(tanks) == 1 and tanks[0].closed
+print("cleanup-ok")
+"""
+        result = self._run(script, backend=None, WEB_ENABLE="false")
+        self.assertIn("cleanup-ok", result.stdout)
+
     def test_a_write_that_outlives_the_shutdown_keeps_the_database_claimed(self):
         script = """
 import os
@@ -1169,6 +1208,31 @@ class TestDatabasePath(unittest.TestCase):
         for name in (target, target + "-wal", target + "-shm"):
             self.assertIn(name, names)
         for name in (link + "-wal", link + "-shm"):
+            self.assertIn(name, names)
+
+    def test_an_open_database_keeps_the_file_its_link_led_to(self):
+        import types
+
+        import main
+        from baristaos.sqlite_store import Database, SqliteShotHistory
+
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        folder = os.path.realpath(scratch.name)
+        first = os.path.join(folder, "a.db")
+        second = os.path.join(folder, "b.db")
+        link = os.path.join(folder, "baristaos.db")
+        os.symlink(first, link)
+        history = SqliteShotHistory(Database(link))
+        self.addCleanup(history.close)
+        server = types.SimpleNamespace(shot_history=history)
+        # The link moves; the open connections stay on a.db.
+        os.remove(link)
+        os.symlink(second, link)
+        names = main._server_database_names(server)
+        for name in (first, first + "-wal", first + "-shm"):
+            self.assertIn(name, names)
+        for name in (second, second + "-wal", link + "-wal"):
             self.assertIn(name, names)
 
 

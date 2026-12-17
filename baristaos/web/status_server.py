@@ -16,7 +16,7 @@ from baristaos.bean_bags import BagError, BagNotFound, BagSaveError, BeanBags
 from baristaos.machine_profile import MachineProfileStore, ProfileError, global_settings
 from baristaos.machine_state import MachineStateClassifier
 from baristaos.reference_shots import ReferenceSaveError, ReferenceShots
-from baristaos.shot_history import ShotHistory, ShotSaveError
+from baristaos.shot_history import ShotHistory, ShotReadError, ShotSaveError
 from baristaos.visualizer import (
     NoCurve,
     UploadError,
@@ -415,6 +415,10 @@ class StatusServer:
             # The previous details stay in use, on disk and in memory.
             print(error)
             return jsonify({"error": "shot not saved"}), 503
+        except ShotReadError as error:
+            # Read before anything changed: nothing was saved.
+            print(error)
+            return jsonify({"error": "shot not read"}), 503
         if shot is None:
             return jsonify({"error": "shot not found"}), 404
         return jsonify(shot)
@@ -423,8 +427,14 @@ class StatusServer:
         """Reference shot ids by bean, the default, and the live setting.
 
         A reference whose shot has left the log is cleared here, quietly.
+        When the shots cannot be read, the references are served as they
+        are and none is cleared.
         """
-        return self.references.public(self.shot_history.beans_of)
+        try:
+            return self.references.public(self.shot_history.beans_of)
+        except ShotReadError as error:
+            print(error)
+            return self.references.current()
 
     def _reference_shots(self):
         return jsonify(self.references_payload())
@@ -433,7 +443,11 @@ class StatusServer:
         """Make a saved shot the reference for its bean, or the default without one."""
         if request.headers.get("X-Espresso-Dashboard") != "1":
             return jsonify({"error": "missing dashboard header"}), 403
-        kept = self.shot_history.beans_of([shot_id])
+        try:
+            kept = self.shot_history.beans_of([shot_id])
+        except ShotReadError as error:
+            print(error)
+            return jsonify({"error": "shot not read"}), 503
         if shot_id not in kept:
             return jsonify({"error": "shot not found"}), 404
         try:
@@ -447,7 +461,12 @@ class StatusServer:
         """Stop comparing against this shot. Not a reference already is fine."""
         if request.headers.get("X-Espresso-Dashboard") != "1":
             return jsonify({"error": "missing dashboard header"}), 403
-        if shot_id not in self.shot_history.beans_of([shot_id]):
+        try:
+            kept = self.shot_history.beans_of([shot_id])
+        except ShotReadError as error:
+            print(error)
+            return jsonify({"error": "shot not read"}), 503
+        if shot_id not in kept:
             return jsonify({"error": "shot not found"}), 404
         try:
             self.references.clear(shot_id)

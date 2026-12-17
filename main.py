@@ -187,10 +187,17 @@ def _database_names(path: Optional[str]) -> FrozenSet[str]:
 
 
 def _server_database_names(server: StatusServer) -> FrozenSet[str]:
-    """The names an open dashboard's database uses. None on the JSON backend."""
+    """The names an open dashboard's database uses. None on the JSON backend.
+
+    The configured name, and the file it led to when the database opened:
+    a link moved since then does not move the open connections, nor the
+    ``-wal`` and ``-shm`` beside that file.
+    """
     history = server.shot_history
     if isinstance(history, SqliteShotHistory):
-        return _database_names(history.state_path)
+        return _database_names(history.state_path) | _database_names(
+            history.database.real_path
+        )
     return frozenset()
 
 
@@ -888,45 +895,52 @@ def main(argv=None):
         # and printed a missing-driver warning for a simulator run.
         devices, digital, panel, serve, ha = build_from_env(sim=sim, recorder=recorder)
         client_ha, web_server = ha, serve
-        if serve is None:
-            # The dashboard is off, but the machine, tank and shot log still
-            # run. Sim uses its own files so it does not clobber the Pi's.
-            profile_path, tank_path, shot_path = _state_paths(sim)
-            profiles = MachineProfileStore(
-                state_path=profile_path,
-                read_env=True,
-                environ=os.environ,
-                tank_state_path=tank_path,
+        # Stop the writers this run starts if a later step raises. Once the
+        # app is built, its shutdown closes them.
+        with ExitStack() as cleanup:
+            if serve is None:
+                # The dashboard is off, but the machine, tank and shot log
+                # still run. Sim uses its own files so it does not clobber
+                # the Pi's.
+                profile_path, tank_path, shot_path = _state_paths(sim)
+                profiles = MachineProfileStore(
+                    state_path=profile_path,
+                    read_env=True,
+                    environ=os.environ,
+                    tank_state_path=tank_path,
+                )
+                tank = WaterTank(
+                    capacity_ml=_profile_capacity(profiles),
+                    state_path=tank_path,
+                )
+                cleanup.callback(tank.close)
+                backend = storage_backend()
+                history = open_shot_history(
+                    backend,
+                    shot_path,
+                    sim,
+                    max_shots=_shot_history_max(backend),
+                    channeling=channeling_from_env(),
+                )
+                cleanup.callback(history.close)
+                _link_saved_bag(history, sim)
+                classifier = MachineStateClassifier(shot_history=history)
+                profiles.apply(tank)
+            else:
+                tank = serve.tank
+                history = serve.shot_history
+                classifier = serve.classifier
+            se = BaristaOS(
+                analog_devices=devices,
+                digital_sensors=digital,
+                client_ha=ha,
+                display=panel,
+                web_server=serve,
+                tank=tank,
+                shot_history=history,
+                classifier=classifier,
             )
-            tank = WaterTank(
-                capacity_ml=_profile_capacity(profiles),
-                state_path=tank_path,
-            )
-            backend = storage_backend()
-            history = open_shot_history(
-                backend,
-                shot_path,
-                sim,
-                max_shots=_shot_history_max(backend),
-                channeling=channeling_from_env(),
-            )
-            _link_saved_bag(history, sim)
-            classifier = MachineStateClassifier(shot_history=history)
-            profiles.apply(tank)
-        else:
-            tank = serve.tank
-            history = serve.shot_history
-            classifier = serve.classifier
-        se = BaristaOS(
-            analog_devices=devices,
-            digital_sensors=digital,
-            client_ha=ha,
-            display=panel,
-            web_server=serve,
-            tank=tank,
-            shot_history=history,
-            classifier=classifier,
-        )
+            cleanup.pop_all()
         se.run()
     finally:
         if recorder is not None:

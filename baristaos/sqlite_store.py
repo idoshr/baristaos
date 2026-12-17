@@ -15,8 +15,10 @@ timeout, and it and its ``-wal`` and ``-shm`` files are mode 0600. Writes
 go through one connection and reads through another, each behind its own
 lock: Flask serves from several threads, and a status poll can read while
 a shot is written. Each commit is followed by a checkpoint, which syncs
-the WAL and the database file, so a write reported saved survives a power
-cut, as the JSON log's fsynced file does.
+the WAL and the database file. A write is reported saved only once its
+checkpoint has worked, so a saved shot survives a power cut, as the JSON
+log's fsynced file does. If the checkpoint fails, the rows stay and the
+write counts as saved once a later write's checkpoint works.
 
 Shots are kept for good. The log is not capped, so nothing falls off and
 nothing is added to ``retired_bags``. That table stays, and a tally in it
@@ -51,6 +53,7 @@ from baristaos.reference_shots import _parse as _parse_references
 from baristaos.shot_history import (
     _DETAIL_FIELDS,
     ShotHistory,
+    ShotReadError,
     ShotSaveError,
     _bag_id,
     _clean_details,
@@ -184,6 +187,9 @@ _ON_LOCAL_DAY = (
     "started_at >= ? AND started_at < ? AND date(started_at, 'localtime') = ?"
 )
 
+# A detail a shot did not have before an edit set it.
+_ABSENT = object()
+
 # A write that can never succeed. It is dropped, so later writes still go.
 _PERMANENT = (
     sqlite3.IntegrityError,
@@ -255,6 +261,9 @@ class Database:
         self._write_lock = threading.Lock()
         self._read_lock = threading.Lock()
         self._closed = False
+        # False while a commit's checkpoint has failed: its rows are there,
+        # but not known to be on disk until a later checkpoint works.
+        self._synced = True
         writer = None
         reader = None
         try:
@@ -284,6 +293,12 @@ class Database:
         """True once both connections are closed, not while they close."""
         return self._closed
 
+    @property
+    def synced(self) -> bool:
+        """Whether the last commit's checkpoint worked, so every commit so
+        far is on disk."""
+        return self._synced
+
     def _connect(self) -> sqlite3.Connection:
         # isolation_level=None: no implicit transactions. Writes open their
         # own with BEGIN IMMEDIATE in transaction().
@@ -307,8 +322,9 @@ class Database:
         """WAL mode, then the tables. A newer schema is refused, not changed.
 
         Reading the version is the first thing that touches the file, so a
-        file that is not a database is refused there. Only an accepted file
-        is made 0600, before anything is written to it.
+        file that is not a database is refused there. So is a database of
+        another program. Only an accepted file is made 0600, before
+        anything is written to it.
         """
         version = connection.execute("PRAGMA user_version").fetchone()[0]
         if version > SCHEMA_VERSION:
@@ -316,6 +332,7 @@ class Database:
                 f"The database {self.path} is from a newer release "
                 f"(schema {version}; this release reads {SCHEMA_VERSION})"
             )
+        self._check_ours(connection, version)
         self.secure_files()
         mode = connection.execute("PRAGMA journal_mode = WAL").fetchone()[0]
         if str(mode).lower() != "wal":
@@ -334,6 +351,28 @@ class Database:
             if connection.in_transaction:
                 connection.execute("ROLLBACK")
             raise
+
+    def _check_ours(self, connection: sqlite3.Connection, version: int) -> None:
+        """Refuse a database that holds anything but BaristaOS's tables.
+
+        A new file holds nothing yet. A BaristaOS database has its schema in
+        ``user_version`` and the same number in ``meta``, both written in
+        the transaction that made its tables. Anything else is another
+        program's, and is left exactly as it was.
+        """
+        names = {row[0] for row in connection.execute("SELECT name FROM sqlite_master")}
+        if not names:
+            return
+        if version >= 1 and "meta" in names:
+            row = connection.execute(
+                "SELECT value FROM meta WHERE key = 'schema_version'"
+            ).fetchone()
+            if row is not None and row[0] == version:
+                return
+        raise StorageError(
+            f"The database {self.path} is not a BaristaOS database: it holds "
+            "another program's tables"
+        )
 
     def secure_files(self) -> None:
         """Make the database and its ``-wal`` and ``-shm`` files 0600.
@@ -354,8 +393,9 @@ class Database:
         After the commit, a checkpoint syncs the WAL and copies it into the
         database file: ``synchronous=NORMAL`` alone would leave the commit
         in an unsynced WAL until the next automatic checkpoint, and a power
-        cut could take it. A failed checkpoint is reported; the commit
-        stands, and the next one syncs it.
+        cut could take it. The checkpoint waits for reads that began before
+        the commit, so it copies every frame. When it fails or cannot finish,
+        the commit stands and :attr:`synced` is False until a later one works.
         """
         with self._write_lock:
             connection = self._writer
@@ -370,10 +410,19 @@ class Database:
                     except sqlite3.Error as error:
                         print(f"Could not roll back {self.path}: {error}")
                 raise
-            try:
-                connection.execute("PRAGMA wal_checkpoint(PASSIVE)").fetchall()
-            except sqlite3.Error as error:
-                print(f"Could not sync {self.path} to disk: {error}")
+            self._synced = self._checkpoint(connection)
+
+    def _checkpoint(self, connection: sqlite3.Connection) -> bool:
+        """Sync the WAL and the database file. True once every frame is in."""
+        try:
+            row = connection.execute("PRAGMA wal_checkpoint(FULL)").fetchone()
+        except sqlite3.Error as error:
+            print(f"Could not sync {self.path} to disk: {error}")
+            return False
+        if row is None or row[0]:
+            print(f"Could not sync {self.path} to disk: a read held it too long")
+            return False
+        return True
 
     @contextmanager
     def reading(self) -> Iterator[sqlite3.Connection]:
@@ -489,6 +538,10 @@ class SqliteShotHistory(ShotHistory):
         self._ops: list[tuple] = []
         # Generations dropped because they could never be written.
         self._dropped: set = set()
+        # Edit generation -> what it replaced: (shot id, field) or
+        # (None, "last_dose" / "last_bean") -> the value before. Kept until
+        # the edit is written or dropped; the writer undoes a dropped one.
+        self._edits: dict[int, dict] = {}
         # The last bag usage read, served while the database cannot be read.
         self._last_usage: tuple = ({}, None)
         super().__init__(
@@ -718,9 +771,16 @@ class SqliteShotHistory(ShotHistory):
             shot_id for shot_id in wanted if shot_id not in found and _storable(shot_id)
         )
         for chunk in _chunks(rest):
-            rows = self.database.read(
-                f"SELECT id, bean FROM shots WHERE id IN ({_marks(len(chunk))})", chunk
-            )
+            try:
+                rows = self.database.read(
+                    f"SELECT id, bean FROM shots WHERE id IN ({_marks(len(chunk))})",
+                    chunk,
+                )
+            except sqlite3.Error as error:
+                # Not "missing": a reference is never cleared on a failed read.
+                raise ShotReadError(
+                    f"Could not read shots from {self.state_path}: {error}"
+                ) from error
             for shot_id, bean in rows:
                 found[shot_id] = bean
         return found
@@ -830,11 +890,18 @@ class SqliteShotHistory(ShotHistory):
                 for shot in self._shots
                 if _local_day(shot.get("started_at", "")) == stamp
             ]
+            known = {
+                shot["id"]: self._derived[shot["id"]]
+                for shot in picked
+                if shot["id"] in self._derived
+            }
         try:
             derived = self._derive_all(picked)
         except sqlite3.Error as error:
+            # The flags already worked out still count. Only a shot whose
+            # curve could not be read is counted as reliable.
             print(f"Could not read today's curves from {self.state_path}: {error}")
-            derived = {}
+            derived = known
         reliable = omitted = 0.0
         for shot in picked:
             volume = float(shot["ml"])
@@ -916,57 +983,100 @@ class SqliteShotHistory(ShotHistory):
     def update(self, shot_id: int, fields: dict) -> Optional[dict]:
         """Replace the optional notes on one shot, in one transaction.
 
-        The same rules as :meth:`ShotHistory.update`. The shot's five detail
-        columns and the remembered dose and bean are written together. A
-        write that fails for now stays queued and is written with the next
-        change, as the JSON log's file is. One that can never succeed is
-        undone in memory and raises :class:`ShotSaveError`.
+        The same rules as :meth:`ShotHistory.update`. The transaction writes
+        only the details this edit sets, and the remembered dose or bean only
+        when it sets that. A write that fails for now stays queued and is
+        written with the next change, as the JSON log's file is. One that can
+        never succeed is undone by the writer, whether or not this call is
+        still waiting, and raises :class:`ShotSaveError` here.
+
+        The curve is read first, for the reply: if it cannot be read, nothing
+        is changed and :class:`ShotReadError` is raised.
         """
         unknown = sorted(set(fields) - set(_DETAIL_FIELDS))
         if unknown:
             raise ValueError("unknown fields: " + ", ".join(unknown))
         cleaned = _clean_details(fields)
         with self._lock:
+            if shot_id not in self._index:
+                return None
+            samples = self._curves.get(shot_id)
+            derived = self._derived.get(shot_id)
+        if samples is None:
+            try:
+                samples = self._read_curves([shot_id]).get(shot_id, [])
+            except sqlite3.Error as error:
+                raise ShotReadError(
+                    f"Could not read shot {shot_id} from {self.state_path}: {error}"
+                ) from error
+        with self._lock:
             shot = self._index.get(shot_id)
             if shot is None:
                 return None
-            before = (dict(shot), self._last_dose, self._last_bean)
+            replaced: dict = {}
             for key, value in cleaned.items():
+                replaced[(shot_id, key)] = shot.get(key, _ABSENT)
                 if value is None:
                     shot.pop(key, None)
                 else:
                     shot[key] = value
+            remembered = {}
             if cleaned.get("dose") is not None:
-                self._last_dose = cleaned["dose"]
+                replaced[(None, "last_dose")] = self._last_dose
+                self._last_dose = remembered["last_dose"] = cleaned["dose"]
             if cleaned.get("bean"):
-                self._last_bean = cleaned["bean"]
-            details = tuple(shot.get(key) for key in _DETAIL_FIELDS)
+                replaced[(None, "last_bean")] = self._last_bean
+                self._last_bean = remembered["last_bean"] = cleaned["bean"]
             generation = self._enqueue_op(
-                _update_details(shot_id, details, self._last_dose, self._last_bean)
+                _update_details(shot_id, dict(cleaned), remembered)
             )
+            # Set before the writer can settle it: it takes _lock to do so.
+            self._edits[generation] = replaced
             picked = dict(shot)
         self.flush()
         with self._cv:
             dropped = generation in self._dropped
         if dropped:
-            # The edit can never be written. Memory goes back to the stored
-            # details and prefill, so a restart shows what the page does.
-            self._undo_edit(shot_id, before)
             raise ShotSaveError(f"Could not save shot {shot_id} to {self.state_path}")
-        return self._full(picked)
+        if derived is None:
+            derived = self._derive(picked, samples)
+            with self._lock:
+                self._derived[shot_id] = derived
+        return self._present(picked, derived, samples)
 
-    def _undo_edit(self, shot_id: int, before: tuple) -> None:
-        details, last_dose, last_bean = before
+    def _undo_dropped_edit(self, generation: int) -> None:
+        """Put back what a dropped edit replaced. Called by the writer.
+
+        A later edit still queued that sets the same detail, or the same
+        remembered dose or bean, now replaces the stored value instead, and
+        puts it back if it is dropped too. Nothing it set is touched here.
+        """
         with self._lock:
-            shot = self._index.get(shot_id)
-            if shot is not None:
-                for key in _DETAIL_FIELDS:
-                    if key in details:
-                        shot[key] = details[key]
+            replaced = self._edits.pop(generation, None)
+            if replaced is None:
+                return
+            later = [
+                self._edits[key] for key in sorted(self._edits) if key > generation
+            ]
+            for key, value in replaced.items():
+                heir = next((edit for edit in later if key in edit), None)
+                if heir is not None:
+                    heir[key] = value
+                    continue
+                shot_id, field = key
+                if shot_id is None:
+                    if field == "last_dose":
+                        self._last_dose = value
                     else:
-                        shot.pop(key, None)
-            self._last_dose = last_dose
-            self._last_bean = last_bean
+                        self._last_bean = value
+                    continue
+                shot = self._index.get(shot_id)
+                if shot is None:
+                    continue
+                if value is _ABSENT:
+                    shot.pop(field, None)
+                else:
+                    shot[field] = value
 
     def _shift_unsynced(self, seconds: float) -> None:
         """Re-stamp unsynced shots in memory and in every stored row."""
@@ -1064,7 +1174,7 @@ class SqliteShotHistory(ShotHistory):
                 if not self._has_new_ops():
                     return
                 batch = list(self._ops)
-            done = None
+            done = durable = None
             dropped = []
             for generation, op in batch:
                 try:
@@ -1073,16 +1183,27 @@ class SqliteShotHistory(ShotHistory):
                 except _PERMANENT as error:
                     print(f"Dropping a shot history write that cannot succeed: {error}")
                     dropped.append(generation)
+                    # Before anyone hears of the drop, waiting or not.
+                    self._undo_dropped_edit(generation)
                 except Exception as error:
                     # Anything: a dead writer would leave every later shot
                     # unsaved and every flush() timing out.
                     print(f"Could not save shot history to {self.state_path}: {error}")
                     break
                 done = generation
+                if self.database.synced:
+                    # This commit and every one before it are on disk.
+                    durable = generation
+            if done is not None:
+                with self._lock:
+                    for generation in [key for key in self._edits if key <= done]:
+                        del self._edits[generation]
             with self._cv:
                 if done is not None:
+                    # Written: never run again, even while not yet synced.
                     self._ops = [item for item in self._ops if item[0] > done]
-                    self._saved = done
+                if durable is not None:
+                    self._saved = durable
                 self._dropped.update(dropped)
                 self._written = batch[-1][0]
                 self._cv.notify_all()
@@ -1119,19 +1240,34 @@ def _insert_shot(row: tuple, next_id: int) -> Callable[[sqlite3.Connection], Non
 
 
 def _update_details(
-    shot_id: int, details: tuple, last_dose, last_bean
+    shot_id: int, changes: dict, remembered: dict
 ) -> Callable[[sqlite3.Connection], None]:
-    assignments = ", ".join(f"{key} = ?" for key in _DETAIL_FIELDS)
+    """The details one edit sets, and the dose or bean it makes the prefill.
+
+    Only those: a value another edit set and has not written yet is never
+    carried along. ``changes`` keys are detail fields, checked by the caller.
+    """
+    assignments = ", ".join(f"{key} = ?" for key in changes)
 
     def op(connection: sqlite3.Connection) -> None:
-        cursor = connection.execute(
-            f"UPDATE shots SET {assignments} WHERE id = ?", (*details, shot_id)
-        )
-        if cursor.rowcount != 1:
+        if changes:
+            cursor = connection.execute(
+                f"UPDATE shots SET {assignments} WHERE id = ?",
+                (*changes.values(), shot_id),
+            )
+            stored = cursor.rowcount == 1
+        else:
+            stored = (
+                connection.execute(
+                    "SELECT 1 FROM shots WHERE id = ?", (shot_id,)
+                ).fetchone()
+                is not None
+            )
+        if not stored:
             # The shot's insert was dropped: no prefill from an edit of it.
             raise sqlite3.IntegrityError(f"shot {shot_id} is not stored")
-        _set_meta(connection, "last_dose", last_dose)
-        _set_meta(connection, "last_bean", last_bean)
+        for key, value in remembered.items():
+            _set_meta(connection, key, value)
 
     return op
 

@@ -411,13 +411,16 @@ The database runs in WAL mode (`synchronous=NORMAL`, a busy timeout), so
 the dashboard can read while a shot is written. It and its `-wal` and
 `-shm` files are mode `0600`. A shot is written once, as one transaction,
 when it is saved. Each commit is followed by a checkpoint that syncs it to
-the card, so a shot reported saved survives a power cut, as it does with
-the JSON files. A profile, tank, calibration or Visualizer file that would
-be the database, or its `-wal` or `-shm`, is refused at startup, and so is
-a Visualizer file that would be one of the JSON files kept for going back.
-A file at the database's path that is not a BaristaOS database, or one
-from a newer release, stops BaristaOS at startup and is left as it was.
-`visualizer.json` is never stored in the database.
+the card, and a shot is reported saved only once that has worked, so a
+saved shot survives a power cut, as it does with the JSON files. If the
+checkpoint fails, the shot is kept and counts as saved once a later
+write's checkpoint works. A profile, tank, calibration or Visualizer file
+that would be the database, or its `-wal` or `-shm`, is refused at
+startup, and so is a Visualizer file that would be one of the JSON files
+kept for going back. A file at the database's path that is not a BaristaOS
+database (another program's tables count), or one from a newer release,
+stops BaristaOS at startup and is left as it was. `visualizer.json` is
+never stored in the database.
 
 `MACHINE_PROFILE` chooses the machine. Leave it unset on a fresh
 install and the state is Machine not set: tank capacity is null and

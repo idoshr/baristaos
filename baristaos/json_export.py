@@ -33,9 +33,9 @@ It only reads, and is run with the service stopped:
 A ``-wal`` that a service which did not stop cleanly left with changes in
 it is read, and left as it is with the database file: the service folds it
 in when it starts again. Python 3.11 cannot ask SQLite for that
-(``Connection.setconfig`` is 3.12 and later), so there closing the
-connection folds it in, as the service does when it stops. The rows are
-the same either way.
+(``Connection.setconfig`` is 3.12 and later), and closing the connection
+would fold it in. There the export refuses such a database before opening
+it, and says to stop the service, or start and stop it once.
 """
 
 import os
@@ -73,6 +73,19 @@ FILE_MODE = 0o600
 PREVIOUS_CAP = ShotHistory.MAX_SHOTS
 FOLDER_PREFIX = "json-export-"
 T = TypeVar("T")
+# Python 3.11 only. A running service also has changes in its -wal, and
+# only opening the database tells the two apart, so this names both.
+FOLD_IT_FIRST = (
+    "The database {path} has changes in its -wal that are not in the "
+    "database file yet: BaristaOS, or another program, still has it open, "
+    "or the service did not stop cleanly. Stop the service first (sudo "
+    "systemctl stop baristaos). If it was already stopped, start it and stop "
+    "it again (sudo systemctl start baristaos, then sudo systemctl stop "
+    "baristaos), which folds the changes in. This Python cannot read them "
+    "without changing the database file, so it was not opened; Python 3.12 "
+    "or later, such as /opt/baristaos/.venv/bin/python, can. Nothing was "
+    "written."
+)
 STOP_THE_SERVICE = (
     "Another process has the database {path} open, most likely BaristaOS "
     "itself. Stop the service first (sudo systemctl stop baristaos), then "
@@ -173,6 +186,8 @@ def export_json(
             f"Could not read the database {source.path}: {error}. Nothing was "
             "written."
         ) from error
+    if not _can_keep_wal() and _wal_has_changes(source):
+        raise ExportError(FOLD_IT_FIRST.format(path=source.path))
 
     parent = os.path.dirname(out)
     if not os.path.isdir(parent):
@@ -324,6 +339,18 @@ def _alone(source: DatabaseFile) -> Iterator[sqlite3.Connection]:
         connection.close()
 
 
+def _can_keep_wal() -> bool:
+    """Whether SQLite can be asked not to fold a ``-wal`` in on close."""
+    return sys.version_info >= (3, 12)
+
+
+def _wal_has_changes(source: DatabaseFile) -> bool:
+    try:
+        return os.path.getsize(source.real_path + "-wal") > 0
+    except OSError:
+        return False
+
+
 def _keep_wal(connection: sqlite3.Connection, source: DatabaseFile) -> None:
     """Leave a ``-wal`` that holds changes as it is, with the database file.
 
@@ -333,13 +360,9 @@ def _keep_wal(connection: sqlite3.Connection, source: DatabaseFile) -> None:
     exclusive locking mode the ``-shm`` is never opened.
     """
     if sys.version_info < (3, 12):
-        # Connection.setconfig is 3.12 and later: see the module docstring.
+        # No Connection.setconfig: such a -wal was refused before opening.
         return
-    try:
-        held = os.path.getsize(source.real_path + "-wal") > 0
-    except OSError:
-        return
-    if held:
+    if _wal_has_changes(source):
         connection.setconfig(sqlite3.SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, True)
 
 

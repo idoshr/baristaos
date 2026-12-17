@@ -440,6 +440,25 @@ class TestLeavesEverythingElseAlone(Folder):
         self.assertEqual(result.shot_log.count, 3)
         self.assertEqual(self.database_files(), before)
 
+    def test_without_setconfig_a_wal_with_changes_is_refused_unopened(self):
+        """Python 3.11 cannot keep the -wal as it is, so it does not open it."""
+        stores = self.stores()
+        self.fill(stores)
+        stores.close()
+        self.crash_after_writing("DELETE FROM shots WHERE id = 1")
+        before = self.database_files()
+        with mock.patch.object(json_export, "_can_keep_wal", return_value=False):
+            with self.assertRaises(ExportError) as caught:
+                self.export()
+        message = str(caught.exception)
+        self.assertIn("did not stop cleanly", message)
+        self.assertIn("sudo systemctl stop baristaos", message)
+        self.assertIn("sudo systemctl start baristaos", message)
+        self.assertIn("Nothing was written", message)
+        self.assertNotRegex(message, FORBIDDEN)
+        self.assertEqual(self.database_files(), before)
+        self.assertEqual(sorted(os.listdir(self.dir)), ["state"])
+
     @unittest.skipUnless(
         hasattr(sqlite3.Connection, "setconfig"), "Connection.setconfig: 3.12+"
     )

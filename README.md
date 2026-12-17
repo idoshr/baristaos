@@ -277,6 +277,9 @@ release or to `STORAGE_BACKEND=json`. It only reads the database.
 
    A hand-copied unit runs `/usr/bin/python3` as root, so there it is
    `cd /opt/baristaos && sudo /usr/bin/python3 /opt/baristaos/main.py export-json`.
+   Python 3.11, such as `/usr/bin/python3` on bookworm, refuses a database
+   whose service did not stop cleanly, and says so. Start the service and
+   stop it again, then run the export again.
 
    It writes `shot_history.json`, `reference_shots.json` and `beans.json`
    to a new folder beside the database, `~/.baristaos/json-export-<date>-<time>`,

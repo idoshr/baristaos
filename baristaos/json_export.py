@@ -26,6 +26,9 @@ It only reads, and is run with the service stopped:
   as they were, which stay as the backup, and not anything else.
 - Every shot is written. The database is not trimmed, changed, renamed or
   deleted. ``visualizer.json`` is not read or written.
+- Paths are named without moving anything: a ``~/.smart_espresso`` that
+  the service would move to ``~/.baristaos`` on its next start is read
+  where it is.
 
 Closing the last connection folds the WAL into the database file and
 removes the ``-wal`` and ``-shm``, as the service does when it stops. The
@@ -99,15 +102,12 @@ class ExportResult:
     references: ExportedFile
     beans: ExportedFile
     skipped: int
+    # How many shots the previous release keeps in its JSON log.
+    previous_cap: int = PREVIOUS_CAP
 
     @property
     def files(self) -> tuple:
         return (self.shot_log, self.references, self.beans)
-
-    @property
-    def previous_cap(self) -> int:
-        """How many shots the previous release keeps in its JSON log."""
-        return PREVIOUS_CAP
 
     @property
     def past_previous_cap(self) -> bool:
@@ -118,7 +118,7 @@ class ExportResult:
 def default_folder(database: str, now: Optional[datetime] = None) -> str:
     """A new folder beside the database, named for the local time."""
     moment = now or datetime.now()
-    folder = os.path.dirname(expand_state_path(database))
+    folder = os.path.dirname(expand_state_path(database, move_legacy=False))
     return os.path.join(folder, FOLDER_PREFIX + moment.strftime("%Y%m%d-%H%M%S"))
 
 
@@ -128,28 +128,28 @@ def export_json(
     shot_history_path: str,
     reference_path: str,
     beans_path: str,
+    previous_cap: int = PREVIOUS_CAP,
 ) -> ExportResult:
     """Write the database's stores as JSON files in the new ``folder``.
 
     ``database`` is the SQLite file. The three JSON paths are the files the
     JSON backend reads with the same settings: each file in ``folder``
     takes the name of its path, and ``rollback_path`` in the result is
-    where it goes. Raises :class:`ExportError`, leaving no folder, when the
-    database is open elsewhere, cannot be read, or the folder exists.
+    where it goes. ``previous_cap`` is the JSON log's cap the rollback
+    gets (``SHOT_HISTORY_MAX``); it only goes into the result. Raises
+    :class:`ExportError`, leaving no folder, when the database is open
+    elsewhere, cannot be read, or the folder exists.
     """
-    source = DatabaseFile(database)
+    source = DatabaseFile(database, move_legacy=False)
     targets = (
-        ("SHOT_HISTORY_STATE", expand_state_path(shot_history_path)),
-        ("REFERENCE_SHOTS_STATE", expand_state_path(reference_path)),
-        ("BEAN_BAGS_STATE", expand_state_path(beans_path)),
+        ("SHOT_HISTORY_STATE", _named(shot_history_path)),
+        ("REFERENCE_SHOTS_STATE", _named(reference_path)),
+        ("BEAN_BAGS_STATE", _named(beans_path)),
     )
     names = _file_names(targets)
-    out = os.path.abspath(expand_state_path(folder))
+    out = os.path.abspath(_named(folder))
     if os.path.lexists(out):
-        raise ExportError(
-            f"{out} already exists. Name a folder that does not exist yet: "
-            "the export never replaces a file."
-        )
+        raise ExportError(_already_exists(out))
     if not os.path.isfile(source.real_path):
         raise ExportError(
             f"There is no database at {source.path}. Check SHOT_HISTORY_STATE "
@@ -160,9 +160,11 @@ def export_json(
         source.check_before_open()
     except StorageError as error:
         raise ExportError(f"{error}. Nothing was written.") from error
-    except OSError as error:
+    except (OSError, sqlite3.Error) as error:
+        # sqlite3.Error: a copy SQLite cannot read, such as a cut-off file.
         raise ExportError(
-            f"Could not read the database {source.path}: {error}"
+            f"Could not read the database {source.path}: {error}. Nothing was "
+            "written."
         ) from error
 
     parent = os.path.dirname(out)
@@ -175,8 +177,7 @@ def export_json(
     try:
         counts = _write_all(source, staging, names)
         _fsync_directory(staging)
-        # Fails on a folder that appeared meanwhile with something in it.
-        os.rename(staging, out)
+        _publish(staging, out)
     except BaseException as error:
         shutil.rmtree(staging, ignore_errors=True)
         if isinstance(error, OSError):
@@ -198,7 +199,42 @@ def export_json(
         references=files[1],
         beans=files[2],
         skipped=counts["skipped"],
+        previous_cap=previous_cap,
     )
+
+
+def _named(path: str) -> str:
+    """``path`` with ``~`` expanded. A legacy state folder is not moved."""
+    return expand_state_path(path, move_legacy=False)
+
+
+def _already_exists(out: str) -> str:
+    return (
+        f"{out} already exists. Name a folder that does not exist yet: the "
+        "export never replaces a file."
+    )
+
+
+def _publish(staging: str, out: str) -> None:
+    """Rename the finished ``staging`` folder to ``out``, still unused.
+
+    A rename replaces an empty folder, so one that appeared at ``out``
+    during the export would be lost. ``out`` is made here first, which
+    fails if anything is there, and the rename replaces only that folder.
+    """
+    try:
+        os.mkdir(out, 0o700)
+    except FileExistsError as error:
+        raise ExportError(_already_exists(out)) from error
+    try:
+        os.rename(staging, out)
+    except BaseException:
+        try:
+            os.rmdir(out)
+        except OSError:
+            # Not empty: something else put a file in it. Leave it.
+            pass
+        raise
 
 
 def _file_names(targets) -> list:
@@ -221,6 +257,8 @@ def _write_all(source: DatabaseFile, staging: str, names: list) -> dict:
     """Read the database alone, in one transaction, into the three files."""
     try:
         with _alone(source) as connection:
+            # Again, now that no other connection can change the file.
+            source.check_connection(connection)
             shots, skipped = _write_file(
                 staging, names[0], lambda out: _write_shot_log(connection, out)
             )
@@ -232,6 +270,8 @@ def _write_all(source: DatabaseFile, staging: str, names: list) -> dict:
             )
             bags = read_bags(connection)
             _write_file(staging, names[2], lambda out: out.write(_bags_text(bags)))
+    except StorageError as error:
+        raise ExportError(f"{error}. Nothing was written.") from error
     except sqlite3.Error as error:
         if _busy(error):
             raise ExportError(STOP_THE_SERVICE.format(path=source.path)) from error

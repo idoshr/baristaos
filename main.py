@@ -1014,10 +1014,12 @@ def export_json_files(sim, out=None) -> int:
     The database and the file names are the ones these settings use:
     ``SHOT_HISTORY_STATE`` (the database is in its folder),
     ``REFERENCE_SHOTS_STATE``, ``BEAN_BAGS_STATE``, and the simulator's
-    names with ``sim``. ``visualizer.json`` is not part of it. Returns the
-    exit status.
+    names with ``sim``. ``visualizer.json`` is not part of it. Nothing is
+    moved: not even a legacy state folder, which the service moves on its
+    next start. Returns the exit status.
     """
-    database = _database_path(sim)
+    database = database_path(_state_paths(sim)[2], sim, move_legacy=False)
+    cap = _rollback_cap()
     try:
         result = export_json(
             database,
@@ -1025,6 +1027,7 @@ def export_json_files(sim, out=None) -> int:
             _state_paths(sim)[2],
             _reference_path(sim),
             _beans_path(sim),
+            previous_cap=cap or ShotHistory.MAX_SHOTS,
         )
     except ExportError as error:
         print(f"Export stopped: {error}", file=sys.stderr)
@@ -1042,12 +1045,21 @@ def export_json_files(sim, out=None) -> int:
             f"Left out {_counted(result.skipped, 'shot')} that could not be "
             "read. The dashboard does not show them either."
         )
-    if result.past_previous_cap:
-        cap = result.previous_cap
+    if cap is None:
         print(
-            f"The previous release keeps the last {cap} shots. When it loads "
-            f"this shot log it keeps the newest {cap} and counts the older "
-            "shots' doses in their bags. The database still has every shot."
+            f"SHOT_HISTORY_MAX {os.environ['SHOT_HISTORY_MAX']!r} is not a "
+            "whole number of at least 1. The JSON backend does not start "
+            "with it: fix it before rolling back."
+        )
+    elif result.past_previous_cap:
+        where = "the default; SHOT_HISTORY_MAX changes it"
+        if "SHOT_HISTORY_MAX" in os.environ:
+            where = "SHOT_HISTORY_MAX"
+        print(
+            f"The previous release keeps the last {cap} shots ({where}). "
+            f"When it loads this shot log it keeps the newest {cap} and "
+            "counts the older shots' doses in their bags. The database still "
+            "has every shot."
         )
     print(
         "The database and the JSON files already in place were not changed. "
@@ -1056,6 +1068,16 @@ def export_json_files(sim, out=None) -> int:
         "files in the README."
     )
     return 0
+
+
+def _rollback_cap() -> Optional[int]:
+    """``SHOT_HISTORY_MAX`` as the JSON backend reads it: the shots the
+    rollback keeps. None when the JSON backend would refuse the value."""
+    try:
+        cap = _shot_history_max(JSON)
+    except ValueError:
+        return None
+    return cap if cap >= 1 else None
 
 
 def _counted(count: int, noun: str) -> str:

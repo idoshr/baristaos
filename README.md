@@ -264,16 +264,19 @@ release or to `STORAGE_BACKEND=json`. It only reads the database.
 
 2. Run the export as the service account, the `User=` of the unit
    (`systemctl show -p User --value baristaos`; empty means root, as with
-   a hand-copied unit). Use the same `SHOT_HISTORY_STATE`,
-   `REFERENCE_SHOTS_STATE`, `BEAN_BAGS_STATE` and `ADC_TYPE` as
-   `/etc/baristaos.env`, if it sets any. With `pi` as the account:
+   a hand-copied unit), from `/opt/baristaos`, the unit's working folder,
+   so a relative path names the same file as for the service. Use the
+   same `SHOT_HISTORY_STATE`, `REFERENCE_SHOTS_STATE`, `BEAN_BAGS_STATE`,
+   `ADC_TYPE` and `SHOT_HISTORY_MAX` as `/etc/baristaos.env`, if it sets
+   any, as `NAME=value` after `-H`. With `pi` as the account:
 
    ```bash
+   cd /opt/baristaos
    sudo -u pi -H /opt/baristaos/.venv/bin/python /opt/baristaos/main.py export-json
    ```
 
    A hand-copied unit runs `/usr/bin/python3` as root, so there it is
-   `sudo /usr/bin/python3 /opt/baristaos/main.py export-json`.
+   `cd /opt/baristaos && sudo /usr/bin/python3 /opt/baristaos/main.py export-json`.
 
    It writes `shot_history.json`, `reference_shots.json` and `beans.json`
    to a new folder beside the database, `~/.baristaos/json-export-<date>-<time>`,
@@ -288,22 +291,42 @@ release or to `STORAGE_BACKEND=json`. It only reads the database.
    were. `visualizer.json` is not part of the export: it stays its own
    `0600` file, where it is.
 
-3. With the service still stopped, keep the old JSON files and copy the
-   exported ones into place, as the service account (`sudo -u pi -i`).
+3. With the service still stopped, keep the old JSON files and put the
+   exported ones in place, as the service account (`sudo -u pi -i`).
+   This is for the default paths, where all three go to `~/.baristaos`.
    Set `EXPORT` to the folder the export printed:
 
    ```bash
    cd ~/.baristaos
    EXPORT=json-export-20261217-183000
-   BACKUP="before-rollback-$(date +%Y%m%d-%H%M%S)"
-   mkdir "$BACKUP"
-   for name in shot_history.json reference_shots.json beans.json; do
-     for file in "$name" "$name.bak"; do
-       if [ -e "$file" ]; then cp -p "$file" "$BACKUP/"; fi
+   (
+     set -e
+     backup="before-rollback-$(date +%Y%m%d-%H%M%S)"
+     mkdir "$backup"
+     for name in shot_history.json reference_shots.json beans.json; do
+       for file in "$name" "$name.bak"; do
+         if [ -e "$file" ]; then cp -p "$file" "$backup/"; fi
+       done
      done
-   done
-   cp -p "$EXPORT"/*.json .
+     for name in shot_history.json reference_shots.json beans.json; do
+       cp -p "$EXPORT/$name" "$name.rollback"
+       mv "$name.rollback" "$name"
+     done
+     echo "Done. The old JSON files are in ~/.baristaos/$backup"
+   )
    ```
+
+   It stops at the first step that fails, and copies no exported file
+   until every old one is in the backup folder. Each file is copied
+   beside its place and then renamed over it, so a `.bak` that is a link
+   to the old file keeps the old contents. If it stops, fix what it says
+   and run it again: it makes a new backup folder, and the first one
+   keeps the files from before.
+
+   The simulator's files start with `sim_`. With a custom
+   `SHOT_HISTORY_STATE`, `REFERENCE_SHOTS_STATE` or `BEAN_BAGS_STATE`,
+   the export printed where each file goes: back up that file and its
+   `.bak` first, then put the exported file there the same way.
 
 4. Go back to JSON: reinstall the previous release, or add
    `STORAGE_BACKEND=json` to `/etc/baristaos.env`. Then start the service
@@ -311,8 +334,9 @@ release or to `STORAGE_BACKEND=json`. It only reads the database.
 
 Don't delete `baristaos.db`. It still holds every shot, and the export can
 be run again from it later. The previous release keeps the last 200 shots
-(`SHOT_HISTORY_MAX`). The export writes every shot, so when the shot log
-holds more, the previous release keeps the newest 200 as it loads it. The
+by default, or `SHOT_HISTORY_MAX` when `/etc/baristaos.env` sets it. The
+export writes every shot, so when the shot log holds more, the previous
+release keeps the newest ones as it loads it, and the export says so. The
 doses of the older shots count in their bags' tally, so the amount left in
 each bag stays right, and a reference shot that is one of them is cleared.
 Those shots are no longer in the JSON log after the rollback, but they are

@@ -61,13 +61,15 @@ def storage_backend(environ: Optional[Mapping[str, str]] = None) -> str:
     return value
 
 
-def database_path(shot_history_path: str, sim: bool) -> str:
+def database_path(shot_history_path: str, sim: bool, move_legacy: bool = True) -> str:
     """The database: in the shot history file's folder, ``sim_`` in the simulator.
 
     ``shot_history_path`` is the JSON shot log the setting points at
     (``SHOT_HISTORY_STATE`` or its default). Only its folder is used.
+    ``move_legacy=False`` never moves the legacy state folder: see
+    :func:`~baristaos.state_home.expand_state_path`.
     """
-    folder = os.path.dirname(expand_state_path(shot_history_path))
+    folder = os.path.dirname(expand_state_path(shot_history_path, move_legacy))
     return os.path.join(folder, SIM_DATABASE_NAME if sim else DATABASE_NAME)
 
 

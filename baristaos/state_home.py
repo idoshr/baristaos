@@ -81,14 +81,36 @@ def state_dir(home: Optional[str] = None) -> str:
     return chosen
 
 
-def expand_state_path(path: str) -> str:
-    """Expand ``~`` and follow a fallback to the legacy state folder."""
+def current_state_dir(home: Optional[str] = None) -> str:
+    """The state folder as it is now. Nothing is moved.
+
+    The folder :func:`state_dir` chose, or would choose. A legacy folder it
+    would move is named where it still is. For a caller that only reads,
+    such as the JSON export.
+    """
+    root = os.path.abspath(home) if home is not None else os.path.expanduser("~")
+    cached = _chosen.get(root)
+    if cached is not None:
+        return cached
+    new = os.path.join(root, STATE_DIR)
+    old = os.path.join(root, LEGACY_DIR)
+    if not _occupied(new) and os.path.isdir(old):
+        return old
+    return new
+
+
+def expand_state_path(path: str, move_legacy: bool = True) -> str:
+    """Expand ``~`` and follow a fallback to the legacy state folder.
+
+    ``move_legacy=False`` resolves against :func:`current_state_dir`, so the
+    legacy folder is never moved.
+    """
     if not path:
         return path
     expanded = os.path.expanduser(path)
     home = os.path.expanduser("~")
     new_root = os.path.join(home, STATE_DIR)
     if expanded == new_root or expanded.startswith(new_root + os.sep):
-        actual = state_dir()
+        actual = state_dir() if move_legacy else current_state_dir()
         return actual + expanded[len(new_root) :]
     return expanded

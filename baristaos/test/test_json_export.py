@@ -19,7 +19,12 @@ from baristaos.bean_bags import RECENT_DOSES, BeanBags
 from baristaos.json_export import ExportError, export_json
 from baristaos.reference_shots import ReferenceShots
 from baristaos.shot_history import ShotHistory
-from baristaos.sqlite_store import SqliteShotHistory
+from baristaos.sqlite_store import (
+    APPLICATION_ID,
+    SCHEMA_VERSION,
+    DatabaseFile,
+    SqliteShotHistory,
+)
 from baristaos.test.test_main_import import CLEARED
 from baristaos.test.test_product_language import FORBIDDEN
 from baristaos.test.test_sqlite_store import NOW, record, rich_shot
@@ -461,6 +466,93 @@ class TestLeavesEverythingElseAlone(Folder):
         self.assertEqual(snapshot(self.state), before)
         self.assertEqual(sorted(os.listdir(self.dir)), ["state"])
 
+    def test_a_cut_off_database_is_refused_and_left_alone(self):
+        connection = sqlite3.connect(self.database)
+        connection.execute("PRAGMA page_size = 4096")
+        connection.execute("CREATE TABLE inventory (item TEXT)")
+        connection.executemany("INSERT INTO inventory VALUES (?)", [("x" * 500,)] * 40)
+        connection.commit()
+        connection.close()
+        with open(self.database, "r+b") as handle:
+            handle.truncate(4096)
+        before = snapshot(self.state)
+        with self.assertRaises(ExportError) as caught:
+            self.export()
+        self.assertIn("Could not read the database", str(caught.exception))
+        self.assertIn("Nothing was written", str(caught.exception))
+        self.assertEqual(snapshot(self.state), before)
+        self.assertEqual(sorted(os.listdir(self.dir)), ["state"])
+
+    def test_a_change_just_before_the_lock_is_refused_under_it(self):
+        """The checks run again once no other connection can change it."""
+        self.stores().close()
+        check = DatabaseFile.check_before_open
+        for pragma, message in (
+            ("user_version = 2", "from a newer release"),
+            ("application_id = 1234", "not a BaristaOS database"),
+        ):
+            with self.subTest(pragma):
+
+                def then_changed(source, pragma=pragma):
+                    check(source)
+                    other = sqlite3.connect(source.real_path)
+                    other.execute(f"PRAGMA {pragma}")
+                    other.close()
+
+                with mock.patch.object(DatabaseFile, "check_before_open", then_changed):
+                    with self.assertRaises(ExportError) as caught:
+                        self.export()
+                self.assertIn(message, str(caught.exception))
+                self.assertIn("Nothing was written", str(caught.exception))
+                self.assertEqual(sorted(os.listdir(self.dir)), ["state"])
+                other = sqlite3.connect(self.database)
+                other.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+                other.execute(f"PRAGMA application_id = {APPLICATION_ID}")
+                other.close()
+        self.assertEqual(self.export().shot_log.count, 0)
+
+    def test_an_empty_folder_made_during_the_export_is_not_replaced(self):
+        self.stores().close()
+        out = os.path.join(self.dir, "export")
+        write_all = json_export._write_all
+
+        def and_meanwhile(*args):
+            counts = write_all(*args)
+            os.mkdir(out)
+            return counts
+
+        with mock.patch.object(json_export, "_write_all", and_meanwhile):
+            with self.assertRaises(ExportError) as caught:
+                self.export(out)
+        self.assertIn("already exists", str(caught.exception))
+        self.assertEqual(os.listdir(out), [])
+        self.assertEqual(sorted(os.listdir(self.dir)), ["export", "state"])
+
+    def test_a_rename_that_fails_leaves_no_folder(self):
+        self.stores().close()
+        out = os.path.join(self.dir, "export")
+        with mock.patch.object(
+            json_export.os, "rename", side_effect=OSError("read-only")
+        ):
+            with self.assertRaises(ExportError) as caught:
+                self.export(out)
+        self.assertIn("read-only", str(caught.exception))
+        self.assertEqual(sorted(os.listdir(self.dir)), ["state"])
+
+        def after_a_file_appeared(staging, target):
+            with open(os.path.join(target, "theirs"), "w", encoding="utf-8"):
+                pass
+            raise OSError("not empty")
+
+        with mock.patch.object(
+            json_export.os, "rename", side_effect=after_a_file_appeared
+        ):
+            with self.assertRaises(ExportError):
+                self.export(out)
+        # Not ours any more: left with what is in it.
+        self.assertEqual(os.listdir(out), ["theirs"])
+        self.assertEqual(sorted(os.listdir(self.dir)), ["export", "state"])
+
     def test_a_setting_that_names_a_folder_is_refused(self):
         self.stores().close()
         with self.assertRaises(ExportError) as caught:
@@ -662,15 +754,78 @@ class TestCommand(unittest.TestCase):
 
     def test_past_the_cap_says_what_the_previous_release_keeps(self):
         path = os.path.join(self.home, ".baristaos", "shot_history.json")
-        with mock.patch.object(json_export, "PREVIOUS_CAP", 2):
-            self.fill(path, False, 3)
+        self.fill(path, False, 3)
+        os.environ["SHOT_HISTORY_MAX"] = "2"
+        status, printed, _ = self.run_main(
+            "export-json", "--out", os.path.join(self.home, "export")
+        )
+        self.assertEqual(status, 0)
+        self.assertIn("keeps the last 2 shots (SHOT_HISTORY_MAX)", printed)
+        self.assertIn("keeps the newest 2 and counts", printed)
+        self.assertNotRegex(printed, FORBIDDEN)
+        self.assertEqual(self.shots_in(os.path.join(self.home, "export", NAMES[0])), 3)
+
+        os.environ["SHOT_HISTORY_MAX"] = "3"
+        status, printed, _ = self.run_main(
+            "export-json", "--out", os.path.join(self.home, "export-3")
+        )
+        self.assertEqual(status, 0)
+        self.assertNotIn("keeps the last", printed)
+
+    def test_the_default_cap_is_named_as_the_default(self):
+        path = os.path.join(self.home, ".baristaos", "shot_history.json")
+        self.fill(path, False, 3)
+        with mock.patch.object(ShotHistory, "MAX_SHOTS", 2):
             status, printed, _ = self.run_main(
                 "export-json", "--out", os.path.join(self.home, "export")
             )
         self.assertEqual(status, 0)
-        self.assertIn("keeps the last 2 shots", printed)
-        self.assertIn("keeps the newest 2 and counts", printed)
-        self.assertNotRegex(printed, FORBIDDEN)
+        self.assertIn(
+            "keeps the last 2 shots (the default; SHOT_HISTORY_MAX changes it)",
+            printed,
+        )
+
+    def test_a_cap_the_json_backend_refuses_is_named_and_all_is_written(self):
+        path = os.path.join(self.home, ".baristaos", "shot_history.json")
+        self.fill(path, False, 3)
+        for value in ("lots", "0"):
+            with self.subTest(value):
+                os.environ["SHOT_HISTORY_MAX"] = value
+                out = os.path.join(self.home, "export-" + value)
+                status, printed, errors = self.run_main("export-json", "--out", out)
+                self.assertEqual((status, errors), (0, ""))
+                self.assertIn(f"SHOT_HISTORY_MAX {value!r} is not a whole", printed)
+                self.assertEqual(self.shots_in(os.path.join(out, NAMES[0])), 3)
+
+    def legacy_folder(self):
+        """A ~/.smart_espresso the service would move on its next start."""
+        legacy = os.path.join(self.home, ".smart_espresso")
+        self.fill(os.path.join(legacy, "shot_history.json"), False, 2)
+        with open(os.path.join(legacy, "shot_history.json"), "w") as handle:
+            handle.write('{"version":1,"next_id":1,"shots":[]}\n')
+        return legacy
+
+    def test_a_refused_export_leaves_the_legacy_folder_where_it_is(self):
+        legacy = self.legacy_folder()
+        before = snapshot(legacy)
+        out = os.path.join(self.home, "taken")
+        os.mkdir(out)
+        status, _, errors = self.run_main("export-json", "--out", out)
+        self.assertEqual(status, 1)
+        self.assertIn("already exists", errors)
+        self.assertEqual(snapshot(legacy), before)
+        self.assertFalse(os.path.lexists(os.path.join(self.home, ".baristaos")))
+
+    def test_the_legacy_folder_is_exported_where_it_is(self):
+        legacy = self.legacy_folder()
+        status, printed, _ = self.run_main("export-json")
+        self.assertEqual(status, 0)
+        self.assertFalse(os.path.lexists(os.path.join(self.home, ".baristaos")))
+        exports = [n for n in os.listdir(legacy) if n.startswith("json-export-")]
+        self.assertEqual(len(exports), 1)
+        folder = os.path.join(legacy, exports[0])
+        self.assertEqual(self.shots_in(os.path.join(folder, NAMES[0])), 2)
+        self.assertIn(os.path.join(legacy, "shot_history.json"), printed)
 
 
 if __name__ == "__main__":

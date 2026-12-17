@@ -325,11 +325,12 @@ class DatabaseFile:
     ``path`` is the configured name. A link is followed: SQLite keeps the
     ``-wal`` and ``-shm`` beside the file it leads to, ``real_path``.
     :meth:`check_before_open` opens, creates and changes nothing, so it
-    can be run on a database another process has open.
+    can be run on a database another process has open. With
+    ``move_legacy=False`` naming it moves nothing either.
     """
 
-    def __init__(self, path: str):
-        self.path = expand_state_path(path)
+    def __init__(self, path: str, move_legacy: bool = True):
+        self.path = expand_state_path(path, move_legacy)
         self.real_path = os.path.realpath(self.path)
 
     def check_before_open(self) -> None:
@@ -372,11 +373,15 @@ class DatabaseFile:
                 shutil.copyfile(self.real_path + "-wal", copy + "-wal")
             connection = sqlite3.connect(copy, isolation_level=None)
             try:
-                version = connection.execute("PRAGMA user_version").fetchone()[0]
-                self._check_ours(connection, version)
-                self._check_version(version)
+                self.check_connection(connection)
             finally:
                 connection.close()
+
+    def check_connection(self, connection: sqlite3.Connection) -> None:
+        """Run the ownership and version checks on an open connection."""
+        version = connection.execute("PRAGMA user_version").fetchone()[0]
+        self._check_ours(connection, version)
+        self._check_version(version)
 
     def _check_version(self, version: int) -> None:
         """Refuse a database from a newer release: it is never changed."""
@@ -520,9 +525,7 @@ class Database(DatabaseFile):
         another program. Only an accepted file is made 0600, before
         anything is written to it.
         """
-        version = connection.execute("PRAGMA user_version").fetchone()[0]
-        self._check_ours(connection, version)
-        self._check_version(version)
+        self.check_connection(connection)
         self.secure_files()
         mode = connection.execute("PRAGMA journal_mode = WAL").fetchone()[0]
         if str(mode).lower() != "wal":

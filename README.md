@@ -283,12 +283,13 @@ release or to `STORAGE_BACKEND=json`. It only reads the database.
 
    It writes `shot_history.json`, `reference_shots.json` and `beans.json`
    to a new folder beside the database, `~/.baristaos/json-export-<date>-<time>`,
-   and prints the full path where each file goes. `--out FOLDER` names
-   another new folder instead; it must not exist yet, and should be in a
-   folder only you can change, as the default is. `--sim` (or
-   `ADC_TYPE=SIM`) exports the simulator's `sim_baristaos.db` as
-   `sim_shot_history.json`, `sim_reference_shots.json` and
-   `sim_beans.json`. With a custom path, each file takes the name its
+   and prints the full path where each file goes, spelled as its setting
+   gives it. `--out FOLDER` names another new folder instead; it must not
+   exist yet, must not take the name of a JSON file, its `.bak` or the
+   database's files, and should be in a folder only you can change, as the
+   default is. `--sim` (or `ADC_TYPE=SIM`) exports the simulator's
+   `sim_baristaos.db` as `sim_shot_history.json`, `sim_reference_shots.json`
+   and `sim_beans.json`. With a custom path, each file takes the name its
    setting gives. When two have the same name in different folders, the
    second gets its setting in front, such as `BEAN_BAGS_STATE-beans.json`.
 

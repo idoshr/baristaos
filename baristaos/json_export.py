@@ -60,6 +60,7 @@ from baristaos.sqlite_store import (
     StorageError,
     _retired_payload,
     _samples_from_json,
+    database_names,
     next_shot_id,
     read_bags,
     read_references,
@@ -165,11 +166,13 @@ def export_json(
     )
     names = _file_names(named)
     # Absolute, as the service resolves them from its working folder: the
-    # restore is run from another one.
-    targets = [(setting, os.path.abspath(path)) for setting, path in named]
+    # restore is run from another one. Spelled as configured, ``..`` and all:
+    # after a link, ``..`` leads where the link goes, not back.
+    targets = [(setting, _absolute(path)) for setting, path in named]
     out = os.path.abspath(_named(folder))
     if os.path.lexists(out):
         raise ExportError(_already_exists(out))
+    _check_name_is_free(out, targets, source)
     if not os.path.isfile(source.real_path):
         raise ExportError(
             f"There is no database at {source.path}. Check SHOT_HISTORY_STATE "
@@ -223,6 +226,44 @@ def export_json(
         skipped=counts["skipped"],
         previous_cap=previous_cap,
     )
+
+
+def _absolute(path: str) -> str:
+    """``path`` from the working folder, its parts as they are written."""
+    return path if os.path.isabs(path) else os.path.join(os.getcwd(), path)
+
+
+def _resolved(path: str) -> set:
+    """The names ``path`` reaches: the file a link leads to, and the entry.
+
+    A write replaces the entry, so a link there counts as both, as the
+    service's own check counts it.
+    """
+    folder, entry = os.path.split(path)
+    return {os.path.realpath(path), os.path.join(os.path.realpath(folder), entry)}
+
+
+def _check_name_is_free(out: str, targets: list, source: DatabaseFile) -> None:
+    """Refuse an ``out`` that is a name a JSON file or the database uses.
+
+    Such a name can be free now, as a JSON file SQLite never made, or a
+    ``-wal`` after a clean stop. A folder there would stop the restore
+    copying the file in, or SQLite opening the database again.
+    """
+    taken = _resolved(out)
+    reserved = [
+        (f"{path} (or its .bak), the file {setting} names", (path, path + ".bak"))
+        for setting, path in targets
+    ]
+    # SQLite keeps -wal and -shm beside the file a link leads to.
+    database = database_names(source.path) + database_names(source.real_path)
+    reserved.append((f"the database {source.path} (or its -wal or -shm)", database))
+    for owner, paths in reserved:
+        if any(taken & _resolved(path) for path in paths):
+            raise ExportError(
+                f"Could not create {out}: that name is for {owner}. Name "
+                "another folder with --out. Nothing was written."
+            )
 
 
 def _named(path: str) -> str:

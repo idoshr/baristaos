@@ -547,6 +547,70 @@ class TestLeavesEverythingElseAlone(Folder):
         for exported, name in zip(result.files, relative):
             self.assertEqual(exported.rollback_path, os.path.join(os.getcwd(), name))
 
+    def test_a_destination_through_a_link_keeps_its_dot_dot(self):
+        self.stores().close()
+        elsewhere = os.path.join(self.dir, "elsewhere")
+        os.makedirs(os.path.join(elsewhere, "child"))
+        os.symlink(os.path.join(elsewhere, "child"), os.path.join(self.dir, "link"))
+        self.addCleanup(os.chdir, os.getcwd())
+        os.chdir(self.dir)
+        absolute = os.path.join(os.getcwd(), "link", "..", "reference_shots.json")
+        relative = os.path.join("link", "..", "beans.json")
+        result = export_json(self.database, "export", self.paths[0], absolute, relative)
+        # The JSON backend opens these names: ".." after the link is the
+        # folder the link leads into, not this one.
+        reference, beans = result.files[1].rollback_path, result.files[2].rollback_path
+        self.assertEqual(reference, absolute)
+        self.assertEqual(beans, os.path.join(os.getcwd(), relative))
+        self.assertEqual(
+            os.path.realpath(reference),
+            os.path.join(os.path.realpath(elsewhere), "reference_shots.json"),
+        )
+        self.assertNotEqual(os.path.abspath(beans), beans)
+
+    def assert_name_is_refused(self, out, *words):
+        before = snapshot(self.state)
+        listing = sorted(os.listdir(self.dir))
+        with self.assertRaises(ExportError) as caught:
+            self.export(out)
+        message = str(caught.exception)
+        for word in ("Name another folder with --out", "Nothing was written", *words):
+            self.assertIn(word, message)
+        self.assertFalse(os.path.lexists(out))
+        self.assertEqual(sorted(os.listdir(self.dir)), listing)
+        self.assertEqual(snapshot(self.state), before)
+
+    def test_an_output_folder_on_a_json_files_name_is_refused(self):
+        self.stores().close()
+        settings = ("SHOT_HISTORY_STATE", "REFERENCE_SHOTS_STATE", "BEAN_BAGS_STATE")
+        for setting, path in zip(settings, self.paths):
+            for name in (path, path + ".bak"):
+                with self.subTest(name=name):
+                    self.assert_name_is_refused(name, setting, path)
+
+    def test_an_output_folder_on_a_json_files_name_through_a_link_is_refused(self):
+        self.stores().close()
+        alias = os.path.join(self.dir, "alias")
+        os.symlink(self.state, alias)
+        self.assert_name_is_refused(
+            os.path.join(alias, "beans.json"), "BEAN_BAGS_STATE"
+        )
+
+    def test_an_output_folder_where_a_json_file_link_leads_is_refused(self):
+        self.stores().close()
+        elsewhere = os.path.join(self.dir, "elsewhere")
+        os.makedirs(elsewhere)
+        os.symlink(os.path.join(elsewhere, "shots.json"), self.paths[0])
+        self.assert_name_is_refused(
+            os.path.join(elsewhere, "shots.json"), "SHOT_HISTORY_STATE"
+        )
+
+    def test_an_output_folder_on_the_databases_wal_is_refused(self):
+        self.stores().close()
+        for suffix in ("-wal", "-shm"):
+            with self.subTest(suffix=suffix):
+                self.assert_name_is_refused(self.database + suffix, "the database")
+
     def test_a_folder_in_a_folder_that_does_not_exist_is_refused(self):
         self.stores().close()
         before = snapshot(self.state)

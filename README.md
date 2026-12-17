@@ -1036,7 +1036,9 @@ itself, so it never crosses the network in clear (see
 - **Tank count looks wrong**: It counts measured water only. Delete
   `WATER_TANK_STATE` to start over, and press _I refilled the tank_ at every refill
 - **Shot history looks wrong**: A saved shot flowed for at least 2 s, reached
-  5 ml, and peaked at 2 bar. Delete `SHOT_HISTORY_STATE` to start the log over
+  5 ml, and peaked at 2 bar. Delete `SHOT_HISTORY_STATE` and its `.bak` to
+  start the log over, and move any `shot_history.json.corrupt-*` copies out of
+  the folder too, or reference shots are kept until the new log is saved
 - **Permissions**: `sudo usermod -a -G spi,i2c,gpio pi && sudo reboot`
 
 ## Project Structure

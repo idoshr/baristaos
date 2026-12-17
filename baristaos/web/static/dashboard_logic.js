@@ -1114,7 +1114,11 @@
   // last bean saved. A shot linked to another bag whose name is not known
   // yet never takes the active bag's name: saving it would file the shot
   // under the wrong bean. The dose prefill stays the last dose saved.
-  function shotFormDefaults(shot, memory, bags) {
+  // ``references`` is optional: the reference shots from the status poll.
+  // The default reference is a shot with no bean, and it keeps its bean
+  // empty here. A bean filled in would be saved with a note or a rating,
+  // and the server would then clear the default.
+  function shotFormDefaults(shot, memory, bags, references) {
     const body = shot || {};
     const remembered = memory || {};
     const hasDose = typeof body.dose === "number" && isFinite(body.dose);
@@ -1135,6 +1139,7 @@
       : "";
     let bean = "";
     if (typeof body.bean === "string" && body.bean.trim()) bean = body.bean;
+    else if (isDefaultReference(body, references)) bean = "";
     else if (typeof linked === "string" && linked) bean = linked;
     else if (active) bean = active;
     // A shot linked to a bag whose name is not known yet gets no guess:
@@ -1279,6 +1284,14 @@
     return referenceShotId(beans[key]);
   }
 
+  // A shot with no bean that the default reference names.
+  function isDefaultReference(shot, references) {
+    const body = shot || {};
+    const id = referenceShotId(body.id);
+    if (id == null || referenceKey(body.bean) != null) return false;
+    return referenceShotId(references && references.default) === id;
+  }
+
   // The bean's own reference, then the default. One rule for the shot
   // detail and for the live curve, so the two never disagree.
   function referenceFor(bean, references) {
@@ -1309,11 +1322,15 @@
     };
   }
 
-  // Behind the live curve: the reference for the last bean saved, else the
-  // default. Null when the setting is off or there is nothing to show.
-  function liveReferenceId(references, lastBean) {
+  // Behind the live curve: the reference for the active bag's name, so a
+  // bag switch moves it on the next status poll. With no bag active, the
+  // reference for the last bean saved. Either way the default when that
+  // bean has none. Null when the setting is off or there is nothing to show.
+  function liveReferenceId(references, activeBean, lastBean) {
     if (!references || references.live_overlay === false) return null;
-    const chosen = referenceFor(lastBean, references);
+    const bean =
+      typeof activeBean === "string" && activeBean.trim() ? activeBean : lastBean;
+    const chosen = referenceFor(bean, references);
     return chosen ? chosen.id : null;
   }
 

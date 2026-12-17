@@ -1957,24 +1957,41 @@ class TestReferenceShot:
         assert nothing["compareId"] is None
         assert nothing["isReference"] is False
 
-    def test_the_live_curve_uses_the_last_bean_unless_turned_off(self):
+    def test_the_live_curve_follows_the_active_bag_unless_turned_off(self):
         refs = dict(REFERENCES)
-        assert (
-            call("logic.liveReferenceId(%s, 'ETHIOPIA GUJI')" % json.dumps(refs)) == 76
-        )
-        assert call("logic.liveReferenceId(%s, '')" % json.dumps(refs)) == 79
-        assert call("logic.liveReferenceId(%s, 'Kenya')" % json.dumps(refs)) == 79
+
+        def live(active, last, references=None):
+            return call(
+                "logic.liveReferenceId(%s, %s, %s)"
+                % (
+                    json.dumps(refs if references is None else references),
+                    json.dumps(active),
+                    json.dumps(last),
+                )
+            )
+
+        # The active bag's name wins over the last bean saved.
+        assert live("ETHIOPIA GUJI", "Kenya") == 76
+        # After a switch to a bag with no reference of its own: the default,
+        # not the previous bean's reference.
+        assert live("Kenya", "Ethiopia Guji") == 79
+        # With no bag active: the last bean saved, else the default.
+        assert live(None, "ETHIOPIA GUJI") == 76
+        assert live(None, "") == 79
+        assert live(None, "Kenya") == 79
+        assert live("", "ethiopia guji") == 76
+        assert live("  ", "ethiopia guji") == 76
+        # Nothing to show when there is no default and no bean reference.
+        assert live("Kenya", "", {"beans": {}, "default": None}) is None
         refs["live_overlay"] = False
-        assert (
-            call("logic.liveReferenceId(%s, 'ethiopia guji')" % json.dumps(refs))
-            is None
-        )
+        assert live("Ethiopia Guji", "Ethiopia Guji") is None
+        assert live(None, "ethiopia guji") is None
         assert call("logic.liveOverlaySetting(%s)" % json.dumps(refs)) == {
             "on": False,
             "text": "Off",
         }
         assert call("logic.liveOverlaySetting(null)") == {"on": True, "text": "On"}
-        assert call("logic.liveReferenceId(null, 'ethiopia guji')") is None
+        assert call("logic.liveReferenceId(null, 'ethiopia guji', '')") is None
 
     def test_differences_have_a_sign_and_a_unit(self):
         # 76 and 78 are both reliable volumes.
@@ -2116,7 +2133,25 @@ class TestReferenceShot:
         paint = self.page[self.page.find("function paintHeroCurve(") :]
         paint = paint[: paint.find("\nfunction ")]
         assert "slot.source === 'live'" in paint
-        assert "DashboardLogic.liveReferenceId(" in paint
+        assert "const wanted = wantedLiveReference();" in paint
+
+    def test_the_live_reference_follows_the_active_bag_on_the_page(self):
+        def block(name):
+            start = self.page.index("function %s(" % name)
+            return self.page[start : self.page.index("\n}\n", start)]
+
+        wanted = block("wantedLiveReference")
+        assert "DashboardLogic.liveReferenceId(" in wanted
+        assert "activeBag ? activeBag.name : null, shotMemory.last_bean" in wanted
+        # The loader and the painter ask the same question.
+        assert "const wanted = wantedLiveReference();" in block("syncLiveReference")
+        assert "const wanted = wantedLiveReference();" in block("paintHeroCurve")
+        assert self.page.count("DashboardLogic.liveReferenceId(") == 1
+        # render() reads the active bag before the hero curve picks a
+        # reference, so a bag switch shows on the next status poll.
+        assert "renderBeans(data.beans," in block("render")
+        poll = block("poll")
+        assert poll.index("render(data);") < poll.index("await refreshHeroCurve(data);")
 
     def test_actions_toast_and_setting_copy(self):
         assert (
@@ -2654,6 +2689,42 @@ class TestBeanBags:
         # The dose prefill is still the last dose saved.
         assert defaults({})["dose"] == 18
         assert defaults({"dose": 16.5})["dose"] == 16.5
+        # The default reference keeps its empty bean: see the next test.
+
+    def test_the_default_reference_keeps_its_empty_bean(self):
+        memory = json.dumps({"last_dose": 18, "last_bean": "Last bean"})
+        bags = json.dumps({"active": _bag(name="Active bag"), "names": {"2": "Gicha"}})
+        refs = json.dumps({"beans": {"gicha": 78}, "default": 79, "live_overlay": True})
+
+        def defaults(shot, with_bags=True):
+            args = [json.dumps(shot), memory, bags if with_bags else "null", refs]
+            return call("logic.shotFormDefaults(%s)" % ", ".join(args))
+
+        # Saving a note or a rating sends the bean field as it is, so a bean
+        # filled in here would be stored and the server would clear the default.
+        default = defaults({"id": 79, "note": "Syrupy", "rating": 4})
+        assert default["bean"] == ""
+        assert default["note"] == "Syrupy"
+        assert default["rating"] == 4
+        assert default["dose"] == 18
+        assert defaults({"id": 79}, with_bags=False)["bean"] == ""
+        assert defaults({"id": 79, "bean": "  "})["bean"] == ""
+        assert defaults({"id": 79, "bean_bag_id": 2})["bean"] == ""
+        assert defaults({"id": 79, "bean_bag_id": 1})["bean"] == ""
+        # A shot that is not the default reference is prefilled as before.
+        assert defaults({"id": 80})["bean"] == "Active bag"
+        assert defaults({"id": 80}, with_bags=False)["bean"] == "Last bean"
+        assert defaults({"id": 80, "bean_bag_id": 2})["bean"] == "Gicha"
+        # A bean's own reference keeps its bean.
+        assert defaults({"id": 78, "bean": "Gicha"})["bean"] == "Gicha"
+        # No references read yet, or no default: today's prefill.
+        no_refs = call("logic.shotFormDefaults({id: 79}, %s, %s)" % (memory, bags))
+        assert no_refs["bean"] == "Active bag"
+        no_default = call(
+            "logic.shotFormDefaults({id: 79}, %s, %s, {beans: {}, default: null})"
+            % (memory, bags)
+        )
+        assert no_default["bean"] == "Active bag"
 
     def test_the_page_wires_the_line_the_notice_and_the_section(self):
         for marker in (
@@ -2672,7 +2743,7 @@ class TestBeanBags:
             assert marker in self.page, marker
         assert "renderBeans(data.beans," in self.page
         assert "typeof DashboardLogic.beanLine !== 'function'" in self.page
-        assert "{ active: activeBag, names: beanNames }" in self.page
+        assert "{ active: activeBag, names: beanNames }, references" in self.page
         # Writes send the dashboard header.
         bean_block = self.page[self.page.index("async function postBeans") :]
         assert "'X-Espresso-Dashboard': '1'" in bean_block[:800]

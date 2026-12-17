@@ -473,6 +473,25 @@ class TestReferenceRoutes(unittest.TestCase):
             {"beans": {}, "default": 79, "live_overlay": True},
         )
 
+    def test_a_note_and_rating_on_the_default_reference_keep_it_the_default(self):
+        # 79 has no bean. The shot form now leaves its bean field empty, and
+        # sends it as it is with the note and the rating.
+        self.client.post("/api/shots/79/reference", headers=HEADER)
+        saved = self.client.post(
+            "/api/shots/79",
+            json={"bean": "", "note": "Syrupy", "rating": 4},
+            headers=HEADER,
+        )
+        self.assertEqual(saved.status_code, 200)
+        shot = saved.get_json()
+        self.assertNotIn("bean", shot)
+        self.assertEqual((shot["note"], shot["rating"]), ("Syrupy", 4))
+        self.assertEqual(
+            self.client.get("/api/reference-shots").get_json()["default"], 79
+        )
+        status = self.client.get("/api/status").get_json()
+        self.assertEqual(status["shots"]["references"]["default"], 79)
+
     def test_the_shot_records_are_not_touched(self):
         self.client.post("/api/shots/76/reference", headers=HEADER)
         self.client.post(

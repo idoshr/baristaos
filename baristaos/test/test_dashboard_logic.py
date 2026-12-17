@@ -1965,8 +1965,8 @@ class TestReferenceShot:
                 "logic.liveReferenceId(%s, %s, %s)"
                 % (
                     json.dumps(refs if references is None else references),
-                    json.dumps(active),
                     json.dumps(last),
+                    json.dumps(active),
                 )
             )
 
@@ -1991,7 +1991,7 @@ class TestReferenceShot:
             "text": "Off",
         }
         assert call("logic.liveOverlaySetting(null)") == {"on": True, "text": "On"}
-        assert call("logic.liveReferenceId(null, 'ethiopia guji', '')") is None
+        assert call("logic.liveReferenceId(null, '', 'ethiopia guji')") is None
 
     def test_differences_have_a_sign_and_a_unit(self):
         # 76 and 78 are both reliable volumes.
@@ -2142,7 +2142,9 @@ class TestReferenceShot:
 
         wanted = block("wantedLiveReference")
         assert "DashboardLogic.liveReferenceId(" in wanted
-        assert "activeBag ? activeBag.name : null, shotMemory.last_bean" in wanted
+        # The last bean comes second, the only argument an older cached
+        # dashboard_logic.js reads, so a mixed page and script keep it.
+        assert "shotMemory.last_bean, activeBag ? activeBag.name : null" in wanted
         # The loader and the painter ask the same question.
         assert "const wanted = wantedLiveReference();" in block("syncLiveReference")
         assert "const wanted = wantedLiveReference();" in block("paintHeroCurve")
@@ -2725,6 +2727,22 @@ class TestBeanBags:
             % (memory, bags)
         )
         assert no_default["bean"] == "Active bag"
+
+    def test_a_blank_bean_is_left_out_for_a_shot_that_had_none(self):
+        # Another screen may have given the shot a bean while this form was
+        # open: a blank must not take it away. A bean typed in, or a bean
+        # the shot had and the form cleared, is still sent.
+        start = self.page.index("async function saveShotDetails(")
+        save = self.page[start : self.page.index("\n}\n", start)]
+        literal = save[save.index("const body = {") :]
+        literal = literal[: literal.index("};")]
+        assert "bean" not in literal
+        assert (
+            "const hadBean = typeof shot.bean === 'string' && shot.bean.trim() !== '';"
+            in save
+        )
+        assert "if (hadBean || bean.trim()) body.bean = bean;" in save
+        assert save.index("body.bean = bean;") < save.index("JSON.stringify(body)")
 
     def test_the_page_wires_the_line_the_notice_and_the_section(self):
         for marker in (

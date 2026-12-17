@@ -1326,7 +1326,9 @@
   // bag switch moves it on the next status poll. With no bag active, the
   // reference for the last bean saved. Either way the default when that
   // bean has none. Null when the setting is off or there is nothing to show.
-  function liveReferenceId(references, activeBean, lastBean) {
+  // activeBean comes last: a new page that meets an older cached copy of
+  // this file, which reads only lastBean, still gets the last bean's one.
+  function liveReferenceId(references, lastBean, activeBean) {
     if (!references || references.live_overlay === false) return null;
     const bean =
       typeof activeBean === "string" && activeBean.trim() ? activeBean : lastBean;

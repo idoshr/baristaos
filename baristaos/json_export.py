@@ -105,9 +105,14 @@ class ExportResult:
         return (self.shot_log, self.references, self.beans)
 
     @property
+    def previous_cap(self) -> int:
+        """How many shots the previous release keeps in its JSON log."""
+        return PREVIOUS_CAP
+
+    @property
     def past_previous_cap(self) -> bool:
         """Whether the previous release keeps fewer shots than were written."""
-        return self.shot_log.count > PREVIOUS_CAP
+        return self.shot_log.count > self.previous_cap
 
 
 def default_folder(database: str, now: Optional[datetime] = None) -> str:

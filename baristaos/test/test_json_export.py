@@ -668,7 +668,8 @@ class TestCommand(unittest.TestCase):
                 "export-json", "--out", os.path.join(self.home, "export")
             )
         self.assertEqual(status, 0)
-        self.assertIn("keeps the last 200 shots", printed)
+        self.assertIn("keeps the last 2 shots", printed)
+        self.assertIn("keeps the newest 2 and counts", printed)
         self.assertNotRegex(printed, FORBIDDEN)
 
 

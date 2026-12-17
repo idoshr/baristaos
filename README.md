@@ -272,6 +272,9 @@ release or to `STORAGE_BACKEND=json`. It only reads the database.
    sudo -u pi -H /opt/baristaos/.venv/bin/python /opt/baristaos/main.py export-json
    ```
 
+   A hand-copied unit runs `/usr/bin/python3` as root, so there it is
+   `sudo /usr/bin/python3 /opt/baristaos/main.py export-json`.
+
    It writes `shot_history.json`, `reference_shots.json` and `beans.json`
    to a new folder beside the database, `~/.baristaos/json-export-<date>-<time>`,
    and prints where each file goes. `--out FOLDER` names another new
@@ -286,17 +289,20 @@ release or to `STORAGE_BACKEND=json`. It only reads the database.
    `0600` file, where it is.
 
 3. With the service still stopped, keep the old JSON files and copy the
-   exported ones into place, as the service account (`sudo -u pi -i`):
+   exported ones into place, as the service account (`sudo -u pi -i`).
+   Set `EXPORT` to the folder the export printed:
 
    ```bash
    cd ~/.baristaos
-   mkdir before-rollback
+   EXPORT=json-export-20261217-183000
+   BACKUP="before-rollback-$(date +%Y%m%d-%H%M%S)"
+   mkdir "$BACKUP"
    for name in shot_history.json reference_shots.json beans.json; do
      for file in "$name" "$name.bak"; do
-       if [ -e "$file" ]; then cp -p "$file" before-rollback/; fi
+       if [ -e "$file" ]; then cp -p "$file" "$BACKUP/"; fi
      done
    done
-   cp -p json-export-<date>-<time>/*.json .
+   cp -p "$EXPORT"/*.json .
    ```
 
 4. Go back to JSON: reinstall the previous release, or add

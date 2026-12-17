@@ -14,7 +14,6 @@ from baristaos.app import BaristaOS
 from baristaos.bean_bags import DEFAULT_STATE_PATH as DEFAULT_BEANS_PATH
 from baristaos.channeling_guard import thresholds_from_env as channeling_from_env
 from baristaos.flow_calibration import calibration_path, load_pulses_per_liter
-from baristaos.json_export import PREVIOUS_CAP as PREVIOUS_SHOT_CAP
 from baristaos.json_export import ExportError
 from baristaos.json_export import default_folder as default_export_folder
 from baristaos.json_export import export_json
@@ -1044,11 +1043,11 @@ def export_json_files(sim, out=None) -> int:
             "read. The dashboard does not show them either."
         )
     if result.past_previous_cap:
+        cap = result.previous_cap
         print(
-            f"The previous release keeps the last {PREVIOUS_SHOT_CAP} shots. "
-            "When it loads this shot log it keeps the newest "
-            f"{PREVIOUS_SHOT_CAP} and counts the older shots' doses in their "
-            "bags. The database still has every shot."
+            f"The previous release keeps the last {cap} shots. When it loads "
+            f"this shot log it keeps the newest {cap} and counts the older "
+            "shots' doses in their bags. The database still has every shot."
         )
     print(
         "The database and the JSON files already in place were not changed. "

@@ -397,7 +397,9 @@ kept:
   `baristaos.db`, in the folder of `SHOT_HISTORY_STATE`
   (`~/.baristaos` by default). The simulator uses `sim_baristaos.db` in
   the same folder. Every shot is kept. `SHOT_HISTORY_MAX`,
-  `REFERENCE_SHOTS_STATE` and `BEAN_BAGS_STATE` are not used.
+  `REFERENCE_SHOTS_STATE` and `BEAN_BAGS_STATE` are not used. Two
+  installs whose `SHOT_HISTORY_STATE` files are in one folder share one
+  database, so give each install its own folder.
 - `json`: the previous release's files, `SHOT_HISTORY_STATE`,
   `REFERENCE_SHOTS_STATE` and `BEAN_BAGS_STATE`. The shot log still keeps
   the last 200 shots (`SHOT_HISTORY_MAX`). This fallback is kept for one
@@ -415,17 +417,26 @@ the card, and a shot is reported saved only once that has worked, so a
 saved shot survives a power cut, as it does with the JSON files. If the
 checkpoint fails, the shot is kept, the checkpoint alone is tried again
 (after half a second, then less often, up to every 30 seconds), and the
-shot counts as saved once a checkpoint works. A profile, tank, calibration
-or Visualizer file that would be the database, or its `-wal` or `-shm`, is
-refused at startup, and so is a Visualizer file that would be one of the
-JSON files kept for going back. BaristaOS marks its database with its own
-SQLite `application_id`. An unmarked database counts as BaristaOS's only
-when its tables and indexes are exactly BaristaOS's, as a test build of
-this release left them, and it is marked then. A file at the database's
-path that is another program's database (even one with no tables yet) or
-from a newer release stops BaristaOS at startup and is left as it was. An
-empty file is set up as a new database. `visualizer.json` is never stored
-in the database.
+shot counts as saved once a checkpoint works. A reference shot or bean
+bag change answers once its commit is in, as the JSON files answer once
+written; if its checkpoint fails, that checkpoint is tried again the same
+way. A profile, tank, calibration or Visualizer file that would be the
+database, or its `-wal` or `-shm`, is refused at startup, and so is a
+Visualizer file that would be one of the JSON files kept for going back.
+So is a `SHOT_HISTORY_STATE`, `REFERENCE_SHOTS_STATE` or `BEAN_BAGS_STATE`
+file that would be the database, its `-wal` or `-shm`, or a profile, tank
+or calibration file, counting each file's `.bak`: those files are kept as
+they are for going back to JSON. Nor can the database be the Visualizer
+file of another dashboard open in the same process.
+BaristaOS marks its database with its own SQLite `application_id`. An
+unmarked database counts as BaristaOS's only when its tables and indexes
+are exactly BaristaOS's, as a test build of this release left them, and it
+is marked then. An unmarked file is checked in a temporary copy of it and
+its `-wal`, so the file and its `-wal` are not opened for that check. A
+file at the database's path that is another program's database (even one
+with no tables yet) or from a newer release stops BaristaOS at startup and
+is left as it was, `-wal` included. An empty file is set up as a new
+database. `visualizer.json` is never stored in the database.
 
 `MACHINE_PROFILE` chooses the machine. Leave it unset on a fresh
 install and the state is Machine not set: tank capacity is null and
@@ -809,7 +820,9 @@ summary, as before. A negative or non-numeric `offset` or `limit` answers
 `GET /api/shots/<id>` returns one shot with its curves. That object is what
 a later shareable shot card would be drawn from — start, duration, volume,
 peaks and curves. This change charts the shot; it does not render the card.
-An unknown id answers `404`.
+An unknown id answers `404`. With SQLite, a shot or list the database can't
+read right now answers `503` with `{"error": "shot not read"}`, and so does
+a Visualizer download or upload of that shot.
 
 ```json
 {

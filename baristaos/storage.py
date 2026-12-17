@@ -20,7 +20,7 @@ there. Any other value is refused at startup.
 
 import os
 from dataclasses import dataclass
-from typing import Optional
+from typing import Callable, Mapping, Optional
 
 from baristaos.bean_bags import BeanBags
 from baristaos.channeling_guard import ChannelingThresholds
@@ -43,7 +43,7 @@ BACKENDS = (SQLITE, JSON)
 DEFAULT_BACKEND = SQLITE
 
 
-def storage_backend(environ=None) -> str:
+def storage_backend(environ: Optional[Mapping[str, str]] = None) -> str:
     """``sqlite`` or ``json`` from ``STORAGE_BACKEND``. Unset or empty is sqlite.
 
     Case and surrounding spaces are ignored. Any other value raises
@@ -167,7 +167,9 @@ def open_stores(
     return Stores(backend, history, references, beans)
 
 
-def saved_bag_source(history: ShotHistory, beans_path: str):
+def saved_bag_source(
+    history: ShotHistory, beans_path: str
+) -> Callable[[], Optional[int]]:
     """The active bag id source for a shot log running without the dashboard.
 
     Read only: with the dashboard off nothing changes the bags.

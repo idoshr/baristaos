@@ -1088,6 +1088,90 @@ print("shutdown-ok")
             ["sim_baristaos.db"],
         )
 
+    def test_sqlite_keeps_the_json_files_off_the_database_and_other_writers(self):
+        script = (
+            _NO_SENSORS
+            + """
+import os
+from baristaos.state_home import expand_state_path
+
+def refused(environ, words):
+    for web in ("true", "false"):
+        try:
+            main.build_from_env(sim=True, environ=dict(environ, WEB_ENABLE=web))
+        except ValueError as error:
+            assert words in str(error), (environ, web, error)
+        else:
+            raise AssertionError(f"accepted: {environ}, WEB_ENABLE={web}")
+
+os.makedirs(expand_state_path("~/.baristaos"))
+log = expand_state_path("~/.baristaos/sim_baristaos.db-wal")
+with open(log, "w") as handle:
+    handle.write('{"version": 1, "shots": []}')
+# The old shot log as the database's WAL: opening it would take the log.
+refused(
+    {"SHOT_HISTORY_STATE": "~/.baristaos/sim_baristaos.db-wal"},
+    "SHOT_HISTORY_STATE",
+)
+# A reference or bags file, or its .bak, that is the database or a sidecar.
+refused(
+    {"REFERENCE_SHOTS_STATE": "~/.baristaos/sim_baristaos.db"},
+    "REFERENCE_SHOTS_STATE",
+)
+refused(
+    {"BEAN_BAGS_STATE": "~/.baristaos/sim_baristaos.db-shm"},
+    "BEAN_BAGS_STATE",
+)
+# The tank writing over the bags kept for going back.
+refused(
+    {"WATER_TANK_STATE": "~/.baristaos/b.json", "BEAN_BAGS_STATE": "~/.baristaos/b.json"},
+    "BEAN_BAGS_STATE",
+)
+refused(
+    {"MACHINE_PROFILE_STATE": "~/.baristaos/r.json.bak", "REFERENCE_SHOTS_STATE": "~/.baristaos/r.json"},
+    "REFERENCE_SHOTS_STATE",
+)
+with open(log) as handle:
+    assert handle.read() == '{"version": 1, "shots": []}'
+assert not os.path.exists(expand_state_path("~/.baristaos/sim_baristaos.db"))
+assert not main._web_servers, main._web_servers
+print("json-files-ok")
+"""
+        )
+        result = self._run(script, backend=None)
+        self.assertIn("json-files-ok", result.stdout)
+
+    def test_a_headless_database_is_never_an_open_dashboards_account_file(self):
+        script = (
+            _NO_SENSORS
+            + """
+import os
+from baristaos.state_home import expand_state_path
+
+os.makedirs(expand_state_path("~/other"))
+_, _, _, serve, _ = main.build_from_env(
+    sim=True, environ={"VISUALIZER_STATE": "~/other/sim_baristaos.db"}
+)
+assert serve is not None
+try:
+    main.build_from_env(
+        sim=True,
+        environ={
+            "WEB_ENABLE": "false",
+            "SHOT_HISTORY_STATE": "~/other/sim_shot_history.json",
+        },
+    )
+except ValueError as error:
+    assert "Visualizer file of an open dashboard" in str(error), error
+else:
+    raise AssertionError("the open dashboard's account file became a database")
+assert not os.path.exists(expand_state_path("~/other/sim_baristaos.db"))
+print("account-file-ok")
+"""
+        )
+        result = self._run(script, backend=None)
+        self.assertIn("account-file-ok", result.stdout)
+
     def test_a_failed_headless_start_closes_what_it_opened(self):
         script = """
 import main

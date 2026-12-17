@@ -237,7 +237,39 @@ def _check_database_file(own: FrozenSet[str], path: str) -> None:
                 f"The database {_state_file(path)} is already open by a dashboard "
                 "on other state files"
             )
+        # Clearing that dashboard's account deletes its Visualizer file.
+        if names & _state_names(other.visualizer.state_path):
+            raise ValueError(
+                f"The database {_state_file(path)} is the Visualizer file of an "
+                "open dashboard, counting its -wal and -shm and each file's .bak"
+            )
     _check_open_databases(own)
+
+
+def _check_json_files(own: FrozenSet[str], path: str, json_files) -> None:
+    """Keep the JSON files the SQLite backend leaves for going back.
+
+    ``json_files`` holds each JSON store's setting and path. None of them,
+    or its ``.bak``, may be the database at ``path`` or its ``-wal`` or
+    ``-shm``, or a profile, tank or calibration file (``own``): a write to
+    one would replace the shots, references or bags kept there, and opening
+    the database could take one as its WAL.
+    """
+    database = _database_names(path)
+    for setting, json_path in json_files:
+        names = _state_names(json_path)
+        if names & database:
+            raise ValueError(
+                f"{setting} {_state_file(json_path)} is the database "
+                f"{_state_file(path)} or its -wal or -shm, counting each file's "
+                ".bak: it is kept as it is for going back to JSON"
+            )
+        if names & own:
+            raise ValueError(
+                f"{setting} {_state_file(json_path)} is also a profile, tank or "
+                "calibration file of this machine, counting each file's .bak: "
+                "it is kept as it is for going back to JSON"
+            )
 
 
 def _check_open_databases(own: FrozenSet[str]) -> None:
@@ -264,15 +296,23 @@ def _check_dashboard_off_files(sim) -> None:
     """
     profile_path, tank_path, shot_path = _state_paths(sim)
     if storage_backend() == SQLITE:
-        _check_database_file(
-            _state_names(profile_path, tank_path) | _calibration_claims(),
-            _database_path(sim),
-        )
+        own = _state_names(profile_path, tank_path) | _calibration_claims()
+        _check_json_files(own, _database_path(sim), _json_files(sim))
+        _check_database_file(own, _database_path(sim))
     else:
         _check_saved_bag_file(sim)
         _check_open_databases(
             _state_names(profile_path, tank_path, shot_path, _beans_path(sim))
         )
+
+
+def _json_files(sim) -> Tuple[Tuple[str, str], ...]:
+    """The JSON stores' settings and paths, kept for going back from SQLite."""
+    return (
+        ("SHOT_HISTORY_STATE", _state_paths(sim)[2]),
+        ("REFERENCE_SHOTS_STATE", _reference_path(sim)),
+        ("BEAN_BAGS_STATE", _beans_path(sim)),
+    )
 
 
 def _keep_reference_ids_free(history, sim):
@@ -411,10 +451,10 @@ def build_web_server(sim=False):
     if db_path is not None:
         # The shot log, references and bags are one database. No profile,
         # tank or calibration file here, or in another open dashboard, may
-        # be it.
-        _check_database_file(
-            _state_names(profile_path, tank_path) | _calibration_claims(), db_path
-        )
+        # be it, and none of them or the database may be a JSON file.
+        machine = _state_names(profile_path, tank_path) | _calibration_claims()
+        _check_json_files(machine, db_path, _json_files(sim))
+        _check_database_file(machine, db_path)
         # The JSON files stay reserved: they are the way back.
         own = _state_names(
             profile_path, tank_path, shot_path, reference_path, beans_path

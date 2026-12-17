@@ -309,6 +309,54 @@ class TestSchema(Scratch):
                 for suffix in ("-wal", "-shm"):
                     self.assertFalse(os.path.exists(self.path + suffix), suffix)
 
+    def left_with_a_wal(self, *statements):
+        """Run ``statements`` in WAL mode and leave the file and its WAL as
+        a power cut would: no connection open, the WAL not checkpointed."""
+        connection = sqlite3.connect(self.path, isolation_level=None)
+        connection.execute("PRAGMA journal_mode = WAL")
+        connection.execute("PRAGMA wal_autocheckpoint = 0")
+        for statement in statements:
+            connection.execute(statement)
+        return self.keep_as_left(connection.close)
+
+    def keep_as_left(self, close):
+        """The file and its WAL as they are now, put back after ``close``."""
+        saved = {}
+        for suffix in ("", "-wal"):
+            with open(self.path + suffix, "rb") as handle:
+                saved[suffix] = handle.read()
+        # Closing the last connection checkpoints and removes the WAL.
+        close()
+        for suffix, data in saved.items():
+            with open(self.path + suffix, "wb") as handle:
+                handle.write(data)
+        if os.path.exists(self.path + "-shm"):
+            os.remove(self.path + "-shm")
+        return saved
+
+    def test_another_programs_wal_is_left_as_it_was(self):
+        saved = self.left_with_a_wal(
+            "CREATE TABLE inventory (item TEXT)",
+            "INSERT INTO inventory VALUES ('beans')",
+        )
+        self.assertTrue(saved["-wal"])
+        with self.assertRaises(StorageError) as caught:
+            Database(self.path)
+        self.assertIn("not a BaristaOS database", str(caught.exception))
+        for suffix, data in saved.items():
+            with open(self.path + suffix, "rb") as handle:
+                self.assertEqual(handle.read(), data, suffix)
+        self.assertFalse(os.path.exists(self.path + "-shm"))
+
+    def test_our_mark_still_in_the_wal_is_found(self):
+        # A first start cut off before its tables reached the file itself.
+        database = Database(self.path)
+        saved = self.keep_as_left(database.close)
+        marked = int.from_bytes(saved[""][68:72], "big", signed=True)
+        self.assertNotEqual(marked, APPLICATION_ID)
+        self.database()
+        self.assertEqual(self.rows("PRAGMA application_id"), [(APPLICATION_ID,)])
+
     def test_a_database_made_before_the_mark_is_marked_and_kept(self):
         database = self.database()
         history = self.sqlite_history(database)
@@ -808,13 +856,15 @@ class TestWrites(Scratch):
         history.update(1, {"dose": 18.0})
         self.refuse_doses(20.0)
         entered, release = self.hold_writer(database)
-        history.flush = lambda timeout=5.0: ShotHistory.flush(history, 0.2)
+        history.flush = lambda timeout=5.0, through=None: SqliteShotHistory.flush(
+            history, 0.2, through
+        )
         with self.assertRaises(TimeoutError):
             history.update(1, {"dose": 20.0})
         self.assertTrue(entered.is_set())
         # No request waits any more: the writer undoes it when it drops it.
         release.set()
-        ShotHistory.flush(history)
+        SqliteShotHistory.flush(history)
         self.assertEqual(history.get(1)["dose"], 18.0)
         self.assertEqual(history.list_payload()["last_dose"], 18.0)
         self.assertEqual(self.rows("SELECT dose FROM shots"), [(18.0,)])
@@ -934,12 +984,12 @@ class TestWrites(Scratch):
         database.transaction = held
         flushing = threading.Event()
 
-        def flush(timeout=5.0):
-            # _cv is reentrant: the note's flush takes its target under it,
-            # so the 20 g is queued after that target.
+        def flush(timeout=5.0, through=None):
+            # _cv is reentrant: the note's flush waits under it, so the
+            # 20 g is queued while the note waits for its own write.
             with history._cv:
                 flushing.set()
-                return ShotHistory.flush(history, timeout)
+                return SqliteShotHistory.flush(history, timeout, through)
 
         history.flush = flush
         note, kept = self.in_thread(history.update, 1, {"note": "sweet"})
@@ -961,6 +1011,136 @@ class TestWrites(Scratch):
         self.assertIsInstance(refused.get("error"), ShotSaveError)
         self.assertEqual(history.get(1)["dose"], 18.0)
         self.assertEqual(self.rows("SELECT dose, note FROM shots"), [(18.0, "sweet")])
+
+    def test_an_edit_returns_once_its_own_write_is_done(self):
+        database = self.database()
+        history = self.sqlite_history(database)
+        record(history)
+        real = database.transaction
+        entered = {0: threading.Event(), 2: threading.Event()}
+        gates = {0: threading.Event(), 2: threading.Event()}
+        for gate in gates.values():
+            self.addCleanup(gate.set)
+        count = itertools.count()
+
+        @contextmanager
+        def held():
+            # The first and third transactions wait for their gates.
+            turn = next(count)
+            with real() as connection:
+                if turn in gates:
+                    entered[turn].set()
+                    gates[turn].wait(5.0)
+                yield connection
+
+        database.transaction = held
+        first, _ = self.in_thread(history.update, 1, {"note": "first"})
+        self.assertTrue(entered[0].wait(5.0))
+        start = history._generation
+        # Queued together behind the first: one batch of two.
+        mine, answered = self.in_thread(history.update, 1, {"dose": 18.0})
+        self.wait_for_generation(history, start + 1)
+        later, _ = self.in_thread(history.update, 1, {"note": "later"})
+        self.wait_for_generation(history, start + 2)
+        gates[0].set()
+        self.assertTrue(entered[2].wait(5.0))
+        # The later write is still held; this edit's own is done.
+        mine.join(2.0)
+        self.assertFalse(mine.is_alive())
+        self.assertEqual(answered["value"]["dose"], 18.0)
+        self.assertTrue(later.is_alive())
+        gates[2].set()
+        for worker in (first, later):
+            worker.join(5.0)
+        self.assertEqual(self.rows("SELECT dose, note FROM shots"), [(18.0, "later")])
+
+    def test_a_bean_edit_not_written_yet_clears_no_reference(self):
+        database = self.database()
+        history = self.sqlite_history(database)
+        references = SqliteReferenceShots(database)
+        record(history)
+        history.update(1, {"bean": "Kenya"})
+        references.set(1, "Kenya")
+        client = self.server(history, references=references).app.test_client()
+        real = sqlite_store._update_details
+
+        def refusing(shot_id, changes, remembered):
+            if changes.get("bean") == "Guji":
+
+                def op(connection):
+                    raise sqlite3.IntegrityError("refused")
+
+                return op
+            return real(shot_id, changes, remembered)
+
+        patcher = mock.patch.object(sqlite_store, "_update_details", refusing)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        entered, release = self.hold_writer(database)
+        edit, refused = self.in_thread(history.update, 1, {"bean": "Guji"})
+        self.assertTrue(entered.wait(5.0))
+        # Read while the Guji edit waits: the Kenya reference stays.
+        served = client.get("/api/reference-shots").get_json()
+        self.assertEqual(served["beans"], {"kenya": 1})
+        release.set()
+        edit.join(5.0)
+        self.assertIsInstance(refused.get("error"), ShotSaveError)
+        served = client.get("/api/reference-shots").get_json()
+        self.assertEqual(served["beans"], {"kenya": 1})
+        self.assertEqual(
+            self.rows("SELECT bean_key, shot_id FROM reference_shots"), [("kenya", 1)]
+        )
+        # A bean change that is written still clears it.
+        history.update(1, {"bean": "Sidamo"})
+        self.assertEqual(client.get("/api/reference-shots").get_json()["beans"], {})
+
+    def test_a_reference_commit_whose_checkpoint_failed_is_synced_again(self):
+        database = self.database()
+        history = self.sqlite_history(database)
+        history.SYNC_RETRY = (0.05, 0.1)
+        references = SqliteReferenceShots(database)
+        record(history)
+        state = self.failing_checkpoint(database)
+        references.set(1, None)
+        self.assertEqual(state["left"], 0)
+        # No shot is written: the shot writer tries the checkpoint again.
+        deadline = time.monotonic() + 5.0
+        while not database.synced and time.monotonic() < deadline:
+            time.sleep(0.01)
+        self.assertTrue(database.synced)
+        self.assertEqual(self.rows("SELECT default_id FROM reference_settings"), [(1,)])
+
+    def test_a_shot_whose_curve_cannot_be_read_answers_503(self):
+        database = self.database()
+        history = self.sqlite_history(database)
+        record(history)
+        with history._lock:
+            # An old shot: its curve and flags not in memory.
+            del history._curves[1]
+            del history._derived[1]
+        server = self.server(history)
+        uploads = []
+        server.visualizer_client.upload = lambda *args: uploads.append(args)
+        client = server.app.test_client()
+        real = database.read
+
+        def unreadable(sql, params=()):
+            raise sqlite3.OperationalError("disk I/O error")
+
+        database.read = unreadable
+        for response in (
+            client.get("/api/shots/1"),
+            client.get("/api/shots"),
+            client.get("/api/shots/1/visualizer"),
+            client.post("/api/shots/1/visualizer", json={}, headers=HEADER),
+        ):
+            self.assertEqual(response.status_code, 503, response.request.path)
+            self.assertEqual(response.get_json(), {"error": "shot not read"})
+        self.assertEqual(uploads, [])
+        # A shot that is not stored is still not found.
+        self.assertEqual(client.get("/api/shots/2").status_code, 404)
+        database.read = real
+        self.assertEqual(client.get("/api/shots/1").status_code, 200)
 
     def test_an_edit_whose_curve_cannot_be_read_changes_nothing(self):
         history = self.sqlite_history()
@@ -1001,7 +1181,9 @@ class TestWrites(Scratch):
         database.transaction = stuck
         record(history, wait=False)
         self.assertTrue(entered.wait(2.0))
-        history.flush = lambda timeout=5.0: ShotHistory.flush(history, 0.2)
+        history.flush = lambda timeout=5.0, through=None: SqliteShotHistory.flush(
+            history, 0.2, through
+        )
         started = time.monotonic()
         with self.assertRaises(TimeoutError):
             history.close()
@@ -1386,12 +1568,13 @@ class TestWhileWritesWaitOrReadsFail(Scratch):
         self.assertEqual((served["beans"], served["default"]), ({"gone": 99}, 1))
         # A change that is saved is answered, and clears nothing.
         response = client.post(
-            "/api/reference-shots", json={"live_overlay": True}, headers=HEADER
+            "/api/reference-shots", json={"live_overlay": False}, headers=HEADER
         )
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.get_json()["beans"], {"gone": 99})
+        self.assertFalse(response.get_json()["live_overlay"])
         self.assertEqual(
-            self.rows("SELECT live_overlay FROM reference_settings"), [(1,)]
+            self.rows("SELECT live_overlay FROM reference_settings"), [(0,)]
         )
         # A shot that cannot be looked up is not made a reference.
         for method in (client.post, client.delete):

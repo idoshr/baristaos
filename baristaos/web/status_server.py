@@ -205,6 +205,8 @@ class StatusServer:
         self._register_routes()
 
     def _register_routes(self) -> None:
+        self.app.register_error_handler(ShotReadError, _shot_not_read)
+
         @self.app.route("/")
         def index():
             return send_from_directory(STATIC_DIR, "index.html")
@@ -1252,6 +1254,15 @@ _VISUALIZER_REFUSALS = {
         "file is still there to download.",
     ),
 }
+
+
+def _shot_not_read(error):
+    """Any route: a stored shot that could not be read is answered 503.
+
+    Not "not found", and nothing was changed or sent on its account.
+    """
+    print(error)
+    return jsonify({"error": "shot not read"}), 503
 
 
 def _upload_request():

@@ -1251,6 +1251,79 @@ class TestWrites(Scratch):
         worker.join(5.0)
         self.assertEqual(found.get("value"), {})
 
+    def test_a_shot_still_queued_takes_no_reference(self):
+        database = self.database()
+        history = self.sqlite_history(database)
+        history.SETTLE_SECONDS = 0.1
+        references = SqliteReferenceShots(database)
+        record(history)
+        references.set(1, None)
+        client = self.server(history, references=references).app.test_client()
+        self.refuse_inserts()
+        entered, release = self.hold_writer(database)
+        record(history, wait=False)
+        self.assertTrue(entered.wait(5.0))
+        # Kept while queued, so no reference to it would be cleared.
+        self.assertEqual(history.beans_of([1, 2]), {1: None, 2: None})
+        answer = client.post(
+            "/api/shots/2/reference", headers={"X-Espresso-Dashboard": "1"}
+        )
+        self.assertEqual(answer.status_code, 503)
+        self.assertEqual(answer.get_json(), {"error": "reference not saved"})
+        release.set()
+        self.assertEqual(history.wait_until_saved(2, 5.0), "failed")
+        self.assertEqual(client.get("/api/reference-shots").get_json()["default"], 1)
+        self.assertEqual(self.rows("SELECT default_id FROM reference_settings"), [(1,)])
+
+    def test_a_checkpoint_that_worked_counts_when_the_next_one_fails(self):
+        database = self.database()
+        history = self.sqlite_history(database)
+        history.SYNC_RETRY = (0.05, 0.1)
+        references = SqliteReferenceShots(database)
+        real = Database._checkpoint
+        working = {"left": 0}
+
+        def checkpoint(database, connection):
+            if not working["left"]:
+                return False
+            working["left"] -= 1
+            return real(database, connection)
+
+        with mock.patch.object(Database, "_checkpoint", checkpoint):
+            record(history)
+            self.assertEqual(history.wait_until_saved(1, 0.2), "pending")
+            # The reference's checkpoint works, and every one after fails.
+            working["left"] = 1
+            references.set(1, None)
+            self.assertEqual(working["left"], 0)
+            self.assertEqual(history.wait_until_saved(1, 2.0), "saved")
+            self.assertTrue(database.synced)
+            # A later shot is not saved by a checkpoint that came before it.
+            record(history)
+            self.assertEqual(history.wait_until_saved(2, 0.2), "pending")
+            self.assertFalse(database.synced)
+
+    def test_the_writer_starts_after_the_shots_read_wait_for_a_checkpoint(self):
+        history = self.sqlite_history()
+        record(history)
+        history.close()
+        seen = []
+        start = threading.Thread.start
+
+        def starting(thread):
+            owner = getattr(getattr(thread, "_target", None), "__self__", None)
+            if isinstance(owner, SqliteShotHistory):
+                with owner._cv:
+                    seen.append((owner._saved, owner._unsynced))
+            start(thread)
+
+        with mock.patch.object(Database, "_checkpoint", return_value=False):
+            with mock.patch.object(threading.Thread, "start", starting):
+                history = self.sqlite_history()
+            self.assertEqual(history.wait_until_saved(1, 0.1), "pending")
+        # Already waiting when the writer began: its first try can't miss it.
+        self.assertEqual(seen, [(-1, 0)])
+
     def test_a_shot_whose_curve_cannot_be_read_answers_503(self):
         database = self.database()
         history = self.sqlite_history(database)

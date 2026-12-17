@@ -57,6 +57,7 @@ from baristaos.reference_shots import _parse as _parse_references
 from baristaos.shot_history import (
     _DETAIL_FIELDS,
     ShotHistory,
+    ShotPendingError,
     ShotReadError,
     ShotSaveError,
     _bag_id,
@@ -337,9 +338,12 @@ class Database:
         self._write_lock = threading.Lock()
         self._read_lock = threading.Lock()
         self._closed = False
-        # False while a checkpoint has failed: the rows are there, but not
-        # known to be on disk until a later checkpoint works.
-        self._synced = True
+        # Commits made since the database opened, and the last one known
+        # to be on disk: a checkpoint that works syncs every commit before
+        # it, whichever store made them. 0 stands for the rows there at
+        # open, -1 while their checkpoint has not worked.
+        self._commits = 0
+        self._synced_through = -1
         # Called after each commit's checkpoint, whichever store made it.
         self._on_checkpoint: list[Callable[[], None]] = []
         writer = None
@@ -353,7 +357,8 @@ class Database:
             # Rows a run before this one committed may still be only in an
             # unsynced WAL: one whose checkpoint failed and then stopped.
             # They count as on disk once this works.
-            self._synced = self._checkpoint(writer)
+            if self._checkpoint(writer):
+                self._synced_through = 0
             reader = self._connect()
             self.secure_files()
         except (OSError, sqlite3.Error) as error:
@@ -378,9 +383,21 @@ class Database:
 
     @property
     def synced(self) -> bool:
-        """Whether the last commit's checkpoint worked, so every commit so
-        far is on disk."""
-        return self._synced
+        """Whether every commit so far is on disk: a checkpoint has worked
+        since the last one."""
+        return self._synced_through == self._commits
+
+    @property
+    def commits(self) -> int:
+        """Commits made since the database opened. Read inside
+        :meth:`transaction`, the one being made is the next number."""
+        return self._commits
+
+    @property
+    def synced_through(self) -> int:
+        """The last commit on disk: every one up to it is. 0 is the rows
+        there at open, and -1 while their checkpoint has not worked."""
+        return self._synced_through
 
     def _check_before_open(self) -> None:
         """Refuse a file that is not BaristaOS's before SQLite opens it.
@@ -538,7 +555,7 @@ class Database:
         :meth:`sync`, works. Each callback given to :meth:`when_checkpointed`
         is called after the checkpoint, worked or not: the shot writer tries
         a failed one again, and counts its own commits on disk once any
-        store's checkpoint has worked.
+        store's checkpoint has worked since, by :attr:`synced_through`.
         """
         with self._write_lock:
             connection = self._writer
@@ -553,7 +570,9 @@ class Database:
                     except sqlite3.Error as error:
                         print(f"Could not roll back {self.path}: {error}")
                 raise
-            self._synced = self._checkpoint(connection)
+            self._commits += 1
+            if self._checkpoint(connection):
+                self._synced_through = self._commits
         for wake in list(self._on_checkpoint):
             wake()
 
@@ -562,10 +581,12 @@ class Database:
         self._on_checkpoint.append(wake)
 
     def sync(self) -> bool:
-        """Run the checkpoint again, after one failed. True once it worked."""
+        """Run the checkpoint again, after one failed. True once every
+        commit is on disk."""
         with self._write_lock:
-            self._synced = self._checkpoint(self._writer)
-            return self._synced
+            if self._checkpoint(self._writer):
+                self._synced_through = self._commits
+            return self.synced
 
     def _checkpoint(self, connection: sqlite3.Connection) -> bool:
         """Sync the WAL and the database file. True once every frame is in."""
@@ -700,9 +721,12 @@ class SqliteShotHistory(ShotHistory):
         # (None, "last_dose" / "last_bean") -> the value before. Kept until
         # the edit is written or dropped; the writer undoes a dropped one.
         self._edits: dict[int, dict] = {}
-        # The last generation committed while its checkpoint failed, until
-        # a checkpoint works. Under _cv; only the writer changes it.
+        # The last generation committed while its checkpoint failed, and
+        # the database commit it needs on disk, until a checkpoint covers
+        # it. Under _cv: set at start or by the writer, and cleared by
+        # any store's checkpoint that covers it.
         self._unsynced: Optional[int] = None
+        self._unsynced_commit = 0
         # The last bag usage read, served while the database cannot be read.
         self._last_usage: tuple = ({}, None)
         super().__init__(
@@ -714,13 +738,6 @@ class SqliteShotHistory(ShotHistory):
             simulated=simulated,
             channeling=channeling,
         )
-        # Shots read from a WAL the opening checkpoint could not sync are
-        # not on disk yet: they wait for the writer's next try, as a commit
-        # whose checkpoint failed does.
-        if not database.synced:
-            with self._cv:
-                self._saved = -1
-                self._unsynced = 0
         # The references and bags commit here too: a checkpoint one of them
         # could not finish is tried again by this writer, and one that
         # worked syncs this writer's commits as well.
@@ -728,6 +745,18 @@ class SqliteShotHistory(ShotHistory):
 
     def _wake_writer(self) -> None:
         with self._cv:
+            self._count_checkpoints()
+            self._cv.notify_all()
+
+    def _count_checkpoints(self) -> None:
+        """Mark the unsynced commits saved once a checkpoint covered them,
+        whichever store ran it. Call with ``_cv`` held."""
+        if (
+            self._unsynced is not None
+            and self._unsynced_commit <= self.database.synced_through
+        ):
+            self._saved = max(self._saved, self._unsynced)
+            self._unsynced = None
             self._cv.notify_all()
 
     # -- loading ----------------------------------------------------------
@@ -785,6 +814,14 @@ class SqliteShotHistory(ShotHistory):
             ) from error
         for shot_id, samples in self._curves.items():
             self._derived[shot_id] = self._derive(self._index[shot_id], samples)
+        # Shots read from a WAL the opening checkpoint could not sync are
+        # not on disk yet: they wait for a checkpoint, as a commit whose
+        # checkpoint failed does. Set here, before the writer starts.
+        if not self.database.synced:
+            with self._cv:
+                self._saved = -1
+                self._unsynced = 0
+                self._unsynced_commit = 0
 
     def _summary_from_row(self, row: tuple) -> Optional[dict]:
         raw = dict(zip(_SHOT_COLUMNS, row))
@@ -950,7 +987,7 @@ class SqliteShotHistory(ShotHistory):
             payload["before_upgrade"] = dict(self.before_upgrade)
         return payload
 
-    def beans_of(self, shot_ids) -> dict:
+    def beans_of(self, shot_ids, saved_only: bool = False) -> dict:
         """The bean of each stored shot as written, from memory or else the
         database. A bean edit not written yet does not count until it is.
 
@@ -960,6 +997,12 @@ class SqliteShotHistory(ShotHistory):
         still queued is waited for a moment, as totals are, and one whose
         insert was refused is left out: it is in memory only, for download,
         and would be gone after a restart, with any reference made to it.
+
+        One still queued after that moment is kept, so a reference to a
+        shot that is only slow is not cleared. With ``saved_only``, for a
+        new reference, it raises :class:`ShotPendingError` instead: its
+        insert may yet be refused, and the reference it would replace
+        would not come back.
         """
         wanted = set(shot_ids)
         with self._lock:
@@ -974,7 +1017,15 @@ class SqliteShotHistory(ShotHistory):
                 pass
         with self._cv:
             dropped = set(self._dropped)
+            waiting = {generation for generation, _ in self._ops}
         with self._lock:
+            pending = sorted(
+                shot_id for shot_id in wanted if self._queued_in.get(shot_id) in waiting
+            )
+            if saved_only and pending:
+                raise ShotPendingError(
+                    f"Shot {pending[0]} is still being saved to {self.state_path}"
+                )
             # As written: a bean edit not written yet may still be dropped,
             # and a reference cleared for it would not come back.
             found = {
@@ -1446,12 +1497,10 @@ class SqliteShotHistory(ShotHistory):
         with self._cv:
             due = False
             while not self._stop and not self._has_new_ops() and not due:
+                # Another store's checkpoint may have covered them since.
+                self._count_checkpoints()
                 if self._unsynced is None and self.database.synced:
                     self._cv.wait()
-                elif self.database.synced:
-                    # Another store's checkpoint worked since: every commit
-                    # is in. One more confirms it at once.
-                    due = True
                 else:
                     due = not self._cv.wait(delay)
             if self._has_new_ops():
@@ -1459,26 +1508,24 @@ class SqliteShotHistory(ShotHistory):
             return [] if due else None
 
     def _retry_sync(self) -> bool:
+        worked = self.database.sync()
         with self._cv:
-            unsynced = self._unsynced
-        if not self.database.sync():
-            return False
-        with self._cv:
-            if unsynced is not None:
-                self._saved = max(self._saved, unsynced)
-            self._unsynced = None
-            self._cv.notify_all()
-        return True
+            self._count_checkpoints()
+        return worked
 
     def _write_batch(self, batch: list) -> None:
         for generation, op in batch:
             dropped = False
             try:
                 with self.database.transaction() as connection:
+                    # No other commit can come first under the write lock.
+                    needs = self.database.commits + 1
                     op(connection)
             except _PERMANENT as error:
                 print(f"Dropping a shot history write that cannot succeed: {error}")
                 dropped = True
+                # Nothing committed: it needs the commits before it.
+                needs = self.database.commits
                 # Before anyone hears of the drop, waiting or not.
                 self._undo_dropped_edit(generation)
             except Exception as error:
@@ -1486,32 +1533,33 @@ class SqliteShotHistory(ShotHistory):
                 # unsaved and every flush() timing out.
                 print(f"Could not save shot history to {self.state_path}: {error}")
                 break
-            self._publish(generation, dropped)
+            self._publish(generation, dropped, needs)
         with self._cv:
             # The rest were tried and wait for a newer change.
             self._written = max(self._written, batch[-1][0])
             self._cv.notify_all()
 
-    def _publish(self, generation: int, dropped: bool) -> None:
+    def _publish(self, generation: int, dropped: bool, needs: int) -> None:
         """Publish one op's outcome as soon as it is known.
 
         A caller waiting for it goes on at once, not after the slower ops
-        written in the same batch.
+        written in the same batch. ``needs`` is the database commit that
+        must be on disk for it to count as saved.
         """
-        synced = self.database.synced
         with self._lock:
             for key in [key for key in self._edits if key <= generation]:
                 del self._edits[key]
         with self._cv:
             # Written: never run again, even while not yet synced.
             self._ops = [item for item in self._ops if item[0] > generation]
-            if synced:
+            if needs <= self.database.synced_through:
                 # This commit and every one before it are on disk.
                 self._saved = generation
                 self._unsynced = None
             else:
                 # The checkpoint alone is tried again.
                 self._unsynced = generation
+                self._unsynced_commit = needs
             if dropped:
                 self._dropped.add(generation)
             self._written = generation

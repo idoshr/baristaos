@@ -80,6 +80,15 @@ class ShotReadError(RuntimeError):
     """
 
 
+class ShotPendingError(RuntimeError):
+    """A shot is still being saved, so it can't be relied on yet.
+
+    Only the SQLite log raises it, for a new reference: the shot's insert
+    may yet be refused. The JSON log writes every shot it keeps with its
+    next file.
+    """
+
+
 def clock_is_synced(wall: float) -> bool:
     """True when systemd has synced, or the clock is already past 2020.
 
@@ -869,12 +878,13 @@ class ShotHistory:
         with self._lock:
             self._next_id = max(self._next_id, shot_id + 1)
 
-    def beans_of(self, shot_ids) -> dict:
+    def beans_of(self, shot_ids, saved_only: bool = False) -> dict:
         """The bean of each shot still kept, or None for a shot without one.
 
         An id the log no longer keeps is left out. The reference shots use
         this to clear a reference whose shot now has another bean, or, while
-        ``loaded`` is True, has fallen off the log.
+        ``loaded`` is True, has fallen off the log. ``saved_only`` changes
+        nothing here: every shot kept is in the next file written.
         """
         wanted = set(shot_ids)
         with self._lock:

@@ -903,7 +903,9 @@ dashboard doesn't start without them, rather than start with them empty.
 saved in SQLite. With SQLite, a shot whose save was refused stays in
 memory for download until a restart, but it can't become a reference:
 `POST /api/shots/<id>/reference` answers `404`. A shot still being saved
-is waited for up to a second first.
+is waited for up to a second first. If it is still being saved after
+that, the answer is `503` with `{"error": "reference not saved"}`, the
+previous reference stays, and a later try can set it.
 
 ```json
 {"version": 1, "beans": {"ethiopia guji": 76}, "default": 80, "live_overlay": true}

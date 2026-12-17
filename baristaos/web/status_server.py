@@ -16,7 +16,12 @@ from baristaos.bean_bags import BagError, BagNotFound, BagSaveError, BeanBags
 from baristaos.machine_profile import MachineProfileStore, ProfileError, global_settings
 from baristaos.machine_state import MachineStateClassifier
 from baristaos.reference_shots import ReferenceSaveError, ReferenceShots
-from baristaos.shot_history import ShotHistory, ShotReadError, ShotSaveError
+from baristaos.shot_history import (
+    ShotHistory,
+    ShotPendingError,
+    ShotReadError,
+    ShotSaveError,
+)
 from baristaos.visualizer import (
     NoCurve,
     UploadError,
@@ -452,11 +457,18 @@ class StatusServer:
         return jsonify(self.references_payload())
 
     def _set_reference_shot(self, shot_id):
-        """Make a saved shot the reference for its bean, or the default without one."""
+        """Make a saved shot the reference for its bean, or the default without one.
+
+        A shot still being saved answers 503, as a reference not saved: the
+        previous references stay, and a later try can take it.
+        """
         if request.headers.get("X-Espresso-Dashboard") != "1":
             return jsonify({"error": "missing dashboard header"}), 403
         try:
-            kept = self.shot_history.beans_of([shot_id])
+            kept = self.shot_history.beans_of([shot_id], saved_only=True)
+        except ShotPendingError as error:
+            print(error)
+            return jsonify({"error": "reference not saved"}), 503
         except ShotReadError as error:
             print(error)
             return jsonify({"error": "shot not read"}), 503

@@ -40,24 +40,46 @@ def load_with_backup(path: str, parse):
     ``ValueError`` or ``TypeError`` when the shape is wrong. Returns None
     when nothing usable is on disk. An unreadable file is quarantined.
     """
-    if not path:
-        return None
+    return load_with_backup_status(path, parse)[0]
 
-    if os.path.exists(path):
+
+def load_with_backup_status(path: str, parse) -> tuple:
+    """
+    :func:`load_with_backup`, and whether the load succeeded.
+
+    Returns ``(value, ok)``. ``ok`` is False when the file or its ``.bak``
+    was on disk and could not be used, even if the other one then loaded.
+    Once a file has been quarantined its name may be gone, so with no file
+    at ``path`` a ``.corrupt-*`` copy of it or of its ``.bak`` also counts
+    as a failure. So does a file or folder that cannot be checked, such as
+    a folder without search permission: that is not proof of absence.
+    Nothing on disk and nothing quarantined is a first start:
+    ``(None, True)``. No ``path`` at all is also ``(None, True)``.
+    """
+    if not path:
+        return None, True
+
+    ok = True
+    present = _exists(path)
+    if present:
         try:
-            return parse(load_json(path))
+            return parse(load_json(path)), True
         except (OSError, ValueError, TypeError) as error:
+            ok = False
             print(f"Ignoring unreadable state {path}: {error}")
             try:
                 kept = quarantine(path)
                 print(f"Preserved unreadable state as {kept}")
             except OSError as move_error:
                 print(f"Could not preserve unreadable state {path}: {move_error}")
-                return None
+                return None, False
+    elif present is None or was_quarantined(path):
+        ok = False
 
     backup = path + ".bak"
-    if not os.path.exists(backup):
-        return None
+    has_backup = _exists(backup)
+    if not has_backup:
+        return None, ok and has_backup is False
     try:
         value = parse(load_json(backup))
     except (OSError, ValueError, TypeError) as error:
@@ -66,9 +88,45 @@ def load_with_backup(path: str, parse):
             quarantine(backup)
         except OSError as move_error:
             print(f"Could not preserve unreadable backup {backup}: {move_error}")
-        return None
+        return None, False
     print(f"Restored {path} from {backup}")
-    return value
+    return value, ok
+
+
+def was_quarantined(path: str) -> bool:
+    """True when ``path`` or its ``.bak`` has a ``.corrupt-*`` copy beside it.
+
+    Also True when the folder exists but cannot be listed, since a copy
+    there cannot be ruled out. A missing folder holds no copy.
+    """
+    directory = os.path.dirname(path) or "."
+    try:
+        names = os.listdir(directory)
+    except FileNotFoundError:
+        return False
+    except OSError as error:
+        print(f"Could not look for quarantined copies of {path}: {error}")
+        return True
+    base = os.path.basename(path)
+    prefixes = (base + ".corrupt-", base + ".bak.corrupt-")
+    return any(name.startswith(prefixes) for name in names)
+
+
+def _exists(path: str) -> Optional[bool]:
+    """Whether ``path`` exists. None when it cannot be checked.
+
+    ``os.path.exists`` says False for a file it cannot reach, for example
+    behind a folder without search permission. Only a missing file is
+    reported as missing here.
+    """
+    try:
+        os.stat(path)
+    except FileNotFoundError:
+        return False
+    except OSError as error:
+        print(f"Could not check state {path}: {error}")
+        return None
+    return True
 
 
 def dumps_compact(payload) -> str:

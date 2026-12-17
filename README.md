@@ -768,7 +768,12 @@ References live outside the shot records, in `REFERENCE_SHOTS_STATE`
 (default `~/.baristaos/reference_shots.json`), written the same way as the
 shot log, with a `.bak`. The shot records and their schema do not change.
 A reference whose shot has left the last 200, or now has another bean, is
-cleared quietly the next time the references are read.
+cleared quietly the next time the references are read. When the shot log
+did not load at start-up (its file or `.bak` was there but unreadable, or
+an earlier start had kept it aside as `.corrupt-*`), a reference whose shot
+is missing is kept until a start where the log loads. One whose shot is
+there with another bean is still cleared. New shots meanwhile get ids above
+the ones those references name, so a reference never points at a new shot.
 
 ```json
 {"version": 1, "beans": {"ethiopia guji": 76}, "default": 80, "live_overlay": true}
@@ -1031,7 +1036,10 @@ itself, so it never crosses the network in clear (see
 - **Tank count looks wrong**: It counts measured water only. Delete
   `WATER_TANK_STATE` to start over, and press _I refilled the tank_ at every refill
 - **Shot history looks wrong**: A saved shot flowed for at least 2 s, reached
-  5 ml, and peaked at 2 bar. Delete `SHOT_HISTORY_STATE` to start the log over
+  5 ml, and peaked at 2 bar. Delete `SHOT_HISTORY_STATE` and its `.bak` to
+  start the log over, and move any `.corrupt-*` copies of either out of the
+  folder too, or reference shots are kept until a restart after the new log
+  is saved
 - **Permissions**: `sudo usermod -a -G spi,i2c,gpio pi && sudo reboot`
 
 ## Project Structure

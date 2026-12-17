@@ -151,6 +151,13 @@ class StatusServer:
         self.references = (
             references if references is not None else ReferenceShots(state_path=None)
         )
+        if not self.shot_history.loaded:
+            # The log lost shots, and the references to them are kept. A new
+            # shot must not reuse one of their ids, or a reference would
+            # point at it, and a set or clear on it would change that one.
+            held = self.references.held_ids()
+            if held:
+                self.shot_history.start_ids_after(max(held))
         self.beans = beans if beans is not None else BeanBags(state_path=None)
         self.visualizer = (
             visualizer
@@ -411,9 +418,12 @@ class StatusServer:
     def references_payload(self) -> dict:
         """Reference shot ids by bean, the default, and the live setting.
 
-        A reference whose shot has left the log is cleared here, quietly.
+        A reference whose shot has left the log is cleared here, quietly,
+        but not when the log failed to load: its shots may only be missing.
         """
-        return self.references.public(self.shot_history.beans_of)
+        return self.references.public(
+            self.shot_history.beans_of, keep_missing=not self.shot_history.loaded
+        )
 
     def _reference_shots(self):
         return jsonify(self.references_payload())

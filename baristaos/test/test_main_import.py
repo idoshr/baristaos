@@ -443,6 +443,50 @@ print("headless-ok")
         self.assertEqual(beans.read_bytes(), before)
         self.assertFalse((self.state / "sim_beans.json.bak").exists())
 
+    def test_with_the_dashboard_off_a_failed_load_keeps_reference_ids_free(self):
+        self.state.mkdir(parents=True)
+        (self.state / "sim_shot_history.json").write_text("{not json")
+        references = self.state / "sim_reference_shots.json"
+        references.write_text(
+            json.dumps({"version": 1, "beans": {"kenya": 81}, "default": 90})
+        )
+        before = references.read_bytes()
+        script = """
+from baristaos.app import BaristaOS
+
+def _report(self, max_ticks=None, max_seconds=None):
+    history = self.shot_history
+    print("LOADED", history.loaded)
+    history.open()
+    history.sample(0.0, 9.0, 1.2, 1.5)
+    print("ID", history.commit(28.0, 36.0)["id"])
+    history.close()
+    for sensor in self.all_sensors:
+        stop = getattr(sensor, "stop", None)
+        if stop is not None:
+            stop()
+    return 0
+
+BaristaOS.run = _report
+import main
+
+assert main.main(["--sim"]) == 0
+assert main.web_server is None
+print("headless-ok")
+"""
+        result = self._run(script, WEB_ENABLE="false")
+        self.assertIn("headless-ok", result.stdout)
+        self.assertIn("LOADED False", result.stdout)
+        # The new shot skips every id a kept reference names.
+        self.assertIn("ID 91", result.stdout)
+        # Read only: the reference file is not written or moved aside.
+        self.assertEqual(references.read_bytes(), before)
+        names = sorted(path.name for path in self.state.iterdir())
+        self.assertFalse(
+            [name for name in names if name.startswith("sim_reference_shots.json.")],
+            names,
+        )
+
     def test_with_the_dashboard_off_the_bag_file_is_no_other_stores(self):
         # The bags file is still opened with the dashboard off, and a file
         # it cannot read is moved aside: refused before anything is built.

@@ -18,7 +18,7 @@ from baristaos.machine_profile import DEFAULT_STATE_PATH as DEFAULT_MACHINE_PROF
 from baristaos.machine_profile import MachineProfileStore
 from baristaos.machine_state import MachineStateClassifier
 from baristaos.reference_shots import DEFAULT_STATE_PATH as DEFAULT_REFERENCE_PATH
-from baristaos.reference_shots import ReferenceShots
+from baristaos.reference_shots import ReferenceShots, saved_shot_ids
 from baristaos.shot_history import DEFAULT_STATE_PATH as DEFAULT_SHOT_HISTORY_PATH
 from baristaos.shot_history import ShotHistory
 from baristaos.state_home import expand_state_path
@@ -127,7 +127,11 @@ def _state_paths(sim):
 
 
 def _reference_path(sim):
-    """The reference shots file. Only the dashboard reads it."""
+    """The reference shots file. Only the dashboard writes it.
+
+    With the dashboard off it is only read, after a failed history load,
+    for the shot ids it names (see ``_keep_reference_ids_free``).
+    """
     default = "~/.baristaos/sim_reference_shots.json" if sim else DEFAULT_REFERENCE_PATH
     return os.environ.get("REFERENCE_SHOTS_STATE", default)
 
@@ -152,6 +156,21 @@ def _link_saved_bag(history, sim):
     checked by ``_check_saved_bag_file`` before anything was opened.
     """
     history.link_bags(BeanBags(state_path=_beans_path(sim)).active_id)
+
+
+def _keep_reference_ids_free(history, sim):
+    """After a failed history load, keep new shot ids off saved references.
+
+    The dashboard does this when it starts. With it off, the reference file
+    is only read. A shot saved now must not take the id of a reference kept
+    for a shot that did not load, or that reference would name the new shot
+    once the dashboard is back and the log loads.
+    """
+    if history.loaded:
+        return
+    held = saved_shot_ids(_reference_path(sim))
+    if held:
+        history.start_ids_after(max(held))
 
 
 def _check_saved_bag_file(sim) -> None:
@@ -738,6 +757,7 @@ def main(argv=None):
                 channeling=channeling_from_env(),
             )
             _link_saved_bag(history, sim)
+            _keep_reference_ids_free(history, sim)
             classifier = MachineStateClassifier(shot_history=history)
             profiles.apply(tank)
         else:

@@ -238,11 +238,133 @@ last 200. Nothing is imported from the files the previous release wrote.
   `sudo systemctl restart baristaos`. BaristaOS returns to the old data,
   and shots saved in SQLite won't show there. Or reinstall the previous
   release.
+- To take the shots, reference shots and bean bags saved in SQLite back
+  with you, export them to JSON first. See
+  [Rolling back to the JSON files](#rolling-back-to-the-json-files).
 
 Until the first shot is saved, the dashboard's shot history says the same.
 The JSON backend is kept for one release as a fallback, and it still keeps
 the last 200 shots. `visualizer.json` stays its own file. See
 [Storage](#storage).
+
+#### Rolling back to the JSON files
+
+The JSON files stop at the upgrade: shots, reference shots and bean bags
+saved since then are only in the database. `main.py export-json` writes
+them as the JSON files the previous release loads, for a rollback to that
+release or to `STORAGE_BACKEND=json`. It only reads the database.
+
+1. Stop the service. The export refuses to run while BaristaOS, or any
+   other program, has the database open, and says so. Nothing is written
+   then.
+
+   ```bash
+   sudo systemctl stop baristaos
+   ```
+
+2. Run the export as the service account, the `User=` of the unit
+   (`systemctl show -p User --value baristaos`; empty means root, as with
+   a hand-copied unit), from `/opt/baristaos`, the unit's working folder,
+   so a relative path names the same file as for the service. Use the
+   same `SHOT_HISTORY_STATE`, `REFERENCE_SHOTS_STATE`, `BEAN_BAGS_STATE`,
+   `MACHINE_PROFILE_STATE`, `WATER_TANK_STATE`, `VISUALIZER_STATE`,
+   `FLOW_CALIBRATION_PATH`, `PRESSURE_OFFSET_DIR`, `ADC_TYPE` and
+   `SHOT_HISTORY_MAX` as `/etc/baristaos.env`, if it sets any, as
+   `NAME=value` after `-H`. The machine profile, water tank, Visualizer
+   and calibration settings only keep `--out` off those files. With `pi`
+   as the account:
+
+   ```bash
+   cd /opt/baristaos
+   sudo -u pi -H /opt/baristaos/.venv/bin/python /opt/baristaos/main.py export-json
+   ```
+
+   A hand-copied unit runs `/usr/bin/python3` as root, so there it is
+   `cd /opt/baristaos && sudo /usr/bin/python3 /opt/baristaos/main.py export-json`.
+   Python 3.11, such as `/usr/bin/python3` on bookworm, refuses a database
+   whose service did not stop cleanly, and says so. Start the service and
+   stop it again, then run the export again.
+
+   It writes `shot_history.json`, `reference_shots.json` and `beans.json`
+   to a new folder beside the database, `~/.baristaos/json-export-<date>-<time>`,
+   and prints the full path where each file goes, spelled as its setting
+   gives it. `--out FOLDER` names another new folder instead; it must not
+   exist yet, must not take the name of a file the service keeps (the
+   three JSON files, the machine profile, the water tank,
+   `visualizer.json` and the calibration files, or a `.bak` of one) or of
+   the database's files, or put one of its own files at such a name, must
+   not be in an empty `~/.baristaos` while the service would still move
+   `~/.smart_espresso` there, and should be in a folder only you can
+   change, as the default is. `--sim` (or `ADC_TYPE=SIM`) exports the
+   simulator's `sim_baristaos.db` as `sim_shot_history.json`,
+   `sim_reference_shots.json` and `sim_beans.json`. With a custom path,
+   each file takes the name its setting gives. When two have the same name
+   in different folders, the second gets its setting in front, such as
+   `BEAN_BAGS_STATE-beans.json`.
+
+   The export never replaces a file. The JSON files already in
+   `~/.baristaos`, their `.bak` copies and the database are left as they
+   were. `visualizer.json` is not part of the export: it stays its own
+   `0600` file, where it is.
+
+3. With the service still stopped, keep the old JSON files and put the
+   exported ones in place, as the service account (`sudo -u pi -i`).
+   This is for the default paths, where all three go to one folder,
+   `/home/pi/.baristaos`. Set `EXPORT` to the full path of the folder the
+   export printed, and `STATE` to the folder of the destinations it
+   printed. On an install whose saved state was not moved yet, those are
+   in `/home/pi/.smart_espresso`: use that folder.
+
+   ```bash
+   EXPORT=/home/pi/.baristaos/json-export-20261217-183000
+   STATE=/home/pi/.baristaos
+   (
+     set -e
+     cd "$STATE"
+     backup="before-rollback-$(date +%Y%m%d-%H%M%S)"
+     mkdir "$backup"
+     for name in shot_history.json reference_shots.json beans.json; do
+       for file in "$name" "$name.bak"; do
+         if [ -e "$file" ] || [ -L "$file" ]; then cp -a "$file" "$backup/"; fi
+       done
+     done
+     for name in shot_history.json reference_shots.json beans.json; do
+       new=$(mktemp "$name.rollback.XXXXXX")
+       cp -p "$EXPORT/$name" "$new"
+       mv "$new" "$name"
+     done
+     echo "Done. The old JSON files are in $STATE/$backup"
+   )
+   ```
+
+   It stops at the first step that fails, and copies no exported file
+   until every old one is in the backup folder. Each file is copied to a
+   new name beside its place, made fresh by `mktemp`, and then renamed
+   over it. No other file is written, and a `.bak` that is a link to the
+   old file keeps the old contents. A file that is a symlink is backed up
+   as the link, not the file it leads to, so copying it back restores the
+   link. If it stops, fix what it says and run
+   it again: it makes a new backup folder, and the first one keeps the
+   files from before.
+
+   The simulator's files start with `sim_`. With a custom
+   `SHOT_HISTORY_STATE`, `REFERENCE_SHOTS_STATE` or `BEAN_BAGS_STATE`,
+   the export printed where each file goes: back up that file and its
+   `.bak` first, then put the exported file there the same way.
+
+4. Go back to JSON: reinstall the previous release, or add
+   `STORAGE_BACKEND=json` to `/etc/baristaos.env`. Then start the service
+   with `sudo systemctl start baristaos`.
+
+Don't delete `baristaos.db`. It still holds every shot, and the export can
+be run again from it later. The previous release keeps the last 200 shots
+by default, or `SHOT_HISTORY_MAX` when `/etc/baristaos.env` sets it. The
+export writes every shot, so when the shot log holds more, the previous
+release keeps the newest ones as it loads it, and the export says so. The
+doses of the older shots count in their bags' tally, so the amount left in
+each bag stays right, and a reference shot that is one of them is cleared.
+Those shots are no longer in the JSON log after the rollback, but they are
+still in the database: export again if a later release needs them.
 
 ## Upgrading from Smart Espresso
 
@@ -400,6 +522,8 @@ kept:
   used. `SHOT_HISTORY_STATE`, `REFERENCE_SHOTS_STATE` and
   `BEAN_BAGS_STATE` still name the previous release's JSON files: SQLite
   never reads or writes them, but keeps them as they are for going back.
+  `main.py export-json` writes what SQLite holds in their format (see
+  [Rolling back to the JSON files](#rolling-back-to-the-json-files)).
   Startup refuses settings that would let another file overwrite them,
   and the empty history's note points to them. Two installs whose
   `SHOT_HISTORY_STATE` files are in one folder share one database, so
@@ -1195,6 +1319,7 @@ baristaos/
 ├── machine_state.py               # Machine state classifier + shot timer
 ├── shot_history.py                # Shot log and curves (JSON backend)
 ├── sqlite_store.py                # Shots, references and bags in SQLite
+├── json_export.py                 # SQLite back to JSON, for a rollback
 ├── storage.py                     # STORAGE_BACKEND: sqlite or json
 ├── channeling_guard.py            # Possible channeling, derived when served
 ├── reference_shots.py             # Reference shot per bean, outside the log

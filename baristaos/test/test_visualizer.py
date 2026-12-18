@@ -1108,6 +1108,10 @@ class TestSettingsRoutes(ServerTestCase):
             "ssh -L 8080:localhost:8080 <user>@raspberrypi.local",
         ):
             self.assertIn(text, section)
+        # The web server section must not say the header keeps it private.
+        whole = " ".join(readme.split())
+        self.assertIn("Through a proxy, save it only over HTTPS.", whole)
+        self.assertNotIn("set `X-Forwarded-Proto` for that to hold", whole)
 
     def test_the_rest_still_works_from_another_device(self):
         """Only saving sends a secret, so only saving needs a private link."""

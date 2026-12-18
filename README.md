@@ -1322,8 +1322,9 @@ Disable it with `WEB_ENABLE=False`. The server binds to all interfaces by
 default and has no authentication — keep it on a trusted home network, or set
 `WEB_HOST=127.0.0.1` and reach it through a reverse proxy or SSH tunnel.
 Either way, a Visualizer account is saved only over HTTPS or from the Pi
-itself, so it never crosses the network in clear. A proxy must terminate
-TLS or set `X-Forwarded-Proto` for that to hold (see
+itself. Through a proxy, save it only over HTTPS. A plain-HTTP proxy must
+set `X-Forwarded-Proto` so the Pi refuses the save, but that does not
+protect a password already sent: it has crossed the network in clear (see
 [Share to Visualizer](#share-to-visualizer)).
 
 ## Troubleshooting

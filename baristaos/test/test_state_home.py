@@ -145,3 +145,35 @@ def test_shot_history_opens_the_moved_folder(tmp_path, monkeypatch):
     assert history.state_path == str(tmp_path / ".baristaos" / "shot_history.json")
     assert (tmp_path / ".baristaos" / "marker").is_file()
     assert not old.exists()
+
+
+def test_naming_without_moving_leaves_the_old_folder(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    old = tmp_path / ".smart_espresso"
+    new = tmp_path / ".baristaos"
+    old.mkdir()
+    (old / "shot_history.json").write_text("history", encoding="utf-8")
+    assert state_home.current_state_dir() == str(old)
+    resolved = expand_state_path("~/.baristaos/shot_history.json", move_legacy=False)
+    assert resolved == str(old / "shot_history.json")
+    assert (old / "shot_history.json").read_text(encoding="utf-8") == "history"
+    assert not new.exists()
+    # An empty new folder is not a choice: the old one is still named.
+    new.mkdir()
+    assert state_home.current_state_dir() == str(old)
+    assert list(new.iterdir()) == []
+    # Once the move ran, the folder it chose is named.
+    assert state_dir() == str(new)
+    assert state_home.current_state_dir() == str(new)
+
+
+def test_naming_without_moving_names_the_new_folder(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    assert state_home.current_state_dir() == str(tmp_path / ".baristaos")
+    old = tmp_path / ".smart_espresso"
+    new = tmp_path / ".baristaos"
+    old.mkdir()
+    new.mkdir()
+    (new / "shot_history.json").write_text("new", encoding="utf-8")
+    assert state_home.current_state_dir() == str(new)
+    assert old.is_dir()

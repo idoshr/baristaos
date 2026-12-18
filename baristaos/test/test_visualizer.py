@@ -1317,8 +1317,10 @@ class TestUploadWaitsForTheSave(ServerTestCase):
         self.assertEqual(response.get_json()["reason"], "not_saved")
         self.assertIn("Try again in a moment", response.get_json()["error"])
         self.assertEqual(self.mock.requests, [])
-        # Once the write lands, the same request goes through.
+        # Once the write lands, the same request goes through. Wait for it
+        # here: the route's 0.2 s is less than two fsyncs on a slow disk.
         self.gate.set()
+        self.assertEqual(self.history.wait_until_saved(shot["id"], 10), "saved")
         response = self.post(shot["id"], {"started_at": shot["started_at"]})
         self.assertEqual(response.status_code, 200)
         self.assertEqual(len(self.mock.requests), 1)

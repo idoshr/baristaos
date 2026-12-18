@@ -1179,9 +1179,13 @@ account through a proxy, the proxy must serve HTTPS. Behind a plain-HTTP
 proxy, tunnel to the dashboard's own port (`WEB_PORT`, 8080 by default),
 not the proxy's: the proxy marks a tunnelled request as plain HTTP too,
 and the save is refused. Settings says so under the tunnel line, on any
-port: a proxy can listen on 8080 when `WEB_PORT` moved the dashboard.
-Only saving sends a secret, so **Remove**, uploading and the file work
-from any device.
+port: a proxy can listen on 8080 when `WEB_PORT` moved the dashboard. The
+tunnel and the proxy both reach the dashboard on the Pi's loopback, so
+`WEB_HOST` must be the default `0.0.0.0` or `127.0.0.1`, and the proxy's
+upstream `127.0.0.1`. Bound to one LAN address, the dashboard is not on
+`localhost`, and a connection to that address comes from the Pi's LAN
+address, not from the Pi itself, so the save is refused. Only saving sends
+a secret, so **Remove**, uploading and the file work from any device.
 
 The account lives in `VISUALIZER_STATE` (default
 `~/.baristaos/visualizer.json`, `~/.baristaos/sim_visualizer.json` for

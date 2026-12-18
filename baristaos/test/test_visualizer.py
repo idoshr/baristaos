@@ -1085,6 +1085,16 @@ class TestSettingsRoutes(ServerTestCase):
             environ_base={"REMOTE_ADDR": "127.0.0.1"},
         )
         self.assertEqual(refused.status_code, 403)
+        # Bound to one LAN address, a tunnel or proxy on the Pi connects from
+        # the Pi's LAN address, not loopback, so the README asks for the
+        # default WEB_HOST or 127.0.0.1.
+        from_lan_address = self.http.post(
+            "/api/visualizer",
+            json={"token": TOKEN},
+            headers=HEADER,
+            environ_base={"REMOTE_ADDR": "192.168.1.50"},
+        )
+        self.assertEqual(from_lan_address.status_code, 403)
         self.assertFalse(self.settings_path.exists())
         readme = (Path(__file__).resolve().parents[2] / "README.md").read_text(
             encoding="utf-8"
@@ -1104,6 +1114,8 @@ class TestSettingsRoutes(ServerTestCase):
             "To save the account through a proxy, the proxy must serve HTTPS.",
             "tunnel to the dashboard's own port (`WEB_PORT`, 8080 by default), "
             "not the proxy's",
+            "so `WEB_HOST` must be the default `0.0.0.0` or `127.0.0.1`, and the "
+            "proxy's upstream `127.0.0.1`.",
             "Settings on a phone shows the same tunnel line",
             "ssh -L 8080:localhost:8080 <user>@raspberrypi.local",
         ):

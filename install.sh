@@ -12,8 +12,14 @@
 # the User= already in the unit. It is never pinned to one name.
 #
 # A second run updates the checkout and the venv in place. It does not
-# delete or replace ~/.baristaos/flow.json or any other file already in
-# ~/.baristaos. A missing flow.json is created with pulses_per_liter 5880.
+# delete, move or rewrite ~/.baristaos/flow.json or any other file already
+# in ~/.baristaos. That includes the SQLite store, baristaos.db with its
+# -wal and -shm (sim_baristaos.db in the simulator), and the JSON files
+# it replaced: shot_history.json, reference_shots.json and beans.json and
+# their .bak copies, the backup and the rollback source. The only file
+# this script creates there is a missing flow.json, with pulses_per_liter
+# 5880. The database is created by the service, never by this script.
+# scripts/ci_install.sh checks this in CI.
 #
 # On armv7l (and armv6l) the script exports CBOR2_BUILD_C_EXTENSION=0
 # before installing dependencies. The cbor2<6 pin stays.

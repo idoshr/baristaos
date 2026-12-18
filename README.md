@@ -1214,6 +1214,10 @@ The curve is the one the dashboard draws, cut at the shot's duration.
 Points marked `filled` only repeat the last reading across a stall, and
 Visualizer can't mark a point as not measured, so they are left out and
 Visualizer draws a straight line between the real readings either side.
+A point missing its head pressure or its flow reading is left out too,
+with its `elapsed` time, so the file never holds `null` and the three
+arrays stay the same length. A file needs at least 2 points: a shot with
+fewer left is refused (`no_curve`), for the download and the upload alike.
 Boiler pressure, the volume in ml and the rating stay on BaristaOS.
 
 `GET /api/shots/<id>/visualizer` downloads the file.

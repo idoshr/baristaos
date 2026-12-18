@@ -231,13 +231,53 @@ class TestShotFile(unittest.TestCase):
         self.assertEqual(body["pressure"]["pressure"], [2.0, 9.0, 8.5])
         self.assertEqual(body["flow"]["flow"], [0.5, 1.5, 1.8])
 
-    def test_a_missing_reading_stays_a_gap(self):
+    def assertAlignedWithoutNull(self, body):
+        self.assertNotIn("samples", body)
+        series = (body["elapsed"], body["pressure"]["pressure"], body["flow"]["flow"])
+        for values in series:
+            self.assertEqual(len(values), len(body["elapsed"]))
+            self.assertNotIn(None, values)
+
+    def test_a_point_missing_a_reading_is_left_out(self):
+        # Visualizer draws a null as a drop to 0. The point goes, time and
+        # all, when either reading is missing, so the arrays stay aligned.
         shot = served(76)
-        shot["samples"][3]["flow_mls"] = None
-        shot["samples"][4]["head_bar"] = None
+        samples = shot["samples"]
+        samples[3]["flow_mls"] = None
+        samples[4]["head_bar"] = None
+        samples[5]["head_bar"] = None
+        samples[5]["flow_mls"] = None
+        samples[6]["flow_mls"] = float("nan")
+        gone = {samples[i]["t"] for i in (3, 4, 5, 6)}
         body = shot_file(shot)
-        self.assertIsNone(body["flow"]["flow"][3])
-        self.assertIsNone(body["pressure"]["pressure"][4])
+        self.assertAlignedWithoutNull(body)
+        kept = [p for p in samples if p["t"] <= shot["seconds"] and p["t"] not in gone]
+        self.assertEqual(len(kept), 123 - 4)
+        self.assertEqual(body["elapsed"], [p["t"] for p in kept])
+        self.assertEqual(body["pressure"]["pressure"], [p["head_bar"] for p in kept])
+        self.assertEqual(body["flow"]["flow"], [p["flow_mls"] for p in kept])
+        text = shot_file_bytes(shot).decode("utf-8")
+        self.assertNotIn("null", text)
+        self.assertNotIn("NaN", text)
+
+    def test_two_real_points_are_sent(self):
+        shot = {
+            "id": 1,
+            "seconds": 3.0,
+            "samples": [
+                {"t": 0.0, "head_bar": 2.0, "boiler_bar": 1.2, "flow_mls": None},
+                {"t": 1.0, "head_bar": 9.0, "boiler_bar": 1.2, "flow_mls": 1.5},
+                {"t": 2.0, "head_bar": None, "boiler_bar": 1.2, "flow_mls": 1.6},
+                {"t": 3.0, "head_bar": 8.5, "boiler_bar": None, "flow_mls": 1.8},
+            ],
+        }
+        body = shot_file(shot)
+        self.assertAlignedWithoutNull(body)
+        # A missing boiler reading is not sent, so it does not drop a point.
+        self.assertEqual(body["elapsed"], [1.0, 3.0])
+        self.assertEqual(body["pressure"]["pressure"], [9.0, 8.5])
+        self.assertEqual(body["flow"]["flow"], [1.5, 1.8])
+        self.assertTrue(visualizer_reads(shot_file_bytes(shot).decode())["has_sha"])
 
     def test_a_lone_surrogate_in_saved_text_still_makes_a_file(self):
         shot = served(76, note="Syrupy \ud83d end", bean="Kiambu\udc00", grind="2.5")
@@ -300,6 +340,37 @@ class TestShotFile(unittest.TestCase):
         held["samples"] = [dict(held["samples"][0], filled=True)]
         with self.assertRaises(NoCurve):
             shot_file(held)
+
+    def test_fewer_than_two_points_left_has_no_file(self):
+        first, second = served(76)["samples"][10:12]
+        cases = {
+            "one point": [first],
+            "one real point and a filled one": [first, dict(second, filled=True)],
+            "one real point and one without flow": [
+                first,
+                dict(second, flow_mls=None),
+            ],
+            "one real point and one without head": [
+                first,
+                dict(second, head_bar=None),
+            ],
+            "no flow reading at all": [
+                dict(first, flow_mls=None),
+                dict(second, flow_mls=None),
+            ],
+        }
+        for name, samples in cases.items():
+            with self.subTest(name):
+                shot = served(76)
+                shot["samples"] = samples
+                with self.assertRaises(NoCurve):
+                    shot_file(shot)
+                with self.assertRaises(NoCurve):
+                    shot_file_bytes(shot)
+        # The same two points, both whole, make a file.
+        shot = served(76)
+        shot["samples"] = [first, second]
+        self.assertEqual(shot_file(shot)["elapsed"], [first["t"], second["t"]])
 
     def test_the_bytes_are_json_that_starts_with_a_brace(self):
         data = shot_file_bytes(served(80, note="Café ☕"))
@@ -817,6 +888,13 @@ class ServerTestCase(MockTestCase):
             fixture(79),
             dict(fixture(80), id=81, simulated=True),
             dict(fixture(78), id=82, samples=[]),
+            # One point, and a curve without a flow reading: no file either.
+            dict(fixture(78), id=83, samples=fixture(78)["samples"][:1]),
+            dict(
+                fixture(78),
+                id=84,
+                samples=[dict(p, flow_mls=None) for p in fixture(78)["samples"]],
+            ),
         ]
         shots[0].update({"dose": 18.0, "bean": "Kiambu", "grind": "2.5"})
         path = self.tmp / "shots.json"
@@ -1096,9 +1174,12 @@ class TestFileRoute(ServerTestCase):
 
     def test_unknown_shot_and_no_curve(self):
         self.assertEqual(self.http.get("/api/shots/999/visualizer").status_code, 404)
-        response = self.http.get("/api/shots/82/visualizer")
-        self.assertEqual(response.status_code, 409)
-        self.assertEqual(response.get_json()["reason"], "no_curve")
+        for shot_id in (82, 83, 84):
+            with self.subTest(shot=shot_id):
+                response = self.http.get(f"/api/shots/{shot_id}/visualizer")
+                self.assertEqual(response.status_code, 409)
+                self.assertEqual(response.get_json()["reason"], "no_curve")
+                self.assertIn("fewer than 2 points", response.get_json()["error"])
 
 
 class TestUploadRoute(ServerTestCase):
@@ -1198,7 +1279,11 @@ class TestUploadRoute(ServerTestCase):
 
     def test_no_curve_unknown_shot_and_bad_bodies(self):
         self.save_account()
-        self.assertEqual(self.post(82).get_json()["reason"], "no_curve")
+        for shot_id in (82, 83, 84):
+            with self.subTest(shot=shot_id):
+                response = self.post(shot_id)
+                self.assertEqual(response.status_code, 409)
+                self.assertEqual(response.get_json()["reason"], "no_curve")
         self.assertEqual(self.post(999).status_code, 404)
         self.assertEqual(self.post(76, {"confirm_suspect": "yes"}).status_code, 400)
         self.assertEqual(self.post(76, {"colour": 1}).status_code, 400)

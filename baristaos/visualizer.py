@@ -38,7 +38,11 @@ The curve is the one the dashboard draws: points after the shot's
 ``dashboard_logic.js``. Points marked ``filled`` are left off too. They
 only repeat the last reading across a stall or up to the closing instant,
 and Visualizer has no way to mark a point as not measured, so it draws a
-straight line between the real readings either side instead. Boiler
+straight line between the real readings either side instead. A point
+missing its head pressure or its flow reading is left off with its time,
+so ``elapsed`` and the two curves stay the same length and hold no
+``null``. A file needs at least 2 points; with fewer, there is no file
+(:class:`NoCurve`). Boiler
 pressure has no place in the format and stays on BaristaOS. So do the
 volume (it is in ml, and Visualizer's drink weight is in grams) and the
 rating.
@@ -101,8 +105,12 @@ SUSPECT_NOTE = (
 # ---- the file --------------------------------------------------------------
 
 
+# Visualizer draws no chart for one point, so a file needs two.
+MIN_POINTS = 2
+
+
 class NoCurve(ValueError):
-    """The shot has no measured point to send, so Visualizer has nothing to show."""
+    """Fewer than :data:`MIN_POINTS` measured points with both readings to send."""
 
 
 def _number(value) -> Optional[float]:
@@ -179,19 +187,31 @@ def _notes(shot: dict) -> Optional[str]:
 def shot_file(shot: dict) -> dict:
     """The shot as a JSON object Visualizer reads with its Decent JSON parser.
 
-    Never has a top-level ``samples`` key. Raises :class:`NoCurve` when no
-    measured point is left to send.
+    Never has a top-level ``samples`` key. A point without a head pressure
+    or a flow reading is left out, time included, so ``elapsed``,
+    ``pressure.pressure`` and ``flow.flow`` stay aligned and hold no
+    ``null``. Raises :class:`NoCurve` when fewer than :data:`MIN_POINTS`
+    points are left once ``filled`` points and those are taken out.
     """
-    points = measured_samples(shot)
-    if not points:
-        raise NoCurve("This shot was saved without a curve.")
-    elapsed = [round(float(point["t"]), 2) for point in points]
     # Visualizer matches an upload to an earlier one by a hash of these
     # curves, not by the start time, so sending a shot again once the first
     # upload is saved updates the same shot there. Two shots with identical
     # curves would be one shot.
-    pressure = [_number(point.get("head_bar")) for point in points]
-    flow = [_number(point.get("flow_mls")) for point in points]
+    elapsed: list[float] = []
+    pressure: list[float] = []
+    flow: list[float] = []
+    for point in measured_samples(shot):
+        head = _number(point.get("head_bar"))
+        rate = _number(point.get("flow_mls"))
+        # A null is charted as a drop to 0, not a gap. Leaving out only one
+        # series' null would misalign the arrays, so the whole point goes.
+        if head is None or rate is None:
+            continue
+        elapsed.append(round(float(point["t"]), 2))
+        pressure.append(head)
+        flow.append(rate)
+    if len(elapsed) < MIN_POINTS:
+        raise NoCurve(f"This shot has fewer than {MIN_POINTS} points to send.")
 
     settings: dict = {}
     bean = _text(shot.get("bean"))

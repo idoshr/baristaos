@@ -1171,8 +1171,16 @@ whose header says it came over plain HTTP is refused. The proxy connects
 from the Pi itself, so a proxy that forwards plain HTTP without that
 header is taken for a private link by mistake, and a password saved
 through it crosses the Wi-Fi in clear. Those headers can only refuse a
-request, so another device can't get in by sending one. Only saving sends
-a secret, so **Remove**, uploading and the file work from any device.
+request, so another device can't get in by sending one.
+
+The header does not make plain HTTP safe: it makes the Pi refuse the save,
+but the password has already crossed the Wi-Fi by then. To save the
+account through a proxy, the proxy must serve HTTPS. Behind a plain-HTTP
+proxy, tunnel to the dashboard's own port (`WEB_PORT`, 8080 by default),
+not the proxy's: the proxy marks a tunnelled request as plain HTTP too,
+and the save is refused. Settings says so when the page is not on port
+8080. Only saving sends a secret, so **Remove**, uploading and the file
+work from any device.
 
 The account lives in `VISUALIZER_STATE` (default
 `~/.baristaos/visualizer.json`, `~/.baristaos/sim_visualizer.json` for

@@ -1861,13 +1861,21 @@
       host = host.slice(1, -1);
     }
     if (!/^[A-Za-z0-9.:-]{1,253}$/.test(host)) host = "<pi>";
+    // A page off the dashboard's default port may come from a proxy on the
+    // Pi. A tunnel to a plain-HTTP proxy is marked as plain HTTP by it, and
+    // the save is refused, so the tunnel has to reach the dashboard itself.
+    const proxied =
+      remote === 8080
+        ? ""
+        : " If a proxy on the Pi serves this page, change localhost:" + remote +
+          " in the line to the dashboard's own port, 8080 by default.";
     return {
       detail:
         "To keep your password off the Wi-Fi, add or change the account over " +
         "HTTPS or from the Pi itself. From a computer, open a tunnel with the " +
         "line below, then go to http://localhost:" + local + " and save the " +
-        "account in Settings there. Once it is saved, any device on the " +
-        "Wi-Fi, a phone too, can share shots with it.",
+        "account in Settings there." + proxied + " Once it is saved, any " +
+        "device on the Wi-Fi, a phone too, can share shots with it.",
       command: "ssh -L " + local + ":localhost:" + remote + " <user>@" + host,
     };
   }

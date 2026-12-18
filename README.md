@@ -531,11 +531,26 @@ kept:
 - `json`: the previous release's files, `SHOT_HISTORY_STATE`,
   `REFERENCE_SHOTS_STATE` and `BEAN_BAGS_STATE`. The shot log still keeps
   the last 200 shots (`SHOT_HISTORY_MAX`). This fallback is kept for one
-  release.
+  release. Startup refuses a profile, tank, JSON store, Visualizer or
+  calibration file that would be the database SQLite uses, or its `-wal`
+  or `-shm`, counting each file's `.bak`, with the dashboard on or off.
+  SQLite is the default, and a JSON write there would replace the shots
+  kept in it. With the dashboard off, `BEAN_BAGS_STATE` is still opened
+  for the bag in use, so it can't be the profile, tank, shot log or
+  reference shots file, or a `.bak` of one, either.
 
 Any other value stops BaristaOS at startup with an error that names
 `STORAGE_BACKEND`. The two backends don't share data: SQLite starts empty,
 and it never reads, writes, renames or deletes the JSON files.
+
+Both backends sit behind one storage interface, `Stores` in
+`baristaos/storage.py`. The dashboard reaches shots, reference shots and
+bean bags only through it, and the API answers the same on either
+backend. A reference whose shot is gone is cleared only when the shot log
+loaded. After a JSON log that failed to load, such a reference is kept,
+its file is not rewritten, and new shots take ids above every id the
+references name. A machine running without the dashboard follows the
+same rules, and only reads the references and bags.
 
 The database runs in WAL mode (`synchronous=NORMAL`, a busy timeout), so
 the dashboard can read while a shot is written. It and its `-wal` and
@@ -1320,7 +1335,7 @@ baristaos/
 ├── shot_history.py                # Shot log and curves (JSON backend)
 ├── sqlite_store.py                # Shots, references and bags in SQLite
 ├── json_export.py                 # SQLite back to JSON, for a rollback
-├── storage.py                     # STORAGE_BACKEND: sqlite or json
+├── storage.py                     # Storage interface; STORAGE_BACKEND
 ├── channeling_guard.py            # Possible channeling, derived when served
 ├── reference_shots.py             # Reference shot per bean, outside the log
 ├── bean_bags.py                   # Bean bags: amount left, roast age

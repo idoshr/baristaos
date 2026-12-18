@@ -173,10 +173,11 @@ def export_json(
     # restore is run from another one. Spelled as configured, ``..`` and all:
     # after a link, ``..`` leads where the link goes, not back.
     targets = [(setting, _absolute(path)) for setting, path in named]
+    kept = [(setting, _absolute(_named(path))) for setting, path in others if path]
+    _check_stores_apart(targets, kept)
     out = os.path.abspath(_named(folder))
     if os.path.lexists(out):
         raise ExportError(_already_exists(out))
-    kept = [(setting, _absolute(_named(path))) for setting, path in others if path]
     _check_names_are_free(out, names, targets + kept, source)
     _check_state_folder_stays(out)
     if not os.path.isfile(source.real_path):
@@ -247,6 +248,26 @@ def _resolved(path: str) -> set:
     """
     folder, entry = os.path.split(path)
     return {os.path.realpath(path), os.path.join(os.path.realpath(folder), entry)}
+
+
+def _check_stores_apart(targets: list, others: list) -> None:
+    """Refuse a JSON destination that another state file also uses.
+
+    The JSON backend does not start with two stores on one file, counting
+    each file's ``.bak``, and installing the export there would put one
+    store's file over the other's.
+    """
+    stores = targets + others
+    for index, (setting, path) in enumerate(targets):
+        mine = _resolved(path) | _resolved(path + ".bak")
+        for other, theirs in stores[index + 1 :]:
+            if mine & (_resolved(theirs) | _resolved(theirs + ".bak")):
+                raise ExportError(
+                    f"{setting} ({path}) and {other} ({theirs}) name the same "
+                    "file, counting each file's .bak. The JSON backend does "
+                    "not start with two stores on one file: give each its own "
+                    "file before rolling back. Nothing was written."
+                )
 
 
 def _check_names_are_free(

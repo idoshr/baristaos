@@ -325,7 +325,7 @@ release or to `STORAGE_BACKEND=json`. It only reads the database.
      mkdir "$backup"
      for name in shot_history.json reference_shots.json beans.json; do
        for file in "$name" "$name.bak"; do
-         if [ -e "$file" ]; then cp -p "$file" "$backup/"; fi
+         if [ -e "$file" ] || [ -L "$file" ]; then cp -a "$file" "$backup/"; fi
        done
      done
      for name in shot_history.json reference_shots.json beans.json; do
@@ -341,7 +341,9 @@ release or to `STORAGE_BACKEND=json`. It only reads the database.
    until every old one is in the backup folder. Each file is copied to a
    new name beside its place, made fresh by `mktemp`, and then renamed
    over it. No other file is written, and a `.bak` that is a link to the
-   old file keeps the old contents. If it stops, fix what it says and run
+   old file keeps the old contents. A file that is a symlink is backed up
+   as the link, not the file it leads to, so copying it back restores the
+   link. If it stops, fix what it says and run
    it again: it makes a new backup folder, and the first one keeps the
    files from before.
 

@@ -605,6 +605,42 @@ class TestLeavesEverythingElseAlone(Folder):
             os.path.join(elsewhere, "shots.json"), "SHOT_HISTORY_STATE"
         )
 
+    def test_two_stores_on_one_file_are_refused(self):
+        self.stores().close()
+        alias = os.path.join(self.dir, "alias")
+        os.symlink(self.state, alias)
+        shots, references, beans = self.paths
+        cases = (
+            # The same file for the reference shots and the bean bags.
+            ((shots, references, references), (), "BEAN_BAGS_STATE"),
+            # The bean bags file is the shot log's .bak.
+            ((shots, references, shots + ".bak"), (), "BEAN_BAGS_STATE"),
+            # The same file, once through a link to its folder.
+            ((shots, references, os.path.join(alias, NAMES[1])), (), "BEAN_BAGS_STATE"),
+            # Another state file the service keeps.
+            (
+                (shots, references, beans),
+                (("MACHINE_PROFILE_STATE", beans),),
+                "MACHINE",
+            ),
+        )
+        for paths, others, second in cases:
+            with self.subTest(paths=paths, others=others):
+                before = snapshot(self.state)
+                with self.assertRaises(ExportError) as caught:
+                    export_json(
+                        self.database,
+                        os.path.join(self.dir, "export"),
+                        *paths,
+                        others=others,
+                    )
+                message = str(caught.exception)
+                self.assertIn("name the same file", message)
+                self.assertIn(second, message)
+                self.assertIn("Nothing was written", message)
+                self.assertEqual(sorted(os.listdir(self.dir)), ["alias", "state"])
+                self.assertEqual(snapshot(self.state), before)
+
     def test_an_output_folder_that_would_hold_a_live_json_file_is_refused(self):
         self.stores().close()
         out = os.path.join(self.dir, "export")

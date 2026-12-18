@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # Real arm/v7 userspace. Builds cbor2 from source with the C extension
-# forced off, in a clean venv, with the Pi extras installed.
+# forced off, in a clean venv, with the Pi extras installed. Then checks
+# that the venv's uv Python 3.13 imports sqlite3, which the shot store
+# needs and nothing installs.
 set -euo pipefail
 
 if [[ "$(uname -m)" != "armv7l" ]]; then
@@ -42,3 +44,30 @@ print("CBOR2_NO_C_EXTENSION")
 PY
 
 printf 'ci_cbor_armv7: cbor2 installed from the Pi extras without the C extension\n'
+
+# baristaos/sqlite_store.py uses the standard library sqlite3 only, so the
+# uv build of CPython must ship _sqlite3 for armv7. No package adds it.
+/tmp/v/bin/python - <<'PY'
+import sys
+
+if sys.version_info[:2] != (3, 13):
+    raise SystemExit("expected Python 3.13 in the uv venv, got %s" % sys.version)
+if sys.prefix != "/tmp/v" or not sys.base_prefix.startswith("/opt/py/"):
+    raise SystemExit(
+        "expected the uv venv /tmp/v on a uv Python in /opt/py, got %s on %s"
+        % (sys.prefix, sys.base_prefix)
+    )
+
+import sqlite3
+
+import baristaos.sqlite_store  # The store itself loads on armv7.
+
+connection = sqlite3.connect(":memory:")
+try:
+    (version,) = connection.execute("SELECT sqlite_version()").fetchone()
+finally:
+    connection.close()
+print("SQLITE3_IMPORT_OK", sys.version.split()[0], version, sqlite3.__file__)
+PY
+
+printf "ci_cbor_armv7: the uv venv's Python 3.13 imports sqlite3\n"

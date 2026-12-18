@@ -40,6 +40,7 @@ jobs:
           if-no-files-found: error
 
   # QEMU user-mode runs debian:bookworm as arm/v7 and builds cbor2 from source.
+  # The same uv venv then imports sqlite3 for the shot store.
   cbor-armv7:
     name: cbor2 armv7 (qemu)
     runs-on: ubuntu-latest
@@ -51,7 +52,7 @@ jobs:
       - uses: docker/setup-qemu-action@v3
         with:
           platforms: arm
-      - name: Build cbor2 without its C extension
+      - name: Build cbor2 without its C extension, then import sqlite3
         run: |
           set -o pipefail
           mkdir -p install-logs
@@ -63,6 +64,8 @@ jobs:
           grep -q 'CBOR2_IMPORT_OK' install-logs/cbor-armv7.log
           grep -q 'CBOR2_NO_C_EXTENSION' install-logs/cbor-armv7.log
           grep -q 'ci_cbor_armv7: cbor2 installed from the Pi extras without the C extension' install-logs/cbor-armv7.log
+          grep 'SQLITE3_IMPORT_OK' install-logs/cbor-armv7.log
+          grep -q "ci_cbor_armv7: the uv venv's Python 3.13 imports sqlite3" install-logs/cbor-armv7.log
           if grep -q 'Failed to build' install-logs/cbor-armv7.log; then
             echo "armv7 log contains a build failure"
             exit 1

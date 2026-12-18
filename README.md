@@ -148,10 +148,15 @@ sudo BARISTAOS_USER=keily ./install.sh
 ```
 
 `keily` in that example is one Pi's account, not a default. A second
-run updates the checkout and the venv in place. It never deletes or
-replaces `~/.baristaos/flow.json`, shot history, or any other file
-already in `~/.baristaos`. A missing `flow.json` is created with
-`pulses_per_liter` 5880, for the home directory of the service user.
+run updates the checkout and the venv in place. It never deletes, moves
+or rewrites `~/.baristaos/flow.json`, or any other file already in
+`~/.baristaos`. That includes the shot database `baristaos.db` with its
+`-wal` and `-shm` files, and the JSON files it replaced:
+`shot_history.json`, `reference_shots.json` and `beans.json`, and their
+`.bak` copies. A missing `flow.json` is created with `pulses_per_liter`
+5880, for the home directory of the service user. The installer never
+creates the database. The service creates it when it starts on SQLite,
+the default backend.
 
 Root is required to install uv, copy the checkout to `/opt/baristaos`,
 build the venv, and write `/etc/systemd/system/baristaos.service`.

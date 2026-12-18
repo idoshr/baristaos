@@ -115,6 +115,16 @@ grep -q '^ExecStart=/opt/baristaos/.venv/bin/python /opt/baristaos/main.py$' \
   /etc/systemd/system/baristaos.service
 grep -q 'Wrote /home/keily/.baristaos/flow.json' /logs/fresh-install.log
 
+# A fresh install leaves only flow.json in the state folder. The service
+# creates baristaos.db, its -wal and -shm, and any JSON store. The
+# installer never does.
+fresh_state="$(find /home/keily/.baristaos -mindepth 1 -printf '%P\n' | LC_ALL=C sort)"
+if [[ "${fresh_state}" != "flow.json" ]]; then
+  printf 'ci_install: after the fresh install: /home/keily/.baristaos holds more than flow.json:\n%s\n' \
+    "${fresh_state}" >&2
+  exit 1
+fi
+
 systemd-analyze verify /etc/systemd/system/baristaos.service
 
 sudo -u keily mkdir -p /home/keily/.baristaos/shots
@@ -127,6 +137,19 @@ printf 'keep-beans-bak-\x05\n' | sudo -u keily tee /home/keily/.baristaos/beans.
 # The Visualizer account. baristaos/visualizer.py writes it with mode 0600.
 printf 'keep-visualizer-\x06\n' | sudo -u keily tee /home/keily/.baristaos/visualizer.json >/dev/null
 sudo -u keily chmod 0600 /home/keily/.baristaos/visualizer.json
+# The other JSON stores' backups. With SQLite the JSON files and their
+# .bak copies are the rollback source.
+printf 'keep-shots-bak-\x07\n' | sudo -u keily tee /home/keily/.baristaos/shot_history.json.bak >/dev/null
+printf 'keep-refs-bak-\x08\n' | sudo -u keily tee /home/keily/.baristaos/reference_shots.json.bak >/dev/null
+# The SQLite store with its WAL and shared-memory files, and the
+# simulator's. baristaos/sqlite_store.py keeps all three at mode 0600.
+printf 'SQLite format 3\x00keep-db-\x09\n' | sudo -u keily tee /home/keily/.baristaos/baristaos.db >/dev/null
+printf 'keep-db-wal-\x0b\n' | sudo -u keily tee /home/keily/.baristaos/baristaos.db-wal >/dev/null
+printf 'keep-db-shm-\x0c\n' | sudo -u keily tee /home/keily/.baristaos/baristaos.db-shm >/dev/null
+printf 'SQLite format 3\x00keep-sim-db-\x0e\n' | sudo -u keily tee /home/keily/.baristaos/sim_baristaos.db >/dev/null
+printf 'keep-sim-db-wal-\x0f\n' | sudo -u keily tee /home/keily/.baristaos/sim_baristaos.db-wal >/dev/null
+printf 'keep-sim-db-shm-\x10\n' | sudo -u keily tee /home/keily/.baristaos/sim_baristaos.db-shm >/dev/null
+sudo -u keily chmod 0600 /home/keily/.baristaos/baristaos.db* /home/keily/.baristaos/sim_baristaos.db*
 
 # Each check names the file and the property that differs.
 expect_content() {
@@ -177,7 +200,15 @@ hash_files() {
     /home/keily/.baristaos/reference_shots.json \
     /home/keily/.baristaos/beans.json \
     /home/keily/.baristaos/beans.json.bak \
-    /home/keily/.baristaos/visualizer.json; do
+    /home/keily/.baristaos/visualizer.json \
+    /home/keily/.baristaos/shot_history.json.bak \
+    /home/keily/.baristaos/reference_shots.json.bak \
+    /home/keily/.baristaos/baristaos.db \
+    /home/keily/.baristaos/baristaos.db-wal \
+    /home/keily/.baristaos/baristaos.db-shm \
+    /home/keily/.baristaos/sim_baristaos.db \
+    /home/keily/.baristaos/sim_baristaos.db-wal \
+    /home/keily/.baristaos/sim_baristaos.db-shm; do
     if [[ -f "${path}" ]]; then
       sha256sum "${path}"
     else
@@ -186,15 +217,28 @@ hash_files() {
   done
 }
 
+# Every entry in the state folder, with its type, owner and mode. A file
+# the reinstall creates, moves, deletes or gives away shows in the diff.
+list_state() {
+  find /home/keily/.baristaos -printf '%P %y %u %m\n' | LC_ALL=C sort
+}
+
 mkdir -p /root/.smart_espresso
 printf 'root-marker\n' >/root/.smart_espresso/marker
 
 before="$(hash_files)"
+before_listing="$(list_state)"
 bash "${install_sh}" 2>&1 | tee /logs/reinstall.log
 after="$(hash_files)"
+after_listing="$(list_state)"
 if [[ "${before}" != "${after}" ]]; then
   printf 'ci_install: after the reinstall: the content of saved files changed (< before, > after):\n' >&2
   diff <(printf '%s\n' "${before}") <(printf '%s\n' "${after}") >&2 || true
+  exit 1
+fi
+if [[ "${before_listing}" != "${after_listing}" ]]; then
+  printf 'ci_install: after the reinstall: /home/keily/.baristaos gained or lost files, or one changed type, owner or mode (< before, > after):\n' >&2
+  diff <(printf '%s\n' "${before_listing}") <(printf '%s\n' "${after_listing}") >&2 || true
   exit 1
 fi
 grep -q 'Keeping existing /home/keily/.baristaos/flow.json' /logs/reinstall.log
@@ -208,6 +252,14 @@ expect_content "${after_reinstall}" /home/keily/.baristaos/beans.json.bak 'keep-
 expect_content "${after_reinstall}" /home/keily/.baristaos/visualizer.json 'keep-visualizer-\x06\n'
 expect_stat "${after_reinstall}" /home/keily/.baristaos/visualizer.json mode 600
 expect_stat "${after_reinstall}" /home/keily/.baristaos/visualizer.json owner keily
+expect_content "${after_reinstall}" /home/keily/.baristaos/shot_history.json.bak 'keep-shots-bak-\x07\n'
+expect_content "${after_reinstall}" /home/keily/.baristaos/reference_shots.json.bak 'keep-refs-bak-\x08\n'
+expect_content "${after_reinstall}" /home/keily/.baristaos/baristaos.db 'SQLite format 3\x00keep-db-\x09\n'
+expect_content "${after_reinstall}" /home/keily/.baristaos/baristaos.db-wal 'keep-db-wal-\x0b\n'
+expect_content "${after_reinstall}" /home/keily/.baristaos/baristaos.db-shm 'keep-db-shm-\x0c\n'
+expect_content "${after_reinstall}" /home/keily/.baristaos/sim_baristaos.db 'SQLite format 3\x00keep-sim-db-\x0e\n'
+expect_content "${after_reinstall}" /home/keily/.baristaos/sim_baristaos.db-wal 'keep-sim-db-wal-\x0f\n'
+expect_content "${after_reinstall}" /home/keily/.baristaos/sim_baristaos.db-shm 'keep-sim-db-shm-\x10\n'
 
 grep -q 'User=keily' /etc/systemd/system/baristaos.service
 systemd-analyze verify /etc/systemd/system/baristaos.service

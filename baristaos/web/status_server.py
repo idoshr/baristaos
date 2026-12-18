@@ -24,6 +24,7 @@ from baristaos.shot_history import (
 )
 from baristaos.storage import Stores
 from baristaos.visualizer import (
+    MIN_POINTS,
     NoCurve,
     UploadError,
     VisualizerClient,
@@ -1258,7 +1259,8 @@ _VISUALIZER_REFUSALS = {
     ),
     "no_curve": (
         409,
-        "This shot was saved without a curve, so Visualizer has nothing to show.",
+        f"This shot has fewer than {MIN_POINTS} points with both head pressure "
+        "and flow, so Visualizer has nothing to show.",
     ),
     "shot_changed": (
         409,

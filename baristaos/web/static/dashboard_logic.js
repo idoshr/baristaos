@@ -1847,9 +1847,11 @@
 
   // The Pi takes an account only over HTTPS or from the Pi itself, so the
   // password never crosses the Wi-Fi in clear. A page that came over plain
-  // HTTP from another device says how to get a private link instead: an SSH
-  // tunnel from a computer. hostname and port are the page's own. A port
-  // below 1024 needs root on the computer, so the tunnel uses 8080 there.
+  // HTTP from another device, a phone included, says how to get a private
+  // link instead: an SSH tunnel from a computer, where the account is saved.
+  // Sharing sends no secret, so the phone shares once it is saved.
+  // hostname and port are the page's own. A port below 1024 needs root on
+  // the computer, so the tunnel uses 8080 there.
   function visualizerPrivateLinkText(hostname, port) {
     const given = /^[0-9]{1,5}$/.test(String(port || "")) ? Number(port) : 0;
     const remote = given >= 1 && given <= 65535 ? given : 80;
@@ -1863,7 +1865,9 @@
       detail:
         "To keep your password off the Wi-Fi, add or change the account over " +
         "HTTPS or from the Pi itself. From a computer, open a tunnel with the " +
-        "line below, then go to http://localhost:" + local + ".",
+        "line below, then go to http://localhost:" + local + " and save the " +
+        "account in Settings there. Once it is saved, any device on the " +
+        "Wi-Fi, a phone too, can share shots with it.",
       command: "ssh -L " + local + ":localhost:" + remote + " <user>@" + host,
     };
   }

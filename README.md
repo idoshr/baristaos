@@ -941,7 +941,9 @@ after head pressure first reaches `CHANNELING_BREW_BAR`, and ends
 `CHANNELING_TAIL_SECONDS` before the shot ends (the saved duration, or the
 last reading if the curve is shorter). The saved duration leaves out a pause,
 so any pause in the shot is added back first. Preinfusion and the fall in
-pressure as a shot is stopped are outside it. A shot is flagged when, inside
+pressure as a shot is stopped are outside it. A shot that channels before
+head pressure reaches `CHANNELING_BREW_BAR` (6 bar by default) is not
+flagged, because extraction has not started. A shot is flagged when, inside
 `CHANNELING_WINDOW_SECONDS`:
 
 - head pressure falls by at least `CHANNELING_DROP_BAR`, or
@@ -1157,12 +1159,20 @@ ssh -L 8080:localhost:8080 <user>@raspberrypi.local
 ```
 
 Then open <http://localhost:8080> on that computer and save the account
-there. A browser on the Pi itself works too. A reverse proxy on the Pi
-must serve HTTPS: a request whose `X-Forwarded-Proto` or `Forwarded`
-header says it came over plain HTTP is refused. Those headers can only
-refuse a request, so another device can't get in by sending one. Only
-saving sends a secret, so **Remove**, uploading and the file work from
-any device.
+there. A browser on the Pi itself works too. Settings on a phone shows
+the same tunnel line: save the account from a computer that way, and the
+phone can share shots with it.
+
+A reverse proxy on the Pi must terminate TLS, or set `X-Forwarded-Proto`
+(or `Forwarded` with `proto=`) to the scheme the browser used. The safe
+way is to set the header on every request it forwards, HTTPS or not; in
+nginx that is `proxy_set_header X-Forwarded-Proto $scheme;`. A request
+whose header says it came over plain HTTP is refused. The proxy connects
+from the Pi itself, so a proxy that forwards plain HTTP without that
+header is taken for a private link by mistake, and a password saved
+through it crosses the Wi-Fi in clear. Those headers can only refuse a
+request, so another device can't get in by sending one. Only saving sends
+a secret, so **Remove**, uploading and the file work from any device.
 
 The account lives in `VISUALIZER_STATE` (default
 `~/.baristaos/visualizer.json`, `~/.baristaos/sim_visualizer.json` for
@@ -1303,7 +1313,8 @@ Disable it with `WEB_ENABLE=False`. The server binds to all interfaces by
 default and has no authentication — keep it on a trusted home network, or set
 `WEB_HOST=127.0.0.1` and reach it through a reverse proxy or SSH tunnel.
 Either way, a Visualizer account is saved only over HTTPS or from the Pi
-itself, so it never crosses the network in clear (see
+itself, so it never crosses the network in clear. A proxy must terminate
+TLS or set `X-Forwarded-Proto` for that to hold (see
 [Share to Visualizer](#share-to-visualizer)).
 
 ## Troubleshooting

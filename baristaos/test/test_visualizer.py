@@ -1068,6 +1068,30 @@ class TestSettingsRoutes(ServerTestCase):
                 self.assertEqual(response.status_code, 403)
         self.assertFalse(self.settings_path.exists())
 
+    def test_the_readme_says_a_proxy_must_terminate_tls_or_set_the_header(self):
+        # A proxy on the Pi connects from loopback. One that forwards plain
+        # HTTP without a forwarding proto still looks private, so the README
+        # says the proxy must terminate TLS or set the header.
+        self.save_account_from(
+            {"REMOTE_ADDR": "127.0.0.1", "HTTP_X_FORWARDED_FOR": "192.168.1.20"}
+        )
+        readme = (Path(__file__).resolve().parents[2] / "README.md").read_text(
+            encoding="utf-8"
+        )
+        section = readme[readme.index("### Share to Visualizer") :]
+        section = " ".join(section[: section.index("\n### ")].split())
+        for text in (
+            "A reverse proxy on the Pi must terminate TLS, or set "
+            "`X-Forwarded-Proto` (or `Forwarded` with `proto=`) to the scheme "
+            "the browser used.",
+            "A request whose header says it came over plain HTTP is refused.",
+            "a proxy that forwards plain HTTP without that header is taken for "
+            "a private link by mistake",
+            "Settings on a phone shows the same tunnel line",
+            "ssh -L 8080:localhost:8080 <user>@raspberrypi.local",
+        ):
+            self.assertIn(text, section)
+
     def test_the_rest_still_works_from_another_device(self):
         """Only saving sends a secret, so only saving needs a private link."""
         self.save_account()

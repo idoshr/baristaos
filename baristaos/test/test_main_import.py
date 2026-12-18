@@ -762,6 +762,60 @@ print("cached-ok")
         result = self._run(script)
         self.assertIn("cached-ok", result.stdout, result.stderr)
 
+    def test_a_refused_build_drops_only_its_own_calibration_claims(self):
+        # A build refused before its sensors exist opened no calibration
+        # file. Its claims go, so a corrected retry in the same process is
+        # not refused for them; an earlier build's claims stay.
+        script = (
+            _NO_SENSORS
+            + """
+from baristaos.state_home import expand_state_path
+
+database = expand_state_path("~/.baristaos/baristaos.db")
+flow = expand_state_path("~/.baristaos/flow.json")
+for backend in ("json", "sqlite"):
+    for web in ("true", "false"):
+        before = set(main._calibration_names)
+        environ = {
+            "STORAGE_BACKEND": backend,
+            "WEB_ENABLE": web,
+            "FLOW_CALIBRATION_PATH": database,
+        }
+        try:
+            main.build_from_env(sim=False, environ=environ)
+        except ValueError as error:
+            assert "database" in str(error), (environ, error)
+        else:
+            raise AssertionError(f"accepted: {environ}")
+        assert main._calibration_names == before, (environ, main._calibration_names)
+        assert database not in main._calibration_names, environ
+# Corrected, the retry goes through, and keeps its claim.
+_, _, _, serve, _ = main.build_from_env(
+    sim=False, environ={"STORAGE_BACKEND": "sqlite", "FLOW_CALIBRATION_PATH": flow}
+)
+assert serve is not None
+assert flow in main._calibration_names
+# A later refused build drops its own claim and keeps that one.
+other = expand_state_path("~/.baristaos/other_flow.json")
+try:
+    main.build_from_env(
+        sim=False, environ={"FLOW_CALIBRATION_PATH": other, "WEB_PORT": "abc"}
+    )
+except ValueError:
+    pass
+else:
+    raise AssertionError("WEB_PORT=abc was accepted")
+assert other not in main._calibration_names
+assert flow in main._calibration_names
+serve.shot_history.close()
+serve.tank.close()
+assert built == ["sensors", "sensors"], built
+print("claims-ok")
+"""
+        )
+        result = self._run(script, backend=None)
+        self.assertIn("claims-ok", result.stdout, result.stderr)
+
     def test_bad_web_setting_fails_before_the_sensors_are_built(self):
         script = (
             _NO_SENSORS

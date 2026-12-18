@@ -944,14 +944,22 @@ def build_from_env(environ=None, sim=None, recorder=None):
         ha = build_home_assistant_client()
         # Before the dashboard, so a calibration file that is an open
         # dashboard's Visualizer file fails before anything new is opened.
+        claimed = frozenset(_calibration_names)
         if not sim:
             _claim_calibration_files()
         # The dashboard comes before the sensors, so a bad WEB_PORT,
         # SHOT_HISTORY_MAX or machine profile fails before any driver is
         # opened or sampler thread started.
-        serve = build_web_server(sim=sim) if _web_enabled() else None
-        if serve is None:
-            _check_dashboard_off_files(sim)
+        try:
+            serve = build_web_server(sim=sim) if _web_enabled() else None
+            if serve is None:
+                _check_dashboard_off_files(sim)
+        except BaseException:
+            # Refused before any sensor opened a calibration file: drop the
+            # claims this build added, so a corrected retry is not refused
+            # for them. An earlier build's claims stay.
+            _calibration_names.intersection_update(claimed)
+            raise
         if sim:
             from baristaos.sim.machine import SimulatedMachine
             from baristaos.sim.sensors import SimDHT

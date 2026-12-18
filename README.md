@@ -1178,9 +1178,10 @@ but the password has already crossed the Wi-Fi by then. To save the
 account through a proxy, the proxy must serve HTTPS. Behind a plain-HTTP
 proxy, tunnel to the dashboard's own port (`WEB_PORT`, 8080 by default),
 not the proxy's: the proxy marks a tunnelled request as plain HTTP too,
-and the save is refused. Settings says so when the page is not on port
-8080. Only saving sends a secret, so **Remove**, uploading and the file
-work from any device.
+and the save is refused. Settings says so under the tunnel line, on any
+port: a proxy can listen on 8080 when `WEB_PORT` moved the dashboard.
+Only saving sends a secret, so **Remove**, uploading and the file work
+from any device.
 
 The account lives in `VISUALIZER_STATE` (default
 `~/.baristaos/visualizer.json`, `~/.baristaos/sim_visualizer.json` for

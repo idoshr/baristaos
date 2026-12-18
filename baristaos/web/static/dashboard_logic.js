@@ -1861,14 +1861,13 @@
       host = host.slice(1, -1);
     }
     if (!/^[A-Za-z0-9.:-]{1,253}$/.test(host)) host = "<pi>";
-    // A page off the dashboard's default port may come from a proxy on the
-    // Pi. A tunnel to a plain-HTTP proxy is marked as plain HTTP by it, and
-    // the save is refused, so the tunnel has to reach the dashboard itself.
+    // The page may come from a proxy on the Pi, on any port, 8080 included
+    // when the dashboard was moved. A tunnel to a plain-HTTP proxy is marked
+    // as plain HTTP by it, and the save is refused, so the tunnel has to
+    // reach the dashboard itself. The page can't tell, so it always says so.
     const proxied =
-      remote === 8080
-        ? ""
-        : " If a proxy on the Pi serves this page, change localhost:" + remote +
-          " in the line to the dashboard's own port, 8080 by default.";
+      " If a proxy on the Pi serves this page, change localhost:" + remote +
+      " in the line to the dashboard's own port (WEB_PORT, 8080 by default).";
     return {
       detail:
         "To keep your password off the Wi-Fi, add or change the account over " +

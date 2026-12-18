@@ -2951,19 +2951,20 @@ class TestVisualizerOutcome:
         # A phone reading this learns it shares shots once a computer saved it.
         assert "a phone too, can share shots with it." in text["detail"]
         assert "pull" not in text["detail"].lower()
-        # On the dashboard's own port there is no proxy to tunnel past.
-        assert "proxy" not in text["detail"]
+        # A proxy on the page's port would mark the tunnel as plain HTTP and
+        # refuse the save, so the text says to tunnel to the dashboard. The
+        # page can't tell a proxy from the dashboard, so 8080 says so too: a
+        # proxy can sit there when WEB_PORT moved the dashboard.
+        assert (
+            "save the account in Settings there. If a proxy on the Pi serves this "
+            "page, change localhost:8080 in the line to the dashboard's own port "
+            "(WEB_PORT, 8080 by default). Once it is saved" in text["detail"]
+        )
         # Port 80 needs root on the computer, so the tunnel ends on 8080.
         text = call("logic.visualizerPrivateLinkText('raspberrypi.local', '')")
         assert text["command"] == "ssh -L 8080:localhost:80 <user>@raspberrypi.local"
         assert "http://localhost:8080 and save" in text["detail"]
-        # A proxy there would mark the tunnel as plain HTTP and refuse the
-        # save, so the text says to tunnel to the dashboard itself.
-        assert (
-            "save the account in Settings there. If a proxy on the Pi serves this "
-            "page, change localhost:80 in the line to the dashboard's own port, "
-            "8080 by default. Once it is saved" in text["detail"]
-        )
+        assert "change localhost:80 in the line" in text["detail"]
         text = call("logic.visualizerPrivateLinkText('[fd00::5]', '5000')")
         assert text["command"] == "ssh -L 5000:localhost:5000 <user>@fd00::5"
         assert "change localhost:5000 in the line" in text["detail"]

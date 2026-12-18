@@ -66,7 +66,7 @@ from baristaos.sqlite_store import (
     read_references,
     shot_from_row,
 )
-from baristaos.state_home import expand_state_path
+from baristaos.state_home import STATE_DIR, current_state_dir, expand_state_path
 
 # The JSON backend's files are 0600: they are written through mkstemp.
 FILE_MODE = 0o600
@@ -178,6 +178,7 @@ def export_json(
         raise ExportError(_already_exists(out))
     kept = [(setting, _absolute(_named(path))) for setting, path in others if path]
     _check_name_is_free(out, targets + kept, source)
+    _check_state_folder_stays(out)
     if not os.path.isfile(source.real_path):
         raise ExportError(
             f"There is no database at {source.path}. Check SHOT_HISTORY_STATE "
@@ -261,15 +262,43 @@ def _check_name_is_free(out: str, targets: list, source: DatabaseFile) -> None:
         (f"{path} (or its .bak), the file {setting} names", (path, path + ".bak"))
         for setting, path in targets
     ]
-    # SQLite keeps -wal and -shm beside the file a link leads to.
-    database = database_names(source.path) + database_names(source.real_path)
-    reserved.append((f"the database {source.path} (or its -wal or -shm)", database))
+    # SQLite keeps -wal and -shm beside the file a link leads to, and looks
+    # for a -journal there on every open: a folder at any of them stops it.
+    database = tuple(
+        name
+        for path in (source.path, source.real_path)
+        for name in database_names(path) + (path + "-journal",)
+    )
+    reserved.append(
+        (f"the database {source.path} (or its -wal, -shm or -journal)", database)
+    )
     for owner, paths in reserved:
         if any(taken & _resolved(path) for path in paths):
             raise ExportError(
                 f"Could not create {out}: that name is for {owner}. Name "
                 "another folder with --out. Nothing was written."
             )
+
+
+def _check_state_folder_stays(out: str) -> None:
+    """Refuse an ``out`` that would fill an empty ``~/.baristaos``.
+
+    While ``~/.baristaos`` is empty and the legacy folder holds the state,
+    the service moves the legacy folder there on its next start. A folder
+    in it would make the service start from it instead, without the shots.
+    """
+    current = current_state_dir()
+    new = os.path.join(os.path.expanduser("~"), STATE_DIR)
+    if current == new:
+        return
+    real_new, real_out = os.path.realpath(new), os.path.realpath(out)
+    if real_out == real_new or real_out.startswith(real_new + os.sep):
+        raise ExportError(
+            f"Could not create {out}: the service moves {current} to {new} on "
+            f"its next start, which it does only while {new} is empty. A "
+            f"folder there would make it start from {new}, without your "
+            "shots. Name a folder elsewhere with --out. Nothing was written."
+        )
 
 
 def _named(path: str) -> str:

@@ -607,9 +607,20 @@ class TestLeavesEverythingElseAlone(Folder):
 
     def test_an_output_folder_on_the_databases_wal_is_refused(self):
         self.stores().close()
-        for suffix in ("-wal", "-shm"):
+        for suffix in ("-wal", "-shm", "-journal"):
             with self.subTest(suffix=suffix):
                 self.assert_name_is_refused(self.database + suffix, "the database")
+
+    def test_an_output_folder_beside_a_database_link_is_refused(self):
+        self.stores().close()
+        elsewhere = os.path.join(self.dir, "elsewhere")
+        os.makedirs(elsewhere)
+        moved = os.path.join(elsewhere, "moved.db")
+        os.rename(self.database, moved)
+        os.symlink(moved, self.database)
+        for suffix in ("-wal", "-journal"):
+            with self.subTest(suffix=suffix):
+                self.assert_name_is_refused(moved + suffix, "the database")
 
     def test_a_folder_in_a_folder_that_does_not_exist_is_refused(self):
         self.stores().close()
@@ -925,6 +936,9 @@ class TestCommand(unittest.TestCase):
             (("--sim",), "MACHINE_PROFILE_STATE", "sim_machine_profile.json"),
             (("--sim",), "WATER_TANK_STATE", "sim_water_tank.json"),
             (("--sim",), "VISUALIZER_STATE", "sim_visualizer.json"),
+            ((), "FLOW_CALIBRATION_PATH", "flow.json"),
+            ((), "PRESSURE_OFFSET_DIR", "pressure_head.json"),
+            (("--sim",), "PRESSURE_OFFSET_DIR", "pressure_boiler.json.bak"),
         )
         for flags, setting, name in cases:
             with self.subTest(flags=flags, name=name):
@@ -1023,6 +1037,49 @@ class TestCommand(unittest.TestCase):
         self.assertIn("already exists", errors)
         self.assertEqual(snapshot(legacy), before)
         self.assertFalse(os.path.lexists(os.path.join(self.home, ".baristaos")))
+
+    def test_an_out_folder_that_would_fill_an_empty_new_folder_is_refused(self):
+        legacy = self.legacy_folder()
+        before = snapshot(legacy)
+        new = os.path.join(self.home, ".baristaos")
+        os.mkdir(new)
+        self.addCleanup(os.chdir, os.getcwd())
+        os.chdir(self.home)
+        alias = os.path.join(self.home, "alias")
+        os.symlink(new, alias)
+        for out in (".baristaos/export", os.path.join(alias, "export")):
+            with self.subTest(out=out):
+                status, _, errors = self.run_main("export-json", "--out", out)
+                self.assertEqual(status, 1)
+                self.assertIn("only while", errors)
+                self.assertIn("Nothing was written", errors)
+                self.assertEqual(os.listdir(new), [])
+                self.assertEqual(snapshot(legacy), before)
+        # Once the new folder is in use, the service reads it, not the
+        # legacy one, and a folder in it is no longer refused for this.
+        with open(os.path.join(new, "machine_profile.json"), "w") as handle:
+            handle.write("{}")
+        status, _, errors = self.run_main("export-json", "--out", ".baristaos/export")
+        self.assertEqual(status, 1)
+        self.assertIn(f"There is no database at {new}", errors)
+        self.assertNotIn("only while", errors)
+
+    def test_custom_calibration_files_are_refused_as_the_settings_name_them(self):
+        self.fill(os.path.join(self.home, ".baristaos", "shot_history.json"), False, 1)
+        calibration = os.path.join(self.home, "calibration")
+        os.makedirs(calibration)
+        os.environ["FLOW_CALIBRATION_PATH"] = os.path.join(calibration, "pulses.json")
+        os.environ["PRESSURE_OFFSET_DIR"] = calibration
+        for name, setting in (
+            ("pulses.json", "FLOW_CALIBRATION_PATH"),
+            ("pressure_head.json.bak", "PRESSURE_OFFSET_DIR"),
+        ):
+            with self.subTest(name=name):
+                out = os.path.join(calibration, name)
+                status, _, errors = self.run_main("export-json", "--out", out)
+                self.assertEqual(status, 1)
+                self.assertIn(setting, errors)
+                self.assertEqual(os.listdir(calibration), [])
 
     def test_the_legacy_folder_is_exported_where_it_is(self):
         legacy = self.legacy_folder()

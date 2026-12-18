@@ -268,10 +268,11 @@ release or to `STORAGE_BACKEND=json`. It only reads the database.
    so a relative path names the same file as for the service. Use the
    same `SHOT_HISTORY_STATE`, `REFERENCE_SHOTS_STATE`, `BEAN_BAGS_STATE`,
    `MACHINE_PROFILE_STATE`, `WATER_TANK_STATE`, `VISUALIZER_STATE`,
-   `ADC_TYPE` and `SHOT_HISTORY_MAX` as `/etc/baristaos.env`, if it sets
-   any, as `NAME=value` after `-H`. The machine profile, water tank and
-   Visualizer settings only keep `--out` off those files. With `pi` as
-   the account:
+   `FLOW_CALIBRATION_PATH`, `PRESSURE_OFFSET_DIR`, `ADC_TYPE` and
+   `SHOT_HISTORY_MAX` as `/etc/baristaos.env`, if it sets any, as
+   `NAME=value` after `-H`. The machine profile, water tank, Visualizer
+   and calibration settings only keep `--out` off those files. With `pi`
+   as the account:
 
    ```bash
    cd /opt/baristaos
@@ -288,10 +289,12 @@ release or to `STORAGE_BACKEND=json`. It only reads the database.
    to a new folder beside the database, `~/.baristaos/json-export-<date>-<time>`,
    and prints the full path where each file goes, spelled as its setting
    gives it. `--out FOLDER` names another new folder instead; it must not
-   exist yet, must not take the name of a state file the service keeps
-   (the three JSON files, the machine profile, the water tank and
-   `visualizer.json`, or a `.bak` of one) or of the database's files, and
-   should be in a folder only you can change, as the default is. `--sim`
+   exist yet, must not take the name of a file the service keeps (the
+   three JSON files, the machine profile, the water tank,
+   `visualizer.json` and the calibration files, or a `.bak` of one) or of
+   the database's files, must not be in an empty `~/.baristaos` while the
+   service would still move `~/.smart_espresso` there, and should be in a
+   folder only you can change, as the default is. `--sim`
    (or `ADC_TYPE=SIM`) exports the simulator's `sim_baristaos.db` as
    `sim_shot_history.json`, `sim_reference_shots.json` and
    `sim_beans.json`. With a custom path, each file takes the name its

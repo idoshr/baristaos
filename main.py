@@ -13,6 +13,8 @@ from baristaos.analog_sensor.water_flow_sensor import WaterFlowAnalogSensor
 from baristaos.app import BaristaOS
 from baristaos.bean_bags import DEFAULT_STATE_PATH as DEFAULT_BEANS_PATH
 from baristaos.channeling_guard import thresholds_from_env as channeling_from_env
+from baristaos.flow_calibration import ENV_PATH as FLOW_CALIBRATION_ENV
+from baristaos.flow_calibration import FILENAME as FLOW_CALIBRATION_FILE
 from baristaos.flow_calibration import calibration_path, load_pulses_per_liter
 from baristaos.json_export import ExportError
 from baristaos.json_export import default_folder as default_export_folder
@@ -821,11 +823,16 @@ def _default_adc(adc_type, pin, gain):
     return MCP3008ADC(pin=pin)
 
 
+def _pressure_offset_setting(name: str) -> str:
+    """The pressure offset file as ``PRESSURE_OFFSET_DIR`` names it."""
+    directory = os.environ.get("PRESSURE_OFFSET_DIR", "~/.baristaos")
+    return os.path.join(directory, f"pressure_{name.lower()}.json")
+
+
 def _pressure_offset_path(name: str) -> str:
     from baristaos.state_home import expand_state_path
 
-    directory = os.environ.get("PRESSURE_OFFSET_DIR", "~/.baristaos")
-    return os.path.join(expand_state_path(directory), f"pressure_{name.lower()}.json")
+    return expand_state_path(_pressure_offset_setting(name))
 
 
 def build_analog_devices(adc_type=None, flow_sample_interval=_UNSET, adc_builder=None):
@@ -1032,6 +1039,15 @@ def export_json_files(sim, out=None) -> int:
                 ("MACHINE_PROFILE_STATE", _state_paths(sim)[0]),
                 ("WATER_TANK_STATE", _state_paths(sim)[1]),
                 ("VISUALIZER_STATE", _visualizer_path(sim)),
+                # As the settings name them: calibration_path() would move
+                # a legacy folder.
+                (
+                    FLOW_CALIBRATION_ENV,
+                    os.environ.get(FLOW_CALIBRATION_ENV)
+                    or os.path.join("~/.baristaos", FLOW_CALIBRATION_FILE),
+                ),
+                ("PRESSURE_OFFSET_DIR", _pressure_offset_setting("Head")),
+                ("PRESSURE_OFFSET_DIR", _pressure_offset_setting("Boiler")),
             ),
         )
     except ExportError as error:

@@ -605,6 +605,29 @@ class TestLeavesEverythingElseAlone(Folder):
             os.path.join(elsewhere, "shots.json"), "SHOT_HISTORY_STATE"
         )
 
+    def test_an_output_folder_that_would_hold_a_live_json_file_is_refused(self):
+        self.stores().close()
+        out = os.path.join(self.dir, "export")
+        cases = (
+            # The reference file the JSON backend reads is in the folder.
+            (self.paths[0], os.path.join(out, NAMES[1]), self.paths[2]),
+            # The shot log's file in the folder is the bean bags file.
+            (self.paths[0], self.paths[1], os.path.join(out, NAMES[0])),
+        )
+        settings = ("REFERENCE_SHOTS_STATE", "BEAN_BAGS_STATE")
+        for paths, setting in zip(cases, settings):
+            with self.subTest(setting=setting):
+                before = snapshot(self.state)
+                with self.assertRaises(ExportError) as caught:
+                    export_json(self.database, out, *paths)
+                message = str(caught.exception)
+                self.assertIn("a file in it", message)
+                self.assertIn(setting, message)
+                self.assertIn("Nothing was written", message)
+                self.assertFalse(os.path.lexists(out))
+                self.assertEqual(sorted(os.listdir(self.dir)), ["state"])
+                self.assertEqual(snapshot(self.state), before)
+
     def test_an_output_folder_on_the_databases_wal_is_refused(self):
         self.stores().close()
         for suffix in ("-wal", "-shm", "-journal"):

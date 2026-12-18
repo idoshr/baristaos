@@ -292,14 +292,15 @@ release or to `STORAGE_BACKEND=json`. It only reads the database.
    exist yet, must not take the name of a file the service keeps (the
    three JSON files, the machine profile, the water tank,
    `visualizer.json` and the calibration files, or a `.bak` of one) or of
-   the database's files, must not be in an empty `~/.baristaos` while the
-   service would still move `~/.smart_espresso` there, and should be in a
-   folder only you can change, as the default is. `--sim`
-   (or `ADC_TYPE=SIM`) exports the simulator's `sim_baristaos.db` as
-   `sim_shot_history.json`, `sim_reference_shots.json` and
-   `sim_beans.json`. With a custom path, each file takes the name its
-   setting gives. When two have the same name in different folders, the
-   second gets its setting in front, such as `BEAN_BAGS_STATE-beans.json`.
+   the database's files, or put one of its own files at such a name, must
+   not be in an empty `~/.baristaos` while the service would still move
+   `~/.smart_espresso` there, and should be in a folder only you can
+   change, as the default is. `--sim` (or `ADC_TYPE=SIM`) exports the
+   simulator's `sim_baristaos.db` as `sim_shot_history.json`,
+   `sim_reference_shots.json` and `sim_beans.json`. With a custom path,
+   each file takes the name its setting gives. When two have the same name
+   in different folders, the second gets its setting in front, such as
+   `BEAN_BAGS_STATE-beans.json`.
 
    The export never replaces a file. The JSON files already in
    `~/.baristaos`, their `.bak` copies and the database are left as they

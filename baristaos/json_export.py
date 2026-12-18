@@ -177,7 +177,7 @@ def export_json(
     if os.path.lexists(out):
         raise ExportError(_already_exists(out))
     kept = [(setting, _absolute(_named(path))) for setting, path in others if path]
-    _check_name_is_free(out, targets + kept, source)
+    _check_names_are_free(out, names, targets + kept, source)
     _check_state_folder_stays(out)
     if not os.path.isfile(source.real_path):
         raise ExportError(
@@ -249,15 +249,18 @@ def _resolved(path: str) -> set:
     return {os.path.realpath(path), os.path.join(os.path.realpath(folder), entry)}
 
 
-def _check_name_is_free(out: str, targets: list, source: DatabaseFile) -> None:
-    """Refuse an ``out`` that is a name a state file or the database uses.
+def _check_names_are_free(
+    out: str, names: list, targets: list, source: DatabaseFile
+) -> None:
+    """Refuse an ``out``, or a file in it, on a name a state file or the
+    database uses.
 
     Such a name can be free now, as a JSON file SQLite never made, or a
     ``-wal`` after a clean stop. A folder there would stop the restore
     copying the file in, the service loading that store, or SQLite opening
-    the database again.
+    the database again. A file of the export there would be installed on
+    its own, before the restore, beside the other stores' old files.
     """
-    taken = _resolved(out)
     reserved = [
         (f"{path} (or its .bak), the file {setting} names", (path, path + ".bak"))
         for setting, path in targets
@@ -272,12 +275,15 @@ def _check_name_is_free(out: str, targets: list, source: DatabaseFile) -> None:
     reserved.append(
         (f"the database {source.path} (or its -wal, -shm or -journal)", database)
     )
-    for owner, paths in reserved:
-        if any(taken & _resolved(path) for path in paths):
-            raise ExportError(
-                f"Could not create {out}: that name is for {owner}. Name "
-                "another folder with --out. Nothing was written."
-            )
+    for made in (out, *(os.path.join(out, name) for name in names)):
+        taken = _resolved(made)
+        for owner, paths in reserved:
+            if any(taken & _resolved(path) for path in paths):
+                what = "that name" if made == out else f"{made}, a file in it,"
+                raise ExportError(
+                    f"Could not create {out}: {what} is for {owner}. Name "
+                    "another folder with --out. Nothing was written."
+                )
 
 
 def _check_state_folder_stays(out: str) -> None:

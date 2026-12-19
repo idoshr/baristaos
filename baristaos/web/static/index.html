@@ -3057,7 +3057,7 @@ function paintHistoryNote(lines) {
   });
 }
 
-function renderRecent(block) {
+function renderRecent(block, readAt = ++memoryClock) {
   const card = document.getElementById('pulls-card');
   const recent = (block && block.recent) || [];
   const count = (block && block.count) || recent.length;
@@ -3082,11 +3082,17 @@ function renderRecent(block) {
     paintRecentTiles(tiles);
   }
 
-  shotMemory = {
-    last_dose: block && typeof block.last_dose === 'number' ? block.last_dose : undefined,
-    last_bean: block && typeof block.last_bean === 'string' ? block.last_bean : '',
-  };
-  memoryWrites += 1;
+  // A status read that started before the remembered dose and bean were
+  // put in may hold older ones: a save's answer, or a status read that
+  // started later, put them in since. Those are kept; the next poll brings
+  // the status's again.
+  if (readAt > memoryAt) {
+    shotMemory = {
+      last_dose: block && typeof block.last_dose === 'number' ? block.last_dose : undefined,
+      last_bean: block && typeof block.last_bean === 'string' ? block.last_bean : '',
+    };
+    memoryAt = readAt;
+  }
   const referencesMoved = applyReferences(block && block.references);
   // started_at too: a clock step re-stamps an unsynced shot.
   const historySigNext = recent.map(shot => [
@@ -3265,12 +3271,15 @@ function dropStaleFlags(recent) {
   }
 }
 let shotMemory = {};
-// Counts the times the remembered dose and bean were put in shotMemory:
-// by a poll, as the status has them, or by a save's answer. Any edit sets
-// them, also one to a shot off the recent list, so a poll can change them
-// while the list stays as it was. And saves of two shots can be out at
-// once, their answers coming in another order than the server took them.
-let memoryWrites = 0;
+// Orders what puts the remembered dose and bean in shotMemory: a status
+// read takes a tick when it starts, a save's answer when it is put in.
+// memoryAt is the tick of what is in now. Any edit sets them, also one to
+// a shot off the recent list, so a poll can change them while the list
+// stays as it was. Saves of two shots can be out at once, their answers
+// coming in another order than the server took them. And a status read
+// can start before a save's answer and come after it.
+let memoryClock = 0;
+let memoryAt = 0;
 let selectedShotId = null;
 const shotCache = new Map();
 let shotLoadToken = 0;
@@ -4034,7 +4043,7 @@ async function saveShotDetails(detail, shot, form) {
   // have changed and changed back since (see historyChanges).
   const sentOn = shotListKey(shot.id);
   const seen = historyChanges;
-  const memorySeen = memoryWrites;
+  const memorySeen = memoryAt;
   // A move changes two bags' amounts. As for a write to the bags, a bag
   // list read that started before it is not applied after it.
   const moving = 'bean_bag_id' in body;
@@ -4085,10 +4094,10 @@ async function saveShotDetails(detail, shot, form) {
       // A poll or another save's answer since this save went out put in a
       // remembered dose and bean that may be newer than this answer's: the
       // status is read again instead.
-      if (memoryWrites === memorySeen) {
+      if (memoryAt === memorySeen) {
         if (typeof saved.dose === 'number') shotMemory.last_dose = saved.dose;
         if (typeof saved.bean === 'string' && saved.bean) shotMemory.last_bean = saved.bean;
-        memoryWrites += 1;
+        memoryAt = ++memoryClock;
       } else if (!moving) {
         refreshStatus().catch(() => {});
       }
@@ -4622,13 +4631,13 @@ function renderToday(machine) {
   document.getElementById('tagline').textContent = text;
 }
 
-function render(data) {
+function render(data, readAt) {
   machineState = data.machine;
   applyMachineChrome(data.machine_profile, data.globals);
   renderState(data.machine, data.pressure, data.shots && data.shots.recent);
   renderBeans(data.beans, !document.getElementById('shot').hidden);
   renderMeters(data.pressure);
-  renderRecent(data.shots);
+  renderRecent(data.shots, readAt);
   renderToday(data.machine);
 
   const flowCard = document.getElementById('flow-card');
@@ -5204,9 +5213,10 @@ async function dismissUpgrade() {
 }
 
 async function refreshStatus() {
+  const readAt = ++memoryClock;
   const res = await fetch('/api/status', { cache: 'no-store' });
   if (!res.ok) return;
-  render(await res.json());
+  render(await res.json(), readAt);
 }
 
 // ---- polling, with a backoff so a down machine is not hammered ----------
@@ -5988,6 +5998,7 @@ async function poll() {
   // second polling loop that doubles the machine's load forever.
   if (pollInFlight) return;
   pollInFlight = true;
+  const readAt = ++memoryClock;
   try {
     const res = await fetch('/api/status', { cache: 'no-store' });
     if (!res.ok) throw new Error(res.status);
@@ -5996,7 +6007,7 @@ async function poll() {
     // newer server) is shape skew, not an outage: only transport
     // failures may count as misses or flip the connection lamp.
     try {
-      render(data);
+      render(data, readAt);
       await refreshHeroCurve(data);
       missed = 0;
       backoff = 0;

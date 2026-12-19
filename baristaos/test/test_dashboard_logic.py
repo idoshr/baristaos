@@ -2153,7 +2153,9 @@ class TestReferenceShot:
         # reference, so a bag switch shows on the next status poll.
         assert "renderBeans(data.beans," in block("render")
         poll = block("poll")
-        assert poll.index("render(data);") < poll.index("await refreshHeroCurve(data);")
+        assert poll.index("render(data, readAt);") < poll.index(
+            "await refreshHeroCurve(data);"
+        )
 
     def test_actions_toast_and_setting_copy(self):
         assert (
@@ -2543,7 +2545,8 @@ const out = {};
 
   let pullsSig = '';
   let shotMemory = {};
-  let memoryWrites = 0;
+  let memoryClock = 0;
+  let memoryAt = 0;
   let historySig = '';
   let flagsSig = '';
   let historyShots = [];
@@ -2655,6 +2658,60 @@ class TestShotDetailRefresh:
         assert out["reads"] == ["/api/shots/5"]
         assert out["reveals"][-1] == "painted 5 12"
         assert out["retries"] == []
+
+    def test_a_status_read_older_than_the_remembered_values_leaves_them(self):
+        # Each status read takes a tick when it starts; a save's answer
+        # takes one when it is put in. renderRecent puts the status's
+        # remembered dose and bean in only from a read newer than those.
+        out = run_sheet(
+            """
+          const status = (bean, dose) => ({
+            recent: [summary({})], count: 1, last_bean: bean, last_dose: dose,
+          });
+          const memory = () => Object.assign({}, shotMemory);
+          renderRecent(status('Kenya', 18), ++memoryClock);
+          out.first = memory();
+          // A read starts, then a save's answer is put in, as
+          // saveShotDetails does, then the read answers.
+          const before = ++memoryClock;
+          Object.assign(shotMemory, { last_bean: 'Guji', last_dose: 19 });
+          memoryAt = ++memoryClock;
+          renderRecent(status('Kenya', 18), before);
+          out.afterSave = memory();
+          // Two reads out: the later one answers first.
+          const earlier = ++memoryClock;
+          const later = ++memoryClock;
+          renderRecent(status('Sidamo', 18.5), later);
+          renderRecent(status('Kenya', 18), earlier);
+          out.laterFirst = memory();
+          // In order: each is put in.
+          const one = ++memoryClock;
+          const two = ++memoryClock;
+          renderRecent(status('Kenya', 18), one);
+          out.inOrderOne = memory();
+          renderRecent(status('Yirga', 20), two);
+          out.inOrderTwo = memory();
+          // A call with no tick counts as a read that started now.
+          renderRecent(status('Huila', 17));
+          out.noTick = memory();
+        """
+        )
+        assert out["first"] == {"last_dose": 18, "last_bean": "Kenya"}
+        assert out["afterSave"] == {"last_dose": 19, "last_bean": "Guji"}
+        assert out["laterFirst"] == {"last_dose": 18.5, "last_bean": "Sidamo"}
+        assert out["inOrderOne"] == {"last_dose": 18, "last_bean": "Kenya"}
+        assert out["inOrderTwo"] == {"last_dose": 20, "last_bean": "Yirga"}
+        assert out["noTick"] == {"last_dose": 17, "last_bean": "Huila"}
+        # Every status read takes its tick before it asks, and hands it on.
+        page = self.page
+        for head in ("async function poll(", "async function refreshStatus("):
+            body = _page_function(page, head[head.index("function ") + 9 : -1])
+            assert (
+                body.index("const readAt = ++memoryClock;")
+                < body.index("fetch('/api/status'")
+                < body.index(", readAt);")
+            )
+        assert "  renderRecent(data.shots, readAt);\n" in _page_function(page, "render")
 
     def test_a_failed_refresh_from_the_history_change_keeps_the_detail(self):
         # A clock step re-stamps the shot: the history moved and the cached
@@ -3882,7 +3939,8 @@ let historyShots = [];
 let historyChanges = 0;
 const shotCache = new Map();
 const shotMemory = {};
-let memoryWrites = 0;
+let memoryClock = 0;
+let memoryAt = 0;
 let selectedShotId = 2;
 let beanWriteEpoch = 0;
 let beanWrites = 0;
@@ -3948,7 +4006,7 @@ async function save(values, meanwhile) {
 }
 // What renderRecent does with a list that changed.
 function poll(shot, change) {
-  memoryWrites += 1;
+  memoryAt = ++memoryClock;
   historyShots = [Object.assign({}, shot, change)];
   historyChanges += 1;
 }
@@ -3957,7 +4015,7 @@ function poll(shot, change) {
 const newer = { last_dose: 19, last_bean: 'Guji' };
 function memoryPoll() {
   Object.assign(shotMemory, newer);
-  memoryWrites += 1;
+  memoryAt = ++memoryClock;
 }
 const move = { bag: '4', dose: '18.5', dataset: { bagPicked: '1' } };
 const note = { bag: '3', note: 'sweet', bean: 'Own' };
@@ -3976,8 +4034,16 @@ const note = { bag: '3', note: 'sweet', bean: 'Own' };
     await save(note, memoryPoll),
     await twoSaves(true),
     await twoSaves(false),
+    await readOut(() => {}),
+    await readOut(memoryPoll),
   ]));
 })();
+// A status read starts, as poll() does, before the save's answer comes.
+async function readOut(meanwhile) {
+  const readAt = ++memoryClock;
+  await save(note, meanwhile);
+  return { readOlder: readAt < memoryAt, tick: memoryAt === memoryClock };
+}
 // Shot 2 is moved here and, while that save is out, shot 5 is given bean
 // Guji. The server takes the move first. Its answer comes after the edit's,
 // or before it.
@@ -4020,6 +4086,8 @@ async function twoSaves(editAnswersFirst) {
             note_memory,
             edit_first,
             move_first,
+            read_then_save,
+            read_then_stale_save,
         ) = self._run_in_node(script)
         assert alone == {
             "listed": 4,
@@ -4068,12 +4136,18 @@ async function twoSaves(editAnswersFirst) {
             "refreshed": 2,
             "memory": {"last_dose": 18.5, "last_bean": "Own"},
         }
-        # The page counts each time a poll puts the remembered values in,
-        # before any return, as memoryPoll() and poll() do here.
+        # An answer put in takes a tick newer than any status read already
+        # out, so that read leaves it (see renderRecent). One left out takes
+        # none: the poll's values stay, with the poll's tick.
+        assert read_then_save == {"readOlder": True, "tick": True}
+        assert read_then_stale_save == {"readOlder": True, "tick": True}
+        # A poll puts the remembered values in with its tick, before any
+        # return, as memoryPoll() and poll() do here.
         recent = self._page_function("function renderRecent(")
         assert (
-            recent.index("shotMemory = {")
-            < recent.index("memoryWrites += 1;")
+            recent.index("if (readAt > memoryAt) {")
+            < recent.index("shotMemory = {")
+            < recent.index("memoryAt = readAt;")
             < recent.index("if (!recent.length) {")
             < recent.index("return;")
         )

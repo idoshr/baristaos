@@ -3035,6 +3035,75 @@ function moveSeen(bagMoved) {
         )
         assert self._run_in_node(script) == ["after the move"]
 
+    def test_a_move_refresh_dropped_for_a_write_here_is_tried_again(self):
+        # The page's loadBeans, applyBeanState, move refresh and renderBeans'
+        # retry check, run in node: a move saved here is still out when the
+        # shot list shows another phone's move, so that read is dropped. The
+        # save here then fails, which reads nothing of its own.
+        start = self.page.index("function renderRecent(")
+        recent = self.page[start : self.page.index("\n}\n", start)]
+        block = recent[recent.index("  if (bagMoved) {") :]
+        block = block[: block.index("\n  }\n") + 4]
+        start = self.page.index("function renderBeans(")
+        render = self.page[start : self.page.index("\n}\n", start)]
+        check = render[render.index("const retry = ") + len("const retry = ") :]
+        check = check[: check.index(";")]
+        script = (
+            self._page_function("async function loadBeans(")
+            + self._page_function("function applyBeanState(")
+            + """
+const BEAN_RETRY_MS = 10000;
+let beanWriteEpoch = 0;
+let beanWrites = 0;
+let beanReads = 0;
+let beanReadFailedAt = 0;
+let beansRead = true;
+let beanState = null;
+let beanNames = {};
+let lowShots = 3;
+const DashboardLogic = { bagNames: () => ({}) };
+const applied = [];
+function paintBeanSettings() { applied.push(beanState.amounts); }
+const answers = [];
+function fetch() { return new Promise(resolve => answers.push(resolve)); }
+const answer = amounts => ({ ok: true, json: async () => ({ bags: [], amounts: amounts }) });
+const settle = () => new Promise(resolve => setTimeout(resolve, 0));
+function moveSeen(bagMoved) {
+"""
+            + block
+            + """
+}
+function retry() { return """
+            + check
+            + """; }
+(async () => {
+  beanWriteEpoch += 1;
+  beanWrites += 1;
+  moveSeen(true);
+  answers[0](answer('after the move'));
+  await settle();
+  const dropped = applied.length === 0;
+  beanWriteEpoch += 1;
+  beanWrites -= 1;
+  const again = retry();
+  if (again) {
+    loadBeans();
+    answers[1](answer('after the move'));
+    await settle();
+  }
+  process.stdout.write(JSON.stringify({
+    dropped: dropped, again: again, applied: applied, read: beansRead,
+  }));
+})();
+"""
+        )
+        assert self._run_in_node(script) == {
+            "dropped": True,
+            "again": True,
+            "applied": ["after the move"],
+            "read": True,
+        }
+
     def test_a_move_on_another_phone_keeps_an_open_draft(self):
         start = self.page.index("function renderRecent(")
         recent = self.page[start : self.page.index("\n}\n", start)]
@@ -3128,18 +3197,84 @@ async function run(keepEdits, openedOn, read) {
         # With no form open, the shot is painted as read.
         assert none == {"kept": False, "painted": 1}
 
+    def test_a_cached_detail_another_phone_edited_is_read_again(self):
+        # The page's dropStaleFlags, draftFor, loadShot and showShot, run in
+        # node: the open shot is cached and its form is open when the shot
+        # list shows another phone's change.
+        script = (
+            self._page_function("function shotFormSig(")
+            + self._page_function("function draftFor(")
+            + self._page_function("function dropStaleFlags(")
+            + self._page_function("async function loadShot(")
+            + self._page_function("async function showShot(")
+            + """
+let shotLoadToken = 0;
+let selectedShotId = 2;
+const shotCache = new Map();
+const references = {};
+const REFERENCE_WAIT_MS = 0;
+const DashboardLogic = { shotReference: () => ({ compareId: null }) };
+const was = {
+  id: 2, started_at: 'A', dose: 18, note: 'sweet', bean_bag_id: 1,
+  possible_channeling: false, channeling_at: null,
+};
+let historyShots = [];
+let now = null;
+const sheet = {
+  hidden: false, className: '', dataset: { shotId: '2' }, innerHTML: '', form: null,
+  querySelector(selector) { return selector === '.shot-form' ? this.form : null; },
+};
+const document = { getElementById: () => sheet };
+let painted = [];
+function paintShot(detail, shot) { painted.push(shot.dose); detail.form = null; }
+function revealShot() {}
+async function referenceShotFor() { return null; }
+let reads = 0;
+async function fetch() {
+  reads += 1;
+  return { ok: true, json: async () => Object.assign({}, now) };
+}
+// As renderRecent does once the list moved: check the cache, then
+// repaint the open shot unless its draft is for the shot as it is now.
+async function changed(change) {
+  now = Object.assign({}, was, change);
+  historyShots = [now];
+  shotCache.clear();
+  shotCache.set(2, Object.assign({}, was));
+  sheet.form = { dataset: { shot: shotFormSig(was) } };
+  painted = [];
+  reads = 0;
+  dropStaleFlags(historyShots);
+  const kept = draftFor(sheet, now);
+  if (!kept) await showShot(2, false, { keepEdits: false });
+  return { kept: kept, reads: reads, painted: painted, cached: shotCache.has(2) };
+}
+(async () => {
+  const outcomes = [await changed({ dose: 19 }), await changed({ bean_bag_id: 4 })];
+  process.stdout.write(JSON.stringify(outcomes));
+})();
+"""
+        )
+        dose, bag = self._run_in_node(script)
+        # The draft goes, and the shot is read again rather than painted
+        # from the cache with the old dose, which Edit would offer again.
+        assert dose == {"kept": False, "reads": 1, "painted": [19], "cached": True}
+        # Its bag alone moved: the draft stays and the old detail goes.
+        assert bag == {"kept": True, "reads": 0, "painted": [], "cached": False}
+
     def test_a_read_the_summary_moved_on_from_is_not_kept(self):
         # The page's loadShot and dropStaleFlags, run in node: the summary
         # changed while the detail read was out, so nothing was cached to
         # drop then.
         script = (
-            self._page_function("function dropStaleFlags(")
+            self._page_function("function shotFormSig(")
+            + self._page_function("function dropStaleFlags(")
             + self._page_function("async function loadShot(")
             + """
 const shotCache = new Map();
 const listed = {
   id: 2, started_at: 'T2', bean_bag_id: 2, possible_channeling: false,
-  channeling_at: null,
+  channeling_at: null, dose: 18,
 };
 let historyShots = [listed];
 let served = null;
@@ -3156,19 +3291,22 @@ async function read(id, shot) {
     await read(2, { bean_bag_id: 1 }),
     await read(2, { started_at: 'T1' }),
     await read(2, { possible_channeling: true, channeling_at: 9.5 }),
+    await read(2, { dose: 17 }),
     await read(7, { bean_bag_id: 1 }),
   ];
   process.stdout.write(JSON.stringify(outcomes));
 })();
 """
         )
-        agrees, moved, restamped, flagged, unlisted = self._run_in_node(script)
+        agrees, moved, restamped, flagged, edited, unlisted = self._run_in_node(script)
         assert agrees == {"returned": True, "cached": True}
-        # Read before another phone moved it, a clock step re-stamped it, or
-        # other thresholds flagged it: shown, not kept, so read again.
+        # Read before another phone moved it or edited it, a clock step
+        # re-stamped it, or other thresholds flagged it: shown, not kept, so
+        # read again.
         assert moved == {"returned": True, "cached": False}
         assert restamped == {"returned": True, "cached": False}
         assert flagged == {"returned": True, "cached": False}
+        assert edited == {"returned": True, "cached": False}
         # A shot the list doesn't name, such as a reference, is kept.
         assert unlisted == {"returned": True, "cached": True}
         load = self._page_function("async function loadShot(")

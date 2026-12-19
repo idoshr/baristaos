@@ -3134,8 +3134,11 @@ function renderRecent(block) {
   historyShots = recent;
   dropStaleFlags(recent);
   // A list read already out may answer with the amounts before the move.
+  // This read can be dropped too, if a write here is still out: the list
+  // stays unread, so a later poll reads it again until an answer applies.
   if (bagMoved) {
     beanWriteEpoch += 1;
+    beansRead = false;
     loadBeans();
   }
   if (!recent.some(shot => shot.id === selectedShotId)) {
@@ -3241,14 +3244,16 @@ let historyShots = [];
 // Visualizer's upload and file link send the start time the page holds.
 // Also a shot another phone moved to another bag: the form would offer
 // the old bag as the one the shot is on, and picking the bag it is now on
-// would send nothing.
+// would send nothing. And one whose details another phone edited: the
+// open shot would repaint, and its form open, with the old dose.
 function dropStaleFlags(recent) {
   for (const shot of recent) {
     const cached = shotCache.get(shot.id);
     if (cached && (cached.possible_channeling !== shot.possible_channeling ||
         cached.channeling_at !== shot.channeling_at ||
         cached.started_at !== shot.started_at ||
-        cached.bean_bag_id !== shot.bean_bag_id)) {
+        cached.bean_bag_id !== shot.bean_bag_id ||
+        shotFormSig(cached) !== shotFormSig(shot))) {
       shotCache.delete(shot.id);
     }
   }
@@ -5255,9 +5260,11 @@ let activeBag = null;
 let lowShots = 3;
 let beanState = null;
 let beanNames = {};
-// The last read of the list was answered. Set only by an answer, and
-// cleared by a read that failed, so it is tried again on a later poll, no
-// more than every 10 s: the first read, or one after a shot moved bags.
+// The last read of the list was answered and applied. Set only by an
+// answer. Cleared by a read that failed, which is tried again on a later
+// poll no more than every 10 s, and when the shot list shows another
+// phone moved a shot, which is read again on later polls until a read is
+// applied: one dropped for a write still out leaves it cleared.
 let beansRead = false;
 let beanReads = 0;
 let beanReadFailedAt = 0;

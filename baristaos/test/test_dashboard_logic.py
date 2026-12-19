@@ -2543,7 +2543,7 @@ const out = {};
 
   let pullsSig = '';
   let shotMemory = {};
-  let memoryReads = 0;
+  let memoryWrites = 0;
   let historySig = '';
   let flagsSig = '';
   let historyShots = [];
@@ -3882,7 +3882,7 @@ let historyShots = [];
 let historyChanges = 0;
 const shotCache = new Map();
 const shotMemory = {};
-let memoryReads = 0;
+let memoryWrites = 0;
 let selectedShotId = 2;
 let beanWriteEpoch = 0;
 let beanWrites = 0;
@@ -3890,9 +3890,10 @@ const sent = [];
 const shown = [];
 let refreshed = 0;
 let answer = null;
+const answers = [];
 function fetch(url, options) {
   sent.push(JSON.parse(options.body));
-  return new Promise(resolve => { answer = resolve; });
+  return new Promise(resolve => { answer = resolve; answers.push(resolve); });
 }
 function showToast() {}
 function loadBeans() {}
@@ -3947,7 +3948,7 @@ async function save(values, meanwhile) {
 }
 // What renderRecent does with a list that changed.
 function poll(shot, change) {
-  memoryReads += 1;
+  memoryWrites += 1;
   historyShots = [Object.assign({}, shot, change)];
   historyChanges += 1;
 }
@@ -3956,7 +3957,7 @@ function poll(shot, change) {
 const newer = { last_dose: 19, last_bean: 'Guji' };
 function memoryPoll() {
   Object.assign(shotMemory, newer);
-  memoryReads += 1;
+  memoryWrites += 1;
 }
 const move = { bag: '4', dose: '18.5', dataset: { bagPicked: '1' } };
 const note = { bag: '3', note: 'sweet', bean: 'Own' };
@@ -3973,8 +3974,40 @@ const note = { bag: '3', note: 'sweet', bean: 'Own' };
     // The list stays as it was, and the remembered dose and bean change.
     await save(move, memoryPoll),
     await save(note, memoryPoll),
+    await twoSaves(true),
+    await twoSaves(false),
   ]));
 })();
+// Shot 2 is moved here and, while that save is out, shot 5 is given bean
+// Guji. The server takes the move first. Its answer comes after the edit's,
+// or before it.
+async function twoSaves(editAnswersFirst) {
+  const moved = { id: 2, started_at: 't', bean_bag_id: 3 };
+  const edited = { id: 5, started_at: 'u', bean_bag_id: 3 };
+  historyShots = [Object.assign({}, moved), Object.assign({}, edited)];
+  shotCache.clear();
+  refreshed = 0;
+  delete shotMemory.last_dose;
+  delete shotMemory.last_bean;
+  sent.length = 0;
+  answers.length = 0;
+  const first = saveShotDetails(null, moved, form(
+    { bag: '4', dose: '18.5', bean: 'Own', dataset: { bagPicked: '1' } }));
+  const second = saveShotDetails(null, edited, form({ bag: '3', dose: '19', bean: 'Guji' }));
+  const [moveAnswer, editAnswer] = answers;
+  const order = editAnswersFirst
+    ? [[editAnswer, edited, 1, second], [moveAnswer, moved, 0, first]]
+    : [[moveAnswer, moved, 0, first], [editAnswer, edited, 1, second]];
+  for (const [give, shot, index, done] of order) {
+    give(reply(Object.assign({}, shot, sent[index])));
+    await done;
+  }
+  return {
+    cached: [shotCache.has(2), shotCache.has(5)],
+    refreshed: refreshed,
+    memory: Object.assign({}, shotMemory),
+  };
+}
 """
         )
         (
@@ -3985,6 +4018,8 @@ const note = { bag: '3', note: 'sweet', bean: 'Own' };
             note_alone,
             move_memory,
             note_memory,
+            edit_first,
+            move_first,
         ) = self._run_in_node(script)
         assert alone == {
             "listed": 4,
@@ -4019,12 +4054,26 @@ const note = { bag: '3', note: 'sweet', bean: 'Own' };
         newer = {"last_dose": 19, "last_bean": "Guji"}
         assert move_memory == dict(alone, memory=newer)
         assert note_memory == dict(note_alone, refreshed=1, memory=newer)
+        # Two saves out at once. Each answer paints its own shot. Only the
+        # first answer puts its dose and bean in; the later one may be the
+        # older of the two, so the status is read again. A move does that
+        # anyway, once; the edit that answers second reads it once more.
+        assert edit_first == {
+            "cached": [True, True],
+            "refreshed": 1,
+            "memory": {"last_dose": 19, "last_bean": "Guji"},
+        }
+        assert move_first == {
+            "cached": [True, True],
+            "refreshed": 2,
+            "memory": {"last_dose": 18.5, "last_bean": "Own"},
+        }
         # The page counts each time a poll puts the remembered values in,
         # before any return, as memoryPoll() and poll() do here.
         recent = self._page_function("function renderRecent(")
         assert (
             recent.index("shotMemory = {")
-            < recent.index("memoryReads += 1;")
+            < recent.index("memoryWrites += 1;")
             < recent.index("if (!recent.length) {")
             < recent.index("return;")
         )

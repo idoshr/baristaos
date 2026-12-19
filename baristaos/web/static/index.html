@@ -3090,7 +3090,7 @@ function renderRecent(block) {
   // started_at too: a clock step re-stamps an unsynced shot.
   const historySigNext = recent.map(shot => [
     shot.id, shot.started_at, shot.seconds, shot.ml, shot.dose, shot.bean, shot.grind,
-    shot.note, shot.rating,
+    shot.note, shot.rating, shot.bean_bag_id,
   ].join(':')).join(',');
   // The channeling flag is worked out when a shot is served, so a restart
   // with other thresholds can change it on a saved shot that is otherwise
@@ -3220,12 +3220,16 @@ let historyShots = [];
 // same, so drop only a detail whose flag the summary no longer matches,
 // or whose start time moved: a clock step re-stamps an unsynced shot, and
 // Visualizer's upload and file link send the start time the page holds.
+// Also a shot another phone moved to another bag: the form would offer
+// the old bag as the one the shot is on, and picking the bag it is now on
+// would send nothing.
 function dropStaleFlags(recent) {
   for (const shot of recent) {
     const cached = shotCache.get(shot.id);
     if (cached && (cached.possible_channeling !== shot.possible_channeling ||
         cached.channeling_at !== shot.channeling_at ||
-        cached.started_at !== shot.started_at)) {
+        cached.started_at !== shot.started_at ||
+        cached.bean_bag_id !== shot.bean_bag_id)) {
       shotCache.delete(shot.id);
     }
   }
@@ -3766,13 +3770,14 @@ function openShotForm(detail, shot) {
     const ownBean = typeof shot.bean === 'string' && shot.bean.trim() !== '';
     let filled = defaults.bean;
     // A bean the form filled in from the bag follows the bag picked, so
-    // the shot is not saved under the old bag's name. A bean the shot has,
-    // or one typed here, is left as it is.
+    // the shot is not saved under the old bag's name. No bag clears it: the
+    // active bag's name or the last bean would name a bag the shot is not
+    // on. A bean the shot has, or one typed here, is left as it is.
     select.addEventListener('change', () => {
       const bean = form.elements.bean;
       if (ownBean || bean.value !== filled) return;
       const picked = select.value === '' ? null : Number(select.value);
-      filled = DashboardLogic.shotFormDefaults(
+      filled = picked === null ? '' : DashboardLogic.shotFormDefaults(
         Object.assign({}, shot, { bean_bag_id: picked }),
         shotMemory, { active: activeBag, names: beanNames }, references
       ).bean;
@@ -3858,15 +3863,30 @@ async function saveShotDetails(detail, shot, form) {
     const moved = DashboardLogic.shotBagChange(shot.bean_bag_id, bagSelect.value);
     if (moved !== undefined) body.bean_bag_id = moved;
   }
+  // A move changes two bags' amounts. As for a write to the bags, a bag
+  // list read that started before it is not applied after it.
+  const moving = 'bean_bag_id' in body;
   try {
-    const res = await fetch(`/api/shots/${encodeURIComponent(shot.id)}`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'X-Espresso-Dashboard': '1',
-      },
-      body: JSON.stringify(body),
-    });
+    let res;
+    if (moving) {
+      beanWriteEpoch += 1;
+      beanWrites += 1;
+    }
+    try {
+      res = await fetch(`/api/shots/${encodeURIComponent(shot.id)}`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Espresso-Dashboard': '1',
+        },
+        body: JSON.stringify(body),
+      });
+    } finally {
+      if (moving) {
+        beanWriteEpoch += 1;
+        beanWrites -= 1;
+      }
+    }
     if (!res.ok) {
       showToast('Could not save this shot.');
       return;
@@ -3886,7 +3906,7 @@ async function saveShotDetails(detail, shot, form) {
     if (typeof saved.dose === 'number') shotMemory.last_dose = saved.dose;
     if (typeof saved.bean === 'string' && saved.bean) shotMemory.last_bean = saved.bean;
     // The dose moved between bags: read their amounts again.
-    if ('bean_bag_id' in body) {
+    if (moving) {
       loadBeans();
       refreshStatus().catch(() => {});
     }

@@ -1698,16 +1698,21 @@
   }
 
   // A bag as the shot form names it. Two bags often share a name (the
-  // same coffee bought again), so a repeated name adds the roast date, or
-  // the bag's number without one. An archived bag says so.
+  // same coffee bought again), so a repeated name adds the roast date. The
+  // bag's number is added too when there is no roast date, or another bag
+  // of that name has the same one. An archived bag says so.
   function shotBagLabel(bag, list) {
     let label = bag.name;
-    const twin = list.some(function (other) {
+    const twins = list.filter(function (other) {
       return other !== bag && other.name === bag.name;
     });
-    if (twin) {
+    if (twins.length) {
       const roasted = bagDateText(bag.roast_date);
-      label += roasted ? " · roasted " + roasted : " · bag " + bag.id;
+      const sameDay = twins.some(function (other) {
+        return bagDateText(other.roast_date) === roasted;
+      });
+      if (roasted) label += " · roasted " + roasted;
+      if (!roasted || sameDay) label += " · bag " + bag.id;
     }
     return bag.archived ? label + " (archived)" : label;
   }

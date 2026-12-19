@@ -867,6 +867,11 @@ class ShotHistory:
                 "samples": [dict(point) for point in chosen],
             }
 
+    def has(self, shot_id: int) -> bool:
+        """Whether the log keeps a shot with this id. Reads no curve."""
+        with self._lock:
+            return any(shot["id"] == shot_id for shot in self._shots)
+
     def get(self, shot_id: int) -> Optional[dict]:
         """The full record for one shot, or None when that id is not kept."""
         with self._lock:

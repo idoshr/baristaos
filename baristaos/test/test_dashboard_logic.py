@@ -2843,6 +2843,21 @@ class TestShotBag:
         assert labels[1].startswith("Kiambu · roasted ")
         assert labels[2] == "Gicha"
         assert labels[3] == "Kiambu · bag 2 (archived)"
+        # The same name and roast date: the bag's number tells them apart,
+        # in the form and in the shot's details.
+        bags = [
+            _bag(id=7, name="Kiambu", roast_date="2026-12-03"),
+            _bag(id=6, name="Kiambu", roast_date="2026-12-03"),
+            _bag(id=5, name="Kiambu", roast_date="2026-11-20"),
+        ]
+        labels = [choice["label"] for choice in self.choices(bags)][1:]
+        assert labels[0].startswith("Kiambu · roasted ")
+        assert labels[0].endswith(" · bag 7")
+        assert labels[1].endswith(" · bag 6")
+        assert "bag 5" not in labels[2]
+        assert len(set(labels)) == 3
+        detail = call("logic.shotBagText({bean_bag_id: 6}, %s)" % json.dumps(bags))
+        assert detail == labels[1]
 
     def test_a_bag_the_list_lacks_stays_a_choice(self):
         bags = [_bag(id=2, name="Gicha"), {"id": "x", "name": "Broken"}]
@@ -2898,7 +2913,7 @@ class TestShotBag:
             "JSON.stringify(body)"
         )
         # A move changes two bags' amounts: they are read again.
-        assert "if ('bean_bag_id' in body) {" in save
+        assert "if (moving) {" in save
         assert "loadBeans();" in save
 
     def test_the_page_checks_for_the_new_logic(self):
@@ -2909,6 +2924,36 @@ class TestShotBag:
         assert "typeof DashboardLogic.shotBagText === 'function'" in self.page
         assert "select.name = 'bean_bag_id';" in self.page
         assert ".shot-field select {" in self.page
+
+    def test_no_bag_clears_a_bean_the_form_filled_in(self):
+        # The fallbacks for a shot without a bag (the active bag's name, the
+        # last bean) would name a bag the shot is not on, and be saved.
+        start = self.page.index("function openShotForm(")
+        form = self.page[start : self.page.index("\n}\n", start)]
+        assert (
+            "filled = picked === null ? '' : DashboardLogic.shotFormDefaults(" in form
+        )
+        assert "if (ownBean || bean.value !== filled) return;" in form
+
+    def test_a_move_holds_off_older_bag_list_reads(self):
+        start = self.page.index("async function saveShotDetails(")
+        save = self.page[start : self.page.index("\n}\n", start)]
+        assert "const moving = 'bean_bag_id' in body;" in save
+        bump = save.index("beanWriteEpoch += 1;")
+        assert bump < save.index("await fetch(") < save.rindex("beanWrites -= 1;")
+        assert save.index("beanWrites += 1;") < save.index("await fetch(")
+        assert save.rindex("beanWriteEpoch += 1;") > save.index("await fetch(")
+        # The list is read again only after the write has finished.
+        assert save.index("beanWrites -= 1;") < save.index("loadBeans();")
+
+    def test_a_move_on_another_phone_refreshes_this_one(self):
+        start = self.page.index("const historySigNext = recent.map(")
+        signature = self.page[start : self.page.index("].join(':')", start)]
+        assert "shot.bean_bag_id" in signature
+        start = self.page.index("function dropStaleFlags(")
+        drop = self.page[start : self.page.index("\n}\n", start)]
+        assert "cached.bean_bag_id !== shot.bean_bag_id" in drop
+        assert "cached.started_at !== shot.started_at" in drop
 
 
 VISUALIZER_URL = "https://visualizer.coffee/shots/15d4ec9f-7f86-4f63-b2ac-cfce8277f33f"

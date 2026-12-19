@@ -1083,11 +1083,16 @@ A shot made while the wrong bag was in use can be moved. Open the shot,
 choose **Edit**, and pick its bag under **Bag**, or **No bag**. Archived
 bags are listed too, so a shot can go back to the bag it was made with.
 Its dose then counts against the bag you picked: the old bag's amount
-left goes up by that dose, and the new bag's goes down. The shot's dose,
-bean, grind, note and rating stay as they are. A bean the form filled in from the bag follows
-the bag you pick. `POST /api/shots/<id>` with `{"bean_bag_id": 3}` does the
-same, and `{"bean_bag_id": null}` unlinks the shot. It needs the
-`X-Espresso-Dashboard: 1` header, and an id that no bag has answers `400`.
+left goes up by that dose, and the new bag's goes down. A bean the form
+filled in from the old bag follows the bag you pick, and **No bag** clears
+it. As with any edit, Save keeps what the form shows, so on a shot with no
+dose yet, clear the dose field to leave it without one.
+
+`POST /api/shots/<id>` with `{"bean_bag_id": 3}` moves the shot, and
+`{"bean_bag_id": null}` unlinks it. Only the fields sent change: a body
+with just the bag leaves the dose, bean, grind, note and rating as they
+are. It needs the `X-Espresso-Dashboard: 1` header. An id that no bag has
+answers `400`, and an unknown shot `404`.
 
 How much is left is worked out from the shots every time it is shown: the
 bag's weight minus the doses its shots carry now. Saving a dose later, or

@@ -81,6 +81,10 @@ class TestShotHistoryUpdate(unittest.TestCase):
             self.history.update(self.shot, {"bean_bag_id": 2, "bag": 2})
         self.assertEqual(self.history.get(self.shot)["bean_bag_id"], 1)
 
+    def test_has_names_only_shots_the_log_keeps(self):
+        self.assertTrue(self.history.has(self.shot))
+        self.assertFalse(self.history.has(self.shot + 1))
+
 
 class _MoveShotApi:
     """The API cases. A subclass names the backend."""
@@ -250,6 +254,13 @@ class _MoveShotApi:
         self.assertEqual(response.get_json(), {"error": "shot not found"})
         response = self.move(99, {"bean_bag_id": None})
         self.assertEqual(response.status_code, 404)
+        # An unknown bag does not turn an unknown shot into a bad request.
+        response = self.move(99, {"bean_bag_id": 98})
+        self.assertEqual(response.status_code, 404)
+        self.assertEqual(response.get_json(), {"error": "shot not found"})
+        # A malformed id is checked first, as a malformed dose is.
+        self.assertEqual(self.move(99, {"bean_bag_id": True}).status_code, 400)
+        self.assertEqual(self.move(99, {"dose": True}).status_code, 400)
 
     def test_the_dashboard_header_is_still_required(self):
         shot_id = self.record(18.0)

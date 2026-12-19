@@ -55,13 +55,11 @@ from baristaos.json_store import dumps_compact
 from baristaos.reference_shots import ReferenceSaveError, ReferenceShots
 from baristaos.reference_shots import _parse as _parse_references
 from baristaos.shot_history import (
-    _DETAIL_FIELDS,
     ShotHistory,
     ShotPendingError,
     ShotReadError,
     ShotSaveError,
     _bag_id,
-    _clean_details,
     _empty_usage,
     _local_day,
     _memory_from_disk,
@@ -71,6 +69,7 @@ from baristaos.shot_history import (
     _retired_from_disk,
     _shift_stamp,
     _shot_from_disk,
+    clean_edit,
 )
 from baristaos.state_home import expand_state_path
 from baristaos.volume_guard import shot_volume_suspect
@@ -1263,22 +1262,21 @@ class SqliteShotHistory(ShotHistory):
         return self._present(shot, derived, samples)
 
     def update(self, shot_id: int, fields: dict) -> Optional[dict]:
-        """Replace the optional notes on one shot, in one transaction.
+        """Replace the optional notes on one shot, or move it to a bag, in one
+        transaction.
 
         The same rules as :meth:`ShotHistory.update`. The transaction writes
-        only the details this edit sets, and the remembered dose or bean only
-        when it sets that. A write that fails for now stays queued and is
-        written with the next change, as the JSON log's file is. One that can
-        never succeed is undone by the writer, whether or not this call is
-        still waiting, and raises :class:`ShotSaveError` here.
+        only the details this edit sets, ``bean_bag_id`` among them, and the
+        remembered dose or bean only when it sets that. A write that fails
+        for now stays queued and is written with the next change, as the JSON
+        log's file is. One that can never succeed is undone by the writer,
+        whether or not this call is still waiting, and raises
+        :class:`ShotSaveError` here.
 
         The curve is read first, for the reply: if it cannot be read, nothing
         is changed and :class:`ShotReadError` is raised.
         """
-        unknown = sorted(set(fields) - set(_DETAIL_FIELDS))
-        if unknown:
-            raise ValueError("unknown fields: " + ", ".join(unknown))
-        cleaned = _clean_details(fields)
+        cleaned = clean_edit(fields)
         with self._lock:
             if shot_id not in self._index:
                 return None
@@ -1698,7 +1696,8 @@ def _update_details(
     """The details one edit sets, and the dose or bean it makes the prefill.
 
     Only those: a value another edit set and has not written yet is never
-    carried along. ``changes`` keys are detail fields, checked by the caller.
+    carried along. ``changes`` keys are detail fields or ``bean_bag_id``,
+    each a column of ``shots``, checked by the caller.
     """
     assignments = ", ".join(f"{key} = ?" for key in changes)
 

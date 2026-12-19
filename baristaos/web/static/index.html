@@ -2059,7 +2059,8 @@
     font-weight: 600;
     color: var(--ink-soft);
   }
-  .shot-field input {
+  .shot-field input,
+  .shot-field select {
     width: 100%;
     min-height: 44px;
     padding: 0 12px;
@@ -3085,11 +3086,12 @@ function renderRecent(block) {
     last_dose: block && typeof block.last_dose === 'number' ? block.last_dose : undefined,
     last_bean: block && typeof block.last_bean === 'string' ? block.last_bean : '',
   };
+  memoryReads += 1;
   const referencesMoved = applyReferences(block && block.references);
   // started_at too: a clock step re-stamps an unsynced shot.
   const historySigNext = recent.map(shot => [
     shot.id, shot.started_at, shot.seconds, shot.ml, shot.dose, shot.bean, shot.grind,
-    shot.note, shot.rating,
+    shot.note, shot.rating, shot.bean_bag_id,
   ].join(':')).join(',');
   // The channeling flag is worked out when a shot is served, so a restart
   // with other thresholds can change it on a saved shot that is otherwise
@@ -3101,6 +3103,7 @@ function renderRecent(block) {
     historySig = '';
     flagsSig = '';
     historyShots = [];
+    historyChanges += 1;
     selectedShotId = null;
     document.getElementById('shot-sheet').hidden = true;
     bindShotShare(null);
@@ -3124,17 +3127,39 @@ function renderRecent(block) {
     }
     return;
   }
+  // Another phone moved a shot: two bags' amounts moved, and the status
+  // reads the bag list again only when the active bag changes.
+  const bagMoved = typeof DashboardLogic.shotBagMoved === 'function' &&
+    DashboardLogic.shotBagMoved(historyShots, recent);
   historySig = historySigNext;
   flagsSig = flagsSigNext;
   historyShots = recent;
+  historyChanges += 1;
   dropStaleFlags(recent);
+  // A list read already out may answer with the amounts before the move.
+  // This read can be dropped too, if a write here is still out: the list
+  // stays unread (see loadBeans), so a later poll reads it again.
+  if (bagMoved) {
+    beanWriteEpoch += 1;
+    loadBeans();
+  }
   if (!recent.some(shot => shot.id === selectedShotId)) {
     selectedShotId = null;
     document.getElementById('shot-sheet').hidden = true;
     bindShotShare(null);
   }
   paintHistoryList();
-  if (selectedShotId != null) showShot(selectedShotId, false);
+  // Not over details being edited for this shot when only its bag moved:
+  // Save and Cancel repaint it as it is then, and a detail the summary no
+  // longer matches is read afresh. Any other draft is replaced (see
+  // draftFor). Details opened while the repaint waits on the read stay,
+  // on the same terms.
+  const sheet = document.getElementById('shot-sheet');
+  const open = recent.find(shot => shot.id === selectedShotId);
+  const drafting = !!sheet.querySelector('.shot-form');
+  if (selectedShotId != null && !draftFor(sheet, open)) {
+    showShot(selectedShotId, false, { keepEdits: !drafting });
+  }
 }
 
 function paintRecentTiles(tiles) {
@@ -3214,22 +3239,36 @@ function paintRecentTiles(tiles) {
 let historySig = '';
 let flagsSig = '';
 let historyShots = [];
+// Counts the lists of saved shots a poll brought that changed one. A save
+// whose answer comes after one of them may be older than what that list
+// showed, even when the shot looks as it did when the save went out.
+let historyChanges = 0;
 
 // A cached detail keeps the flag it was served with. Its curve is the
 // same, so drop only a detail whose flag the summary no longer matches,
 // or whose start time moved: a clock step re-stamps an unsynced shot, and
 // Visualizer's upload and file link send the start time the page holds.
+// Also a shot another phone moved to another bag: the form would offer
+// the old bag as the one the shot is on, and picking the bag it is now on
+// would send nothing. And one whose details another phone edited: the
+// open shot would repaint, and its form open, with the old dose.
 function dropStaleFlags(recent) {
   for (const shot of recent) {
     const cached = shotCache.get(shot.id);
     if (cached && (cached.possible_channeling !== shot.possible_channeling ||
         cached.channeling_at !== shot.channeling_at ||
-        cached.started_at !== shot.started_at)) {
+        cached.started_at !== shot.started_at ||
+        cached.bean_bag_id !== shot.bean_bag_id ||
+        shotFormSig(cached) !== shotFormSig(shot))) {
       shotCache.delete(shot.id);
     }
   }
 }
 let shotMemory = {};
+// Counts the times a poll put the status's remembered dose and bean in
+// shotMemory. Any edit sets them, also one to a shot off the recent list,
+// so they can change while the list stays as it was.
+let memoryReads = 0;
 let selectedShotId = null;
 const shotCache = new Map();
 let shotLoadToken = 0;
@@ -3275,6 +3314,9 @@ async function loadShot(id) {
   }
   const shot = await res.json();
   shotCache.set(id, shot);
+  // A summary that moved on while this read was out found nothing cached
+  // to drop then, such as another phone moving the shot: check it now.
+  dropStaleFlags(historyShots);
   return shot;
 }
 
@@ -3382,8 +3424,26 @@ function toggleShot(id) {
 // the shot without one.
 const REFERENCE_WAIT_MS = 300;
 
+// A shot as its form opened on it: which shot, and the details Save sends.
+function shotFormSig(shot) {
+  return JSON.stringify([
+    shot.started_at, shot.dose, shot.bean, shot.grind, shot.note, shot.rating,
+  ]);
+}
+
+// Details being edited for this shot as it still is, which a background
+// repaint keeps: only its bag moved since the form opened. Not a draft
+// for another shot that had its id (after a restart on other data, such
+// as a switch back to JSON), nor one whose details another phone has
+// changed since: Save sends every field, and would undo that change.
+function draftFor(detail, shot) {
+  const form = detail.querySelector('.shot-form');
+  return !!form && !!shot && form.dataset.shot === shotFormSig(shot);
+}
+
 // keepEdits: a background repaint. Details opened for editing while the
-// shot or its reference loads stay open.
+// shot or its reference loads stay open, while still for the shot as it
+// is but for its bag (see draftFor).
 // failures: how many reads of this shot in a row have failed (retries only).
 async function showShot(id, scroll, { keepEdits = false, failures = 0 } = {}) {
   const detail = document.getElementById('shot-sheet');
@@ -3399,9 +3459,10 @@ async function showShot(id, scroll, { keepEdits = false, failures = 0 } = {}) {
     ? DashboardLogic.shotReference(cached, references).compareId
     : null;
   if (cached && (compareId == null || shotCache.has(compareId))) {
-    // A background repaint leaves details opened for editing alone. A retry
-    // can find the shot already read, by the live reference for one.
-    if (keepEdits && detail.querySelector('.shot-form')) return;
+    // A background repaint leaves details opened for editing alone, on the
+    // same terms as after a read (see draftFor). A retry can find the shot
+    // already read, by the live reference for one.
+    if (keepEdits && draftFor(detail, cached)) return;
     paintShot(detail, cached, compareId == null ? null : shotCache.get(compareId));
     if (scroll) revealShot(detail);
     return;
@@ -3423,7 +3484,7 @@ async function showShot(id, scroll, { keepEdits = false, failures = 0 } = {}) {
     const waited = new Promise(resolve => setTimeout(resolve, REFERENCE_WAIT_MS));
     const reference = await Promise.race([pending, waited]);
     if (token !== shotLoadToken || selectedShotId !== id) return;
-    if (keepEdits && detail.querySelector('.shot-form')) return;
+    if (keepEdits && draftFor(detail, shot)) return;
     paintShot(detail, shot, reference || null);
     if (scroll) revealShot(detail);
     if (reference !== undefined) return;
@@ -3692,6 +3753,8 @@ function paintShot(detail, shot, reference) {
     row.append(value);
     details.append(row);
   });
+  const bagRow = shotBagRow(shot);
+  if (bagRow) details.append(bagRow);
   const edit = document.createElement('button');
   edit.type = 'button';
   edit.className = 'shot-edit';
@@ -3714,6 +3777,46 @@ function paintShot(detail, shot, reference) {
   bindShotShare(shot);
 }
 
+// The shot's Bag row, once the bags have been read: null before then.
+function shotBagRow(shot) {
+  const bagText = typeof DashboardLogic.shotBagText === 'function'
+    ? DashboardLogic.shotBagText(shot, beanState ? beanState.bags : null)
+    : '';
+  if (!bagText) return null;
+  const row = document.createElement('p');
+  row.className = 'shot-detail shot-bag';
+  const label = document.createElement('span');
+  label.className = 'shot-detail-label';
+  label.textContent = 'Bag';
+  const value = document.createElement('span');
+  value.className = 'shot-detail-value';
+  value.textContent = bagText;
+  row.append(label, value);
+  return row;
+}
+
+// The bags were read, or changed: the open shot's details name its bag as
+// the list has it now, and a form opened before the list came gets the
+// picker. Nothing else is repainted, so a draft keeps what was typed.
+function paintShotBag() {
+  const sheet = document.getElementById('shot-sheet');
+  if (!sheet || sheet.hidden) return;
+  const form = sheet.querySelector('.shot-form');
+  if (form) {
+    const addBag = shotFormBags.get(form);
+    if (addBag && !form.elements.bean_bag_id) addBag();
+    return;
+  }
+  const details = sheet.querySelector('.shot-details');
+  const shot = shotCache.get(Number(sheet.dataset.shotId));
+  if (!details || !shot) return;
+  const row = shotBagRow(shot);
+  const old = details.querySelector('.shot-bag');
+  if (old && row) old.replaceWith(row);
+  else if (old) old.remove();
+  else if (row) details.querySelector('.shot-actions').before(row);
+}
+
 function shotField(labelText, name, type, value, attrs) {
   const label = document.createElement('label');
   label.className = 'shot-field' + (attrs.wide ? ' wide' : '');
@@ -3730,21 +3833,93 @@ function shotField(labelText, name, type, value, attrs) {
   return label;
 }
 
+// A bag id as the picker's value: '' for no bag.
+function shotBagValue(id) {
+  return typeof id === 'number' ? String(id) : '';
+}
+
+// Each open form's picker, for paintShotBag to add once the bags are read.
+const shotFormBags = new WeakMap();
+
+// The bag the shot counts against, once the bags have been read. Moving
+// the shot moves its dose to the bag picked. Archived bags are listed too:
+// a shot can go back to the bag it was made with.
+function shotBagField(shot) {
+  if (!beanState || !Array.isArray(beanState.bags)) return null;
+  if (typeof DashboardLogic.shotBagChoices !== 'function') return null;
+  const current = typeof shot.bean_bag_id === 'number' ? shot.bean_bag_id : null;
+  if (!beanState.bags.length && current === null) return null;
+  const label = document.createElement('label');
+  label.className = 'shot-field';
+  const span = document.createElement('span');
+  span.textContent = 'Bag';
+  const select = document.createElement('select');
+  select.name = 'bean_bag_id';
+  DashboardLogic.shotBagChoices(beanState.bags, current).forEach(choice => {
+    const option = document.createElement('option');
+    option.value = choice.value;
+    option.textContent = choice.label;
+    option.disabled = choice.disabled === true;
+    select.append(option);
+  });
+  select.value = current === null ? '' : String(current);
+  label.append(span, select);
+  return label;
+}
+
 function openShotForm(detail, shot) {
   const defaults = DashboardLogic.shotFormDefaults(
     shot, shotMemory, { active: activeBag, names: beanNames }, references
   );
   const form = document.createElement('form');
   form.className = 'shot-form';
+  // The shot the draft is for, as it was: see draftFor.
+  form.dataset.shot = shotFormSig(shot);
   form.addEventListener('submit', event => {
     event.preventDefault();
     saveShotDetails(detail, shot, form);
   });
+  const beanField = shotField('Bean', 'bean', 'text', defaults.bean, { maxlength: '40' });
   form.append(
     shotField('Dose (g)', 'dose', 'number', defaults.dose, {
       inputmode: 'decimal', step: '0.1', min: '0.1', max: '100',
     }),
-    shotField('Bean', 'bean', 'text', defaults.bean, { maxlength: '40' }),
+    beanField,
+  );
+  // A bean the form filled in from the bag follows the bag picked, so
+  // the shot is not saved under the old bag's name. No bag clears it: the
+  // active bag's name or the last bean would name a bag the shot is not
+  // on. A bean the shot has, or one typed here, is left as it is. The bean
+  // filled in, and the bag it is for, stay on the form: Save leaves that
+  // bean out if the shot is on another bag by then.
+  const ownBean = typeof shot.bean === 'string' && shot.bean.trim() !== '';
+  form.dataset.filled = defaults.bean;
+  form.dataset.filledFor = shotBagValue(shot.bean_bag_id);
+  // The picker, now or, if the bags have not been read yet, once they are
+  // (see paintShotBag).
+  const addBag = () => {
+    const bagField = shotBagField(shot);
+    if (!bagField) return;
+    beanField.after(bagField);
+    const select = bagField.querySelector('select');
+    select.addEventListener('change', () => {
+      // Picked by hand: Save sends it, even as the bag the form opened on.
+      form.dataset.bagPicked = '1';
+      const bean = form.elements.bean;
+      if (ownBean || bean.value !== form.dataset.filled) return;
+      const picked = select.value === '' ? null : Number(select.value);
+      const filled = picked === null ? '' : DashboardLogic.shotFormDefaults(
+        Object.assign({}, shot, { bean_bag_id: picked }),
+        shotMemory, { active: activeBag, names: beanNames }, references
+      ).bean;
+      form.dataset.filled = filled;
+      form.dataset.filledFor = select.value;
+      bean.value = filled;
+    });
+  };
+  addBag();
+  shotFormBags.set(form, addBag);
+  form.append(
     shotField('Grind', 'grind', 'text', defaults.grind, { maxlength: '40' }),
     shotField('Note', 'note', 'text', defaults.note, { maxlength: '200', wide: true }),
   );
@@ -3804,6 +3979,14 @@ function cancelShotForm(form, details, shot) {
   showShot(shot.id, false);
 }
 
+// A saved shot as the list of shots has it, for a save to tell whether a
+// poll saw the shot change while it was out. Empty when it is not listed.
+function shotListKey(id) {
+  const listed = historyShots.find(item => item.id === id);
+  if (!listed) return '';
+  return JSON.stringify([shotFormSig(listed), shotBagValue(listed.bean_bag_id)]);
+}
+
 async function saveShotDetails(detail, shot, form) {
   const doseRaw = form.elements.dose.value.trim();
   const ratingRaw = form.querySelector('.shot-rating').dataset.rating;
@@ -3824,25 +4007,94 @@ async function saveShotDetails(detail, shot, form) {
   const bean = form.elements.bean.value;
   const hadBean = typeof shot.bean === 'string' && shot.bean.trim() !== '';
   if (hadBean || bean.trim()) body.bean = bean;
+  // Only a bag that changed, or was picked by hand, is sent. Saving the
+  // other details leaves the shot on its bag, even one the bag list has
+  // lost, or one another phone moved it to while this form was open. A
+  // bag picked here is sent even as the bag the form opened on, which the
+  // picker still shows: the shot may be on another one now.
+  const bagSelect = form.elements.bean_bag_id;
+  if (bagSelect && typeof DashboardLogic.shotBagChange === 'function') {
+    const byHand = form.dataset.bagPicked === '1';
+    const moved = DashboardLogic.shotBagChange(shot.bean_bag_id, bagSelect.value, byHand);
+    if (moved !== undefined) body.bean_bag_id = moved;
+  }
+  // A bean the form filled in for one bag is left out when the shot will
+  // be on another: another phone moved it while the form was open, and the
+  // picker was left alone. The bean would name the old bag.
+  if (!hadBean && bean === form.dataset.filled) {
+    const listed = historyShots.find(item => item.id === shot.id);
+    const onBag = 'bean_bag_id' in body ? body.bean_bag_id
+      : listed ? listed.bean_bag_id : shot.bean_bag_id;
+    if (shotBagValue(onBag) !== form.dataset.filledFor) delete body.bean;
+  }
+  // The shot as the list has it now. If a poll changes the list before
+  // the answer comes, the answer may be the older of the two: the shot can
+  // have changed and changed back since (see historyChanges).
+  const sentOn = shotListKey(shot.id);
+  const seen = historyChanges;
+  const memorySeen = memoryReads;
+  // A move changes two bags' amounts. As for a write to the bags, a bag
+  // list read that started before it is not applied after it.
+  const moving = 'bean_bag_id' in body;
   try {
-    const res = await fetch(`/api/shots/${encodeURIComponent(shot.id)}`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'X-Espresso-Dashboard': '1',
-      },
-      body: JSON.stringify(body),
-    });
+    let res;
+    if (moving) {
+      beanWriteEpoch += 1;
+      beanWrites += 1;
+    }
+    try {
+      res = await fetch(`/api/shots/${encodeURIComponent(shot.id)}`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Espresso-Dashboard': '1',
+        },
+        body: JSON.stringify(body),
+      });
+    } finally {
+      if (moving) {
+        beanWriteEpoch += 1;
+        beanWrites -= 1;
+      }
+    }
     if (!res.ok) {
       showToast('Could not save this shot.');
       return;
     }
     const saved = await res.json();
-    shotCache.set(saved.id, saved);
-    const index = historyShots.findIndex(item => item.id === saved.id);
-    if (index >= 0) historyShots[index] = Object.assign({}, historyShots[index], saved);
-    if (typeof saved.dose === 'number') shotMemory.last_dose = saved.dose;
-    if (typeof saved.bean === 'string' && saved.bean) shotMemory.last_bean = saved.bean;
+    if (historyChanges !== seen || shotListKey(saved.id) !== sentOn) {
+      // Not painted over what the poll showed: the shot is read again, and
+      // so is the list, which this save may have changed since. The status
+      // brings the remembered dose and bean too: the answer's may be older.
+      shotCache.delete(saved.id);
+      if (!moving) refreshStatus().catch(() => {});
+    } else {
+      shotCache.set(saved.id, saved);
+      const index = historyShots.findIndex(item => item.id === saved.id);
+      if (index >= 0) {
+        const merged = Object.assign({}, historyShots[index], saved);
+        // A cleared detail, or the bag of an unlinked shot, is left off the
+        // saved shot. Drop it from the list's copy too.
+        ['dose', 'bean', 'grind', 'note', 'rating', 'bean_bag_id'].forEach(key => {
+          if (!(key in saved)) delete merged[key];
+        });
+        historyShots[index] = merged;
+      }
+      // A poll since the save went out brought the remembered dose and bean
+      // as the status has them, which may be newer than this answer's: the
+      // status is read again instead.
+      if (memoryReads === memorySeen) {
+        if (typeof saved.dose === 'number') shotMemory.last_dose = saved.dose;
+        if (typeof saved.bean === 'string' && saved.bean) shotMemory.last_bean = saved.bean;
+      } else if (!moving) {
+        refreshStatus().catch(() => {});
+      }
+    }
+    // The dose moved between bags: read their amounts again.
+    if (moving) {
+      loadBeans();
+      refreshStatus().catch(() => {});
+    }
     paintHistoryList();
     if (selectedShotId === saved.id) showShot(saved.id, false);
   } catch (err) {
@@ -5147,16 +5399,24 @@ let activeBag = null;
 let lowShots = 3;
 let beanState = null;
 let beanNames = {};
-// The list has been read once. Set only by an answer, so a failed first
-// read is tried again on a later poll, no more than every 10 s.
+// The last read of the list was answered and applied. Set only by an
+// answer. Cleared as each read starts, so a read dropped for a write still
+// out, such as a refresh after a move, is read again on later polls until
+// one applies. A read that failed is tried again no more than every 10 s.
 let beansRead = false;
 let beanReads = 0;
 let beanReadFailedAt = 0;
 const BEAN_RETRY_MS = 10000;
-// Bumped as each write starts and ends. A list read that overlapped a
-// write is dropped: the write's own answer is newer.
+// Bumped as each write starts and ends, and when the shot list shows
+// that another phone moved a shot. A list read that overlapped one is
+// dropped: the write's own answer, or the read after the move, is newer.
 let beanWriteEpoch = 0;
 let beanWrites = 0;
+// Counts list reads as they start. A write's answer is not painted over a
+// read that started after the write ended: that read can be newer. Nor is
+// a read's answer painted over one from a read that started after it.
+let beanReadSeq = 0;
+let beanAppliedSeq = 0;
 let beanFormOpen = false;
 let showArchivedBags = false;
 
@@ -5196,21 +5456,31 @@ function renderBeans(block, shotRunning) {
 
 async function loadBeans() {
   const epoch = beanWriteEpoch;
+  beanReadSeq += 1;
+  const seq = beanReadSeq;
+  // Wanted, and unread until an answer is applied: see beansRead.
+  beansRead = false;
   beanReads += 1;
   try {
     const res = await fetch('/api/beans', { cache: 'no-store' });
     if (!res.ok) throw new Error(`beans ${res.status}`);
     const state = await res.json();
-    if (epoch === beanWriteEpoch && !beanWrites) applyBeanState(state);
+    // A newer read already applied leaves the list read: this one is older.
+    if (epoch === beanWriteEpoch && !beanWrites && seq > beanAppliedSeq &&
+        applyBeanState(state)) {
+      beanAppliedSeq = seq;
+    }
   } catch (err) {
+    beansRead = false;
     beanReadFailedAt = Date.now();
   } finally {
     beanReads -= 1;
   }
 }
 
+// True once the list is painted.
 function applyBeanState(state) {
-  if (!state || !Array.isArray(state.bags)) return;
+  if (!state || !Array.isArray(state.bags)) return false;
   beansRead = true;
   beanState = state;
   if (typeof DashboardLogic.bagNames === 'function') {
@@ -5218,6 +5488,8 @@ function applyBeanState(state) {
   }
   if (typeof state.low_shots === 'number') lowShots = state.low_shots;
   paintBeanSettings();
+  paintShotBag();
+  return true;
 }
 
 // One write to the bags. The answer is every bag, painted at once, and
@@ -5227,6 +5499,9 @@ async function postBeans(path, body) {
   let res;
   beanWriteEpoch += 1;
   beanWrites += 1;
+  // This write moves the epoch once more as it ends. Any other move means
+  // another write here, or a shot moved on another phone, while it was out.
+  const settled = beanWriteEpoch + 1;
   try {
     res = await fetch(path, {
       method: 'POST',
@@ -5240,6 +5515,7 @@ async function postBeans(path, body) {
     beanWriteEpoch += 1;
     beanWrites -= 1;
   }
+  const reads = beanReadSeq;
   let payload = null;
   try {
     payload = await res.json();
@@ -5247,7 +5523,10 @@ async function postBeans(path, body) {
     payload = null;
   }
   if (res.ok && payload) {
-    applyBeanState(payload);
+    // Its answer can predate those, or a list read that started while it
+    // was being read, and would replace a newer list: read it again then.
+    if (beanWriteEpoch === settled && beanReadSeq === reads) applyBeanState(payload);
+    else loadBeans();
     refreshStatus().catch(() => {});
     return { ok: true };
   }

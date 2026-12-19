@@ -20,10 +20,12 @@ handed the finished text: nothing it touches can change while it writes,
 and it does not hold the lock across the card.
 
 A shot may carry ``bean_bag_id``: the bean bag that was active when it
-opened (see ``bean_bags.py``). A bag's remaining amount is worked out from
-the doses its shots carry now. Shots that fall off the capped log can no
-longer be edited, so their doses are folded into a small per-bag tally
-kept in the same file, and the bag's figure does not jump back up.
+opened (see ``bean_bags.py``). An edit can move it to another bag, or
+unlink it. A bag's remaining amount is worked out from the doses its shots
+carry now, under the bag each shot names now. Shots that fall off the
+capped log can no longer be edited, so their doses are folded into a small
+per-bag tally kept in the same file, and the bag's figure does not jump
+back up.
 """
 
 import atexit
@@ -59,6 +61,10 @@ GRIND_LIMIT = 40
 NOTE_LIMIT = 200
 DOSE_MAX_G = 100.0
 _DETAIL_FIELDS = ("dose", "bean", "grind", "note", "rating")
+# What an edit may set: the details, and the bag the shot counts against.
+_EDIT_FIELDS = _DETAIL_FIELDS + ("bean_bag_id",)
+# The largest id a SQLite INTEGER column holds. A larger one is no bag.
+BAG_ID_MAX = 2**63 - 1
 # A wall clock before 2020 is the epoch a Pi without an RTC boots at.
 _PLAUSIBLE_WALL = 1_577_836_800.0
 # Smaller steps are slews. A step this large is NTP setting the clock.
@@ -227,6 +233,33 @@ def _bag_id(value) -> Optional[int]:
     if isinstance(value, bool) or not isinstance(value, int) or value < 1:
         return None
     return value
+
+
+def clean_bag_id(value) -> Optional[int]:
+    """A bag id sent in an edit, or None to unlink the shot from its bag.
+
+    A whole number from 1. Anything else, a JSON ``true`` or ``1.0``
+    included, raises ``ValueError``. Whether a bag has the id is not known
+    here: ``Stores.update_shot`` checks that against the bean bags.
+    """
+    if value is None:
+        return None
+    if _bag_id(value) is None or value > BAG_ID_MAX:
+        raise ValueError("bean_bag_id must be a bag id or null")
+    return value
+
+
+def clean_edit(fields: dict) -> dict:
+    """An edit to a saved shot, checked whole before anything is looked up.
+
+    ``ValueError`` for a field that is unknown or holds a bad value, so a
+    malformed edit is refused the same way whether or not the shot or the
+    bag it names exists.
+    """
+    unknown = sorted(set(fields) - set(_EDIT_FIELDS))
+    if unknown:
+        raise ValueError("unknown fields: " + ", ".join(unknown))
+    return _clean_details(fields)
 
 
 def _empty_usage() -> dict:
@@ -847,6 +880,11 @@ class ShotHistory:
                 "samples": [dict(point) for point in chosen],
             }
 
+    def has(self, shot_id: int) -> bool:
+        """Whether the log keeps a shot with this id. Reads no curve."""
+        with self._lock:
+            return any(shot["id"] == shot_id for shot in self._shots)
+
     def get(self, shot_id: int) -> Optional[dict]:
         """The full record for one shot, or None when that id is not kept."""
         with self._lock:
@@ -1206,16 +1244,15 @@ class ShotHistory:
         self._encoded = {shot["id"]: dumps_compact(shot) for shot in self._shots}
 
     def update(self, shot_id: int, fields: dict) -> Optional[dict]:
-        """Replace the optional notes on one saved shot.
+        """Replace the optional notes on one saved shot, or move it to a bag.
 
         A missing key is left as it is. ``None`` or blank text removes the
         key, so the file never stores null or empty notes. A dose or bean
         that is actually set becomes the prefill for the next shot.
+        ``bean_bag_id`` moves the shot, and its dose, to that bag; ``None``
+        unlinks it. Only the id is checked here, not that a bag has it.
         """
-        unknown = sorted(set(fields) - set(_DETAIL_FIELDS))
-        if unknown:
-            raise ValueError("unknown fields: " + ", ".join(unknown))
-        cleaned = _clean_details(fields)
+        cleaned = clean_edit(fields)
         with self._lock:
             shot = next((item for item in self._shots if item["id"] == shot_id), None)
             if shot is None:
@@ -1338,6 +1375,8 @@ def _clean_details(fields: dict) -> dict:
         cleaned["note"] = _clean_text(fields["note"], "note", NOTE_LIMIT)
     if "rating" in fields:
         cleaned["rating"] = _clean_rating(fields["rating"])
+    if "bean_bag_id" in fields:
+        cleaned["bean_bag_id"] = clean_bag_id(fields["bean_bag_id"])
     return cleaned
 
 

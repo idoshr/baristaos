@@ -3328,10 +3328,12 @@ class TestBeanBags:
         apply = self.page[self.page.index("function applyBeanState") :]
         assert "beansRead = true;" in apply[:200]
         # A read that overlapped a write is dropped; the write's answer stands.
+        # So is one older than a read already applied.
         assert (
-            "if (epoch === beanWriteEpoch && !beanWrites) applyBeanState(state);"
+            "if (epoch === beanWriteEpoch && !beanWrites && seq > beanAppliedSeq &&"
             in load
         )
+        assert "beanAppliedSeq = seq;" in load
         post = self.page[self.page.index("async function postBeans") :]
         assert post.count("beanWriteEpoch += 1;") == 2
 
@@ -3419,6 +3421,27 @@ class TestShotBag:
         ]
         assert len(self.choices(bags, "2")) == 2
 
+    def test_a_bag_number_the_browser_cannot_hold_is_not_a_choice(self):
+        # Both read as 2**53 in the browser: picking either could name the
+        # other. They stay in the list, so the shot shows as it is.
+        big = 2**53
+        bags = [
+            _bag(id=big + 1, name="Far", roast_date=None),
+            _bag(id=big + 2, name="Farther", roast_date=None),
+            _bag(id=big - 1, name="Edge", roast_date=None),
+        ]
+        choices = self.choices(bags, str(big + 3))
+        assert [choice.get("disabled") for choice in choices] == [
+            None,
+            True,
+            True,
+            None,
+            True,
+        ]
+        assert choices[3] == {"value": str(big - 1), "label": "Edge"}
+        assert choices[4]["label"].endswith("(not in the list)")
+        assert "option.disabled = choice.disabled === true;" in self.page
+
     def test_only_a_changed_bag_is_sent(self):
         def change(current, value, by_hand="undefined"):
             script = "(function () { const v = logic.shotBagChange(%s, %s, %s);"
@@ -3441,6 +3464,12 @@ class TestShotBag:
         assert change("3", "3", "false") == "unchanged"
         for bad in ("0", "-1", "1.5", "x"):
             assert change("3", bad, "true") == "unchanged", bad
+        # A bag number the browser cannot hold exactly is never sent.
+        big = 2**53
+        assert change("3", str(big - 1)) == big - 1
+        for value in (str(big), str(big + 1)):
+            assert change("3", value, "true") == "unchanged", value
+        assert change(str(big), "", "true") is None
 
     def test_the_details_name_the_shot_bag(self):
         bags = json.dumps(
@@ -3475,7 +3504,7 @@ class TestShotBag:
         opened = self._page_function("function openShotForm(")
         listener = opened[opened.index("select.addEventListener('change', () => {") :]
         assert listener.index("form.dataset.bagPicked = '1';") < listener.index(
-            "if (ownBean || bean.value !== filled) return;"
+            "if (ownBean || bean.value !== form.dataset.filled) return;"
         )
         assert opened.count("bagPicked") == 1
         assert save.index("body.bean_bag_id = moved;") < save.index(
@@ -3502,7 +3531,7 @@ class TestShotBag:
         assert (
             "filled = picked === null ? '' : DashboardLogic.shotFormDefaults(" in form
         )
-        assert "if (ownBean || bean.value !== filled) return;" in form
+        assert "if (ownBean || bean.value !== form.dataset.filled) return;" in form
 
     def test_a_move_holds_off_older_bag_list_reads(self):
         start = self.page.index("async function saveShotDetails(")
@@ -3579,10 +3608,11 @@ let beanWriteEpoch = 0;
 let beanWrites = 0;
 let beanReads = 0;
 let beanReadSeq = 0;
+let beanAppliedSeq = 0;
 let beanReadFailedAt = 0;
 let beansRead = true;
 const applied = [];
-function applyBeanState(state) { applied.push(state.amounts); }
+function applyBeanState(state) { applied.push(state.amounts); return true; }
 const answers = [];
 function fetch() { return new Promise(resolve => answers.push(resolve)); }
 const answer = amounts => ({ ok: true, json: async () => ({ amounts: amounts }) });
@@ -3627,6 +3657,7 @@ let beanWriteEpoch = 0;
 let beanWrites = 0;
 let beanReads = 0;
 let beanReadSeq = 0;
+let beanAppliedSeq = 0;
 let beanReadFailedAt = 0;
 let beansRead = true;
 let beanState = null;
@@ -3635,6 +3666,7 @@ let lowShots = 3;
 const DashboardLogic = { bagNames: () => ({}) };
 const applied = [];
 function paintBeanSettings() { applied.push(beanState.amounts); }
+function paintShotBag() {}
 const answers = [];
 function fetch(url) {
   return new Promise(resolve => answers.push({ url: url, resolve: resolve }));
@@ -3646,6 +3678,7 @@ function reset() {
   beanWrites = 0;
   beanReads = 0;
   beanReadSeq = 0;
+  beanAppliedSeq = 0;
   beansRead = true;
   applied.length = 0;
   answers.length = 0;
@@ -3759,6 +3792,241 @@ async function write(meanwhile) {
         again = {"ok": True, "applied": ["newer", "newer"], "reads": 1, "read": True}
         assert moved == again
         assert overtaken == again
+
+    def test_an_older_list_read_is_not_painted_over_a_newer_one(self):
+        # Another phone's move starts a read, then Settings opens and starts
+        # another, with no write here. The newer read answers first.
+        script = self._bag_list_script(
+            [],
+            """
+(async () => {
+  const outcomes = [];
+  for (const order of [[1, 0], [0, 1]]) {
+    reset();
+    moveSeen(true);
+    loadBeans();
+    const names = ['move refresh', 'settings'];
+    for (const index of order) {
+      answers[index].resolve(answer(names[index]));
+      await settle();
+    }
+    outcomes.push({ applied: applied.slice(), read: beansRead });
+  }
+  process.stdout.write(JSON.stringify(outcomes));
+})();
+""",
+        )
+        newer_first, in_order = self._run_in_node(script)
+        assert newer_first == {"applied": ["settings"], "read": True}
+        assert in_order == {"applied": ["move refresh", "settings"], "read": True}
+
+    def _save_script(self, body):
+        # The page's saveShotDetails and what it reads of the shot list, run
+        # in node with the real logic module. fetch answers when told to.
+        return (
+            "const DashboardLogic = require(%s);\n" % json.dumps(str(LOGIC))
+            + "".join(
+                self._page_function(name)
+                for name in (
+                    "function shotFormSig(",
+                    "function shotBagValue(",
+                    "function shotListKey(",
+                    "async function saveShotDetails(",
+                )
+            )
+            + """
+let historyShots = [];
+const shotCache = new Map();
+const shotMemory = {};
+let selectedShotId = 2;
+let beanWriteEpoch = 0;
+let beanWrites = 0;
+const sent = [];
+const shown = [];
+let answer = null;
+function fetch(url, options) {
+  sent.push(JSON.parse(options.body));
+  return new Promise(resolve => { answer = resolve; });
+}
+function showToast() {}
+function loadBeans() {}
+async function refreshStatus() {}
+function paintHistoryList() {}
+function showShot(id) { shown.push(shotCache.has(id) ? 'cached' : 'read again'); }
+const settle = () => new Promise(resolve => setTimeout(resolve, 0));
+function form(values) {
+  const field = value => ({ value: value });
+  return {
+    dataset: values.dataset || {},
+    elements: {
+      dose: field(values.dose || ''),
+      bean: field(values.bean || ''),
+      grind: field(''),
+      note: field(values.note || ''),
+      bean_bag_id: field(values.bag),
+    },
+    querySelector: () => ({ dataset: {} }),
+  };
+}
+const reply = shot => ({ ok: true, json: async () => shot });
+"""
+            + body
+        )
+
+    def test_a_save_answer_a_poll_overtook_is_read_again(self):
+        # A move to bag 4 is out. Another phone moves the shot to bag 5 and a
+        # poll shows it, then the move's answer comes.
+        script = self._save_script(
+            """
+async function save(polled) {
+  const shot = { id: 2, started_at: 't', bean_bag_id: 3 };
+  historyShots = [Object.assign({}, shot)];
+  shotCache.clear();
+  shown.length = 0;
+  const done = saveShotDetails(null, shot, form({ bag: '4', dataset: { bagPicked: '1' } }));
+  if (polled) historyShots = [Object.assign({}, shot, { bean_bag_id: 5 })];
+  answer(reply(Object.assign({}, shot, { bean_bag_id: 4 })));
+  await done;
+  return {
+    listed: historyShots[0].bean_bag_id,
+    cached: shotCache.has(2),
+    shown: shown.slice(),
+  };
+}
+(async () => {
+  process.stdout.write(JSON.stringify([await save(false), await save(true)]));
+})();
+"""
+        )
+        alone, overtaken = self._run_in_node(script)
+        assert alone == {"listed": 4, "cached": True, "shown": ["cached"]}
+        assert overtaken == {"listed": 5, "cached": False, "shown": ["read again"]}
+
+    def test_a_bean_filled_in_for_the_old_bag_is_not_saved_after_a_move(self):
+        # The form filled in Kenya for bag 3. Another phone moved the shot to
+        # bag 4 while the form was open, and the poll showed it.
+        script = self._save_script(
+            """
+async function save(values, listedBag, shotBean, openBag = 3) {
+  const shot = { id: 2, started_at: 't' };
+  if (openBag !== null) shot.bean_bag_id = openBag;
+  if (shotBean) shot.bean = shotBean;
+  historyShots = [Object.assign({}, shot, { bean_bag_id: listedBag })];
+  sent.length = 0;
+  const done = saveShotDetails(null, shot, form(Object.assign({ note: 'sweet' }, values)));
+  answer(reply(shot));
+  await done;
+  const body = sent[0];
+  return {
+    bean: 'bean' in body ? body.bean : 'left out',
+    bag: 'bean_bag_id' in body ? body.bean_bag_id : 'unsent',
+  };
+}
+const filled = { bean: 'Kenya', bag: '3', dataset: { filled: 'Kenya', filledFor: '3' } };
+(async () => {
+  process.stdout.write(JSON.stringify([
+    await save(filled, 3),
+    await save(filled, 4),
+    await save(Object.assign({}, filled, { bean: 'Guji' }), 4),
+    await save(filled, 4, 'Kenya'),
+    await save({ bean: 'Guji', bag: '4', dataset: {
+      filled: 'Guji', filledFor: '4', bagPicked: '1' } }, 5),
+    await save({ bean: 'Kenya', bag: '', dataset: { filled: 'Kenya', filledFor: '' } },
+      4, null, null),
+  ]));
+})();
+"""
+        )
+        same, moved, typed, own, picked, unlinked = self._run_in_node(script)
+        # Still on the bag it was filled in for: saved, as before.
+        assert same == {"bean": "Kenya", "bag": "unsent"}
+        # Moved since: left out, so the shot keeps no bean rather than the
+        # old bag's name. The untouched picker sends no bag either.
+        assert moved == {"bean": "left out", "bag": "unsent"}
+        # A bean typed here, or the shot's own, is sent as it is.
+        assert typed == {"bean": "Guji", "bag": "unsent"}
+        assert own == {"bean": "Kenya", "bag": "unsent"}
+        # A bag picked here goes with the bean filled in for it.
+        assert picked == {"bean": "Guji", "bag": 4}
+        # A shot with no bag that is on one now: the active bag's name or the
+        # last bean would name another bag.
+        assert unlinked == {"bean": "left out", "bag": "unsent"}
+
+    def test_the_bag_shows_up_when_the_list_comes_after_the_shot(self):
+        # The page's paintShotBag against a stub sheet. The details only
+        # change their Bag row; an open form only gains the picker.
+        script = (
+            self._page_function("function paintShotBag(")
+            + """
+const shotCache = new Map([[2, { id: 2, bean_bag_id: 3 }]]);
+const shotFormBags = new WeakMap();
+let bagLabel = 'Kenya';
+function shotBagRow() { return bagLabel ? { row: bagLabel } : null; }
+const events = [];
+function node(name) {
+  return {
+    name: name,
+    replaceWith(other) { events.push(name + ' replaced by ' + other.row); },
+    remove() { events.push(name + ' removed'); },
+    before(other) { events.push(other.row + ' before ' + name); },
+  };
+}
+let sheet;
+const document = { getElementById: () => sheet };
+function details(oldRow) {
+  const actions = node('actions');
+  const found = { '.shot-bag': oldRow, '.shot-actions': actions };
+  return { querySelector: selector => found[selector] || null };
+}
+function stubSheet(inside) {
+  sheet = {
+    hidden: false,
+    dataset: { shotId: '2' },
+    querySelector: selector => inside[selector] || null,
+  };
+}
+const out = {};
+stubSheet({ '.shot-details': details(null) });
+paintShotBag();
+out.added = events.splice(0);
+stubSheet({ '.shot-details': details(node('old row')) });
+bagLabel = 'Kenya (archived)';
+paintShotBag();
+out.relabelled = events.splice(0);
+bagLabel = '';
+paintShotBag();
+out.removed = events.splice(0);
+const added = [];
+const openForm = { elements: {} };
+shotFormBags.set(openForm, () => {
+  added.push('picker');
+  openForm.elements.bean_bag_id = {};
+});
+stubSheet({ '.shot-form': openForm, '.shot-details': details(null) });
+paintShotBag();
+paintShotBag();
+out.form = { added: added, other: events.splice(0) };
+sheet.hidden = true;
+delete openForm.elements.bean_bag_id;
+paintShotBag();
+out.hidden = added.length;
+process.stdout.write(JSON.stringify(out));
+"""
+        )
+        out = self._run_in_node(script)
+        assert out["added"] == ["Kenya before actions"]
+        assert out["relabelled"] == ["old row replaced by Kenya (archived)"]
+        assert out["removed"] == ["old row removed"]
+        # Added once, and nothing else in the form is touched.
+        assert out["form"] == {"added": ["picker"], "other": []}
+        assert out["hidden"] == 1
+        # Run each time the list is painted, and the form registers its
+        # picker for it.
+        apply = self._page_function("function applyBeanState(")
+        assert "paintShotBag();" in apply
+        opened = self._page_function("function openShotForm(")
+        assert "shotFormBags.set(form, addBag);" in opened
+        assert opened.index("addBag();") < opened.index("shotFormBags.set(")
 
     def test_a_move_on_another_phone_keeps_an_open_draft(self):
         start = self.page.index("function renderRecent(")

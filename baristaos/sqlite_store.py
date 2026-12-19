@@ -55,13 +55,11 @@ from baristaos.json_store import dumps_compact
 from baristaos.reference_shots import ReferenceSaveError, ReferenceShots
 from baristaos.reference_shots import _parse as _parse_references
 from baristaos.shot_history import (
-    _EDIT_FIELDS,
     ShotHistory,
     ShotPendingError,
     ShotReadError,
     ShotSaveError,
     _bag_id,
-    _clean_details,
     _empty_usage,
     _local_day,
     _memory_from_disk,
@@ -71,6 +69,7 @@ from baristaos.shot_history import (
     _retired_from_disk,
     _shift_stamp,
     _shot_from_disk,
+    clean_edit,
 )
 from baristaos.state_home import expand_state_path
 from baristaos.volume_guard import shot_volume_suspect
@@ -1277,10 +1276,7 @@ class SqliteShotHistory(ShotHistory):
         The curve is read first, for the reply: if it cannot be read, nothing
         is changed and :class:`ShotReadError` is raised.
         """
-        unknown = sorted(set(fields) - set(_EDIT_FIELDS))
-        if unknown:
-            raise ValueError("unknown fields: " + ", ".join(unknown))
-        cleaned = _clean_details(fields)
+        cleaned = clean_edit(fields)
         with self._lock:
             if shot_id not in self._index:
                 return None

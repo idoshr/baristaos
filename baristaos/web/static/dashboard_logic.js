@@ -1721,19 +1721,26 @@
   // ones, each newest first (the API's order). An archived bag stays a
   // choice, so a shot can go back to the bag it was made with. The bag the
   // shot names stays one even when the list lacks it, so the form shows
-  // the shot as it is. Values are strings, as a select's are.
+  // the shot as it is. Values are strings, as a select's are. A bag number
+  // too large for the browser to hold exactly is shown but disabled: two
+  // such numbers can read as one, and picking it could name another bag.
   function shotBagChoices(bags, currentId) {
     const list = (Array.isArray(bags) ? bags : []).filter(isBag);
     const choices = [{ value: "", label: "No bag" }];
+    function choice(id, label) {
+      const item = { value: String(id), label: label };
+      if (!Number.isSafeInteger(id)) item.disabled = true;
+      return item;
+    }
     list
       .filter(function (bag) { return !bag.archived; })
       .concat(list.filter(function (bag) { return bag.archived; }))
       .forEach(function (bag) {
-        choices.push({ value: String(bag.id), label: shotBagLabel(bag, list) });
+        choices.push(choice(bag.id, shotBagLabel(bag, list)));
       });
     const known = list.some(function (bag) { return bag.id === currentId; });
     if (typeof currentId === "number" && !known) {
-      choices.push({ value: String(currentId), label: "Bag " + currentId + " (not in the list)" });
+      choices.push(choice(currentId, "Bag " + currentId + " (not in the list)"));
     }
     return choices;
   }
@@ -1742,11 +1749,13 @@
   // undefined when it is the bag the shot already names (send nothing),
   // null for no bag, else the bag's id. A bag picked by hand (byHand) is
   // sent even when it is the one the form opened on: another phone may
-  // have moved the shot since, and picking that bag moves it back.
+  // have moved the shot since, and picking that bag moves it back. A bag
+  // number the browser cannot hold exactly is never sent (see
+  // shotBagChoices).
   function shotBagChange(currentId, value, byHand) {
     const current = typeof currentId === "number" ? currentId : null;
     const picked = value === "" || value == null ? null : Number(value);
-    if (picked !== null && !(Number.isInteger(picked) && picked >= 1)) return undefined;
+    if (picked !== null && !(Number.isSafeInteger(picked) && picked >= 1)) return undefined;
     return picked === current && byHand !== true ? undefined : picked;
   }
 

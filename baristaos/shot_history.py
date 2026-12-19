@@ -249,6 +249,19 @@ def clean_bag_id(value) -> Optional[int]:
     return value
 
 
+def clean_edit(fields: dict) -> dict:
+    """An edit to a saved shot, checked whole before anything is looked up.
+
+    ``ValueError`` for a field that is unknown or holds a bad value, so a
+    malformed edit is refused the same way whether or not the shot or the
+    bag it names exists.
+    """
+    unknown = sorted(set(fields) - set(_EDIT_FIELDS))
+    if unknown:
+        raise ValueError("unknown fields: " + ", ".join(unknown))
+    return _clean_details(fields)
+
+
 def _empty_usage() -> dict:
     return {"dosed_g": 0.0, "dosed_shots": 0, "undosed_shots": 0, "recent_doses": []}
 
@@ -1239,10 +1252,7 @@ class ShotHistory:
         ``bean_bag_id`` moves the shot, and its dose, to that bag; ``None``
         unlinks it. Only the id is checked here, not that a bag has it.
         """
-        unknown = sorted(set(fields) - set(_EDIT_FIELDS))
-        if unknown:
-            raise ValueError("unknown fields: " + ", ".join(unknown))
-        cleaned = _clean_details(fields)
+        cleaned = clean_edit(fields)
         with self._lock:
             shot = next((item for item in self._shots if item["id"] == shot_id), None)
             if shot is None:

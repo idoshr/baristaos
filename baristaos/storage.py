@@ -34,7 +34,7 @@ from typing import Callable, Mapping, Optional
 from baristaos.bean_bags import BeanBags
 from baristaos.channeling_guard import ChannelingThresholds
 from baristaos.reference_shots import ReferenceShots, saved_shot_ids
-from baristaos.shot_history import ShotHistory, ShotReadError, clean_bag_id
+from baristaos.shot_history import ShotHistory, ShotReadError, clean_edit
 from baristaos.sqlite_store import (
     DATABASE_NAME,
     SIM_DATABASE_NAME,
@@ -180,17 +180,18 @@ class Stores:
 
         ``bean_bag_id`` must name a stored bag, archived or not, so a shot
         can go back to the bag it came from; ``None`` unlinks the shot. A
-        bad or unknown id raises ``ValueError`` before anything changes, but
-        an unknown shot is still None, whatever bag it names. Bags are never
-        deleted, so a bag found here is still there when the shot is saved.
-        The rest is ``ShotHistory.update``: only the fields sent change.
+        malformed edit raises ``ValueError`` before anything is looked up,
+        as the shot log does. A well-formed one for an unknown shot is None,
+        whatever bag it names; for a known shot, an unknown bag raises
+        ``ValueError`` before anything changes. Bags are never deleted, so a
+        bag found here is still there when the shot is saved. The rest is
+        ``ShotHistory.update``: only the fields sent change.
         """
-        if "bean_bag_id" in fields:
-            bag_id = clean_bag_id(fields["bean_bag_id"])
-            if bag_id is not None and not self.beans.has(bag_id):
-                if not self.shot_history.has(shot_id):
-                    return None
-                raise ValueError(f"unknown bean bag: {bag_id}")
+        bag_id = clean_edit(fields).get("bean_bag_id")
+        if bag_id is not None and not self.beans.has(bag_id):
+            if not self.shot_history.has(shot_id):
+                return None
+            raise ValueError(f"unknown bean bag: {bag_id}")
         return self.shot_history.update(shot_id, fields)
 
     def beans_payload(self) -> dict:

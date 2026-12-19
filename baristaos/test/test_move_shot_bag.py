@@ -261,6 +261,16 @@ class _MoveShotApi:
         # A malformed id is checked first, as a malformed dose is.
         self.assertEqual(self.move(99, {"bean_bag_id": True}).status_code, 400)
         self.assertEqual(self.move(99, {"dose": True}).status_code, 400)
+        # So is the rest of the edit, whatever bag it names.
+        for body in (
+            {"dose": True, "bean_bag_id": 98},
+            {"rating": 9, "bean_bag_id": 98},
+            {"colour": "red", "bean_bag_id": 98},
+            {"dose": True, "bean_bag_id": self.guji},
+        ):
+            response = self.move(99, body)
+            self.assertEqual(response.status_code, 400, body)
+            self.assertIn("error", response.get_json())
 
     def test_the_dashboard_header_is_still_required(self):
         shot_id = self.record(18.0)

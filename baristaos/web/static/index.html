@@ -3742,21 +3742,8 @@ function paintShot(detail, shot, reference) {
     row.append(value);
     details.append(row);
   });
-  const bagText = typeof DashboardLogic.shotBagText === 'function'
-    ? DashboardLogic.shotBagText(shot, beanState ? beanState.bags : null)
-    : '';
-  if (bagText) {
-    const row = document.createElement('p');
-    row.className = 'shot-detail';
-    const label = document.createElement('span');
-    label.className = 'shot-detail-label';
-    label.textContent = 'Bag';
-    const value = document.createElement('span');
-    value.className = 'shot-detail-value';
-    value.textContent = bagText;
-    row.append(label, value);
-    details.append(row);
-  }
+  const bagRow = shotBagRow(shot);
+  if (bagRow) details.append(bagRow);
   const edit = document.createElement('button');
   edit.type = 'button';
   edit.className = 'shot-edit';
@@ -3779,6 +3766,46 @@ function paintShot(detail, shot, reference) {
   bindShotShare(shot);
 }
 
+// The shot's Bag row, once the bags have been read: null before then.
+function shotBagRow(shot) {
+  const bagText = typeof DashboardLogic.shotBagText === 'function'
+    ? DashboardLogic.shotBagText(shot, beanState ? beanState.bags : null)
+    : '';
+  if (!bagText) return null;
+  const row = document.createElement('p');
+  row.className = 'shot-detail shot-bag';
+  const label = document.createElement('span');
+  label.className = 'shot-detail-label';
+  label.textContent = 'Bag';
+  const value = document.createElement('span');
+  value.className = 'shot-detail-value';
+  value.textContent = bagText;
+  row.append(label, value);
+  return row;
+}
+
+// The bags were read, or changed: the open shot's details name its bag as
+// the list has it now, and a form opened before the list came gets the
+// picker. Nothing else is repainted, so a draft keeps what was typed.
+function paintShotBag() {
+  const sheet = document.getElementById('shot-sheet');
+  if (!sheet || sheet.hidden) return;
+  const form = sheet.querySelector('.shot-form');
+  if (form) {
+    const addBag = shotFormBags.get(form);
+    if (addBag && !form.elements.bean_bag_id) addBag();
+    return;
+  }
+  const details = sheet.querySelector('.shot-details');
+  const shot = shotCache.get(Number(sheet.dataset.shotId));
+  if (!details || !shot) return;
+  const row = shotBagRow(shot);
+  const old = details.querySelector('.shot-bag');
+  if (old && row) old.replaceWith(row);
+  else if (old) old.remove();
+  else if (row) details.querySelector('.shot-actions').before(row);
+}
+
 function shotField(labelText, name, type, value, attrs) {
   const label = document.createElement('label');
   label.className = 'shot-field' + (attrs.wide ? ' wide' : '');
@@ -3794,6 +3821,14 @@ function shotField(labelText, name, type, value, attrs) {
   label.append(span, input);
   return label;
 }
+
+// A bag id as the picker's value: '' for no bag.
+function shotBagValue(id) {
+  return typeof id === 'number' ? String(id) : '';
+}
+
+// Each open form's picker, for paintShotBag to add once the bags are read.
+const shotFormBags = new WeakMap();
 
 // The bag the shot counts against, once the bags have been read. Moving
 // the shot moves its dose to the bag picked. Archived bags are listed too:
@@ -3813,6 +3848,7 @@ function shotBagField(shot) {
     const option = document.createElement('option');
     option.value = choice.value;
     option.textContent = choice.label;
+    option.disabled = choice.disabled === true;
     select.append(option);
   });
   select.value = current === null ? '' : String(current);
@@ -3832,35 +3868,46 @@ function openShotForm(detail, shot) {
     event.preventDefault();
     saveShotDetails(detail, shot, form);
   });
+  const beanField = shotField('Bean', 'bean', 'text', defaults.bean, { maxlength: '40' });
   form.append(
     shotField('Dose (g)', 'dose', 'number', defaults.dose, {
       inputmode: 'decimal', step: '0.1', min: '0.1', max: '100',
     }),
-    shotField('Bean', 'bean', 'text', defaults.bean, { maxlength: '40' }),
+    beanField,
   );
-  const bagField = shotBagField(shot);
-  if (bagField) {
-    form.append(bagField);
+  // A bean the form filled in from the bag follows the bag picked, so
+  // the shot is not saved under the old bag's name. No bag clears it: the
+  // active bag's name or the last bean would name a bag the shot is not
+  // on. A bean the shot has, or one typed here, is left as it is. The bean
+  // filled in, and the bag it is for, stay on the form: Save leaves that
+  // bean out if the shot is on another bag by then.
+  const ownBean = typeof shot.bean === 'string' && shot.bean.trim() !== '';
+  form.dataset.filled = defaults.bean;
+  form.dataset.filledFor = shotBagValue(shot.bean_bag_id);
+  // The picker, now or, if the bags have not been read yet, once they are
+  // (see paintShotBag).
+  const addBag = () => {
+    const bagField = shotBagField(shot);
+    if (!bagField) return;
+    beanField.after(bagField);
     const select = bagField.querySelector('select');
-    const ownBean = typeof shot.bean === 'string' && shot.bean.trim() !== '';
-    let filled = defaults.bean;
-    // A bean the form filled in from the bag follows the bag picked, so
-    // the shot is not saved under the old bag's name. No bag clears it: the
-    // active bag's name or the last bean would name a bag the shot is not
-    // on. A bean the shot has, or one typed here, is left as it is.
     select.addEventListener('change', () => {
       // Picked by hand: Save sends it, even as the bag the form opened on.
       form.dataset.bagPicked = '1';
       const bean = form.elements.bean;
-      if (ownBean || bean.value !== filled) return;
+      if (ownBean || bean.value !== form.dataset.filled) return;
       const picked = select.value === '' ? null : Number(select.value);
-      filled = picked === null ? '' : DashboardLogic.shotFormDefaults(
+      const filled = picked === null ? '' : DashboardLogic.shotFormDefaults(
         Object.assign({}, shot, { bean_bag_id: picked }),
         shotMemory, { active: activeBag, names: beanNames }, references
       ).bean;
+      form.dataset.filled = filled;
+      form.dataset.filledFor = select.value;
       bean.value = filled;
     });
-  }
+  };
+  addBag();
+  shotFormBags.set(form, addBag);
   form.append(
     shotField('Grind', 'grind', 'text', defaults.grind, { maxlength: '40' }),
     shotField('Note', 'note', 'text', defaults.note, { maxlength: '200', wide: true }),
@@ -3921,6 +3968,14 @@ function cancelShotForm(form, details, shot) {
   showShot(shot.id, false);
 }
 
+// A saved shot as the list of shots has it, for a save to tell whether a
+// poll saw the shot change while it was out. Empty when it is not listed.
+function shotListKey(id) {
+  const listed = historyShots.find(item => item.id === id);
+  if (!listed) return '';
+  return JSON.stringify([shotFormSig(listed), shotBagValue(listed.bean_bag_id)]);
+}
+
 async function saveShotDetails(detail, shot, form) {
   const doseRaw = form.elements.dose.value.trim();
   const ratingRaw = form.querySelector('.shot-rating').dataset.rating;
@@ -3952,6 +4007,18 @@ async function saveShotDetails(detail, shot, form) {
     const moved = DashboardLogic.shotBagChange(shot.bean_bag_id, bagSelect.value, byHand);
     if (moved !== undefined) body.bean_bag_id = moved;
   }
+  // A bean the form filled in for one bag is left out when the shot will
+  // be on another: another phone moved it while the form was open, and the
+  // picker was left alone. The bean would name the old bag.
+  if (!hadBean && bean === form.dataset.filled) {
+    const listed = historyShots.find(item => item.id === shot.id);
+    const onBag = 'bean_bag_id' in body ? body.bean_bag_id
+      : listed ? listed.bean_bag_id : shot.bean_bag_id;
+    if (shotBagValue(onBag) !== form.dataset.filledFor) delete body.bean;
+  }
+  // The shot as the list has it now. If a poll shows it changed by the
+  // time the answer comes, the answer may be the older of the two.
+  const sentOn = shotListKey(shot.id);
   // A move changes two bags' amounts. As for a write to the bags, a bag
   // list read that started before it is not applied after it.
   const moving = 'bean_bag_id' in body;
@@ -3981,16 +4048,21 @@ async function saveShotDetails(detail, shot, form) {
       return;
     }
     const saved = await res.json();
-    shotCache.set(saved.id, saved);
-    const index = historyShots.findIndex(item => item.id === saved.id);
-    if (index >= 0) {
-      const merged = Object.assign({}, historyShots[index], saved);
-      // A cleared detail, or the bag of an unlinked shot, is left off the
-      // saved shot. Drop it from the list's copy too.
-      ['dose', 'bean', 'grind', 'note', 'rating', 'bean_bag_id'].forEach(key => {
-        if (!(key in saved)) delete merged[key];
-      });
-      historyShots[index] = merged;
+    if (shotListKey(saved.id) !== sentOn) {
+      // Not painted over what the poll showed: the shot is read again.
+      shotCache.delete(saved.id);
+    } else {
+      shotCache.set(saved.id, saved);
+      const index = historyShots.findIndex(item => item.id === saved.id);
+      if (index >= 0) {
+        const merged = Object.assign({}, historyShots[index], saved);
+        // A cleared detail, or the bag of an unlinked shot, is left off the
+        // saved shot. Drop it from the list's copy too.
+        ['dose', 'bean', 'grind', 'note', 'rating', 'bean_bag_id'].forEach(key => {
+          if (!(key in saved)) delete merged[key];
+        });
+        historyShots[index] = merged;
+      }
     }
     if (typeof saved.dose === 'number') shotMemory.last_dose = saved.dose;
     if (typeof saved.bean === 'string' && saved.bean) shotMemory.last_bean = saved.bean;
@@ -5317,8 +5389,10 @@ const BEAN_RETRY_MS = 10000;
 let beanWriteEpoch = 0;
 let beanWrites = 0;
 // Counts list reads as they start. A write's answer is not painted over a
-// read that started after the write ended: that read can be newer.
+// read that started after the write ended: that read can be newer. Nor is
+// a read's answer painted over one from a read that started after it.
 let beanReadSeq = 0;
+let beanAppliedSeq = 0;
 let beanFormOpen = false;
 let showArchivedBags = false;
 
@@ -5359,6 +5433,7 @@ function renderBeans(block, shotRunning) {
 async function loadBeans() {
   const epoch = beanWriteEpoch;
   beanReadSeq += 1;
+  const seq = beanReadSeq;
   // Wanted, and unread until an answer is applied: see beansRead.
   beansRead = false;
   beanReads += 1;
@@ -5366,7 +5441,11 @@ async function loadBeans() {
     const res = await fetch('/api/beans', { cache: 'no-store' });
     if (!res.ok) throw new Error(`beans ${res.status}`);
     const state = await res.json();
-    if (epoch === beanWriteEpoch && !beanWrites) applyBeanState(state);
+    // A newer read already applied leaves the list read: this one is older.
+    if (epoch === beanWriteEpoch && !beanWrites && seq > beanAppliedSeq &&
+        applyBeanState(state)) {
+      beanAppliedSeq = seq;
+    }
   } catch (err) {
     beansRead = false;
     beanReadFailedAt = Date.now();
@@ -5375,8 +5454,9 @@ async function loadBeans() {
   }
 }
 
+// True once the list is painted.
 function applyBeanState(state) {
-  if (!state || !Array.isArray(state.bags)) return;
+  if (!state || !Array.isArray(state.bags)) return false;
   beansRead = true;
   beanState = state;
   if (typeof DashboardLogic.bagNames === 'function') {
@@ -5384,6 +5464,8 @@ function applyBeanState(state) {
   }
   if (typeof state.low_shots === 'number') lowShots = state.low_shots;
   paintBeanSettings();
+  paintShotBag();
+  return true;
 }
 
 // One write to the bags. The answer is every bag, painted at once, and

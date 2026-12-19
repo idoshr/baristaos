@@ -3233,6 +3233,7 @@ let shotMemory = {};
 let selectedShotId = null;
 const shotCache = new Map();
 let shotLoadToken = 0;
+let shotRetryTimer = null;
 // Reference shot per bean, from shots.references on every status poll.
 // A server that does not send it leaves this empty: no overlay anywhere.
 const NO_REFERENCES = { beans: {}, default: null, live_overlay: true };
@@ -3383,12 +3384,16 @@ const REFERENCE_WAIT_MS = 300;
 
 // keepEdits: a background repaint. Details opened for editing while the
 // shot or its reference loads stay open.
-async function showShot(id, scroll, { keepEdits = false } = {}) {
+// failures: how many reads of this shot in a row have failed (retries only).
+async function showShot(id, scroll, { keepEdits = false, failures = 0 } = {}) {
   const detail = document.getElementById('shot-sheet');
   if (!detail) return;
   detail.hidden = false;
   detail.className = 'history-detail';
   const token = ++shotLoadToken;
+  // This read replaces any retry still waiting.
+  clearTimeout(shotRetryTimer);
+  shotRetryTimer = null;
   const cached = shotCache.get(id);
   const compareId = cached
     ? DashboardLogic.shotReference(cached, references).compareId
@@ -3398,8 +3403,10 @@ async function showShot(id, scroll, { keepEdits = false } = {}) {
     if (scroll) revealShot(detail);
     return;
   }
-  // A repaint of the shot already open keeps it up while the reference loads.
-  if (detail.dataset.shotId !== String(id)) {
+  // A repaint of the shot already open keeps it up while the reference loads,
+  // and when the read fails.
+  const shown = detail.dataset.shotId === String(id);
+  if (!shown) {
     delete detail.dataset.shotId;
     detail.innerHTML = '<div class="history-meta">Reading the curve…</div>';
     if (scroll) revealShot(detail);
@@ -3424,12 +3431,30 @@ async function showShot(id, scroll, { keepEdits = false } = {}) {
     }
   } catch (err) {
     if (token !== shotLoadToken || selectedShotId !== id) return;
-    // A failed background repaint leaves details opened for editing alone,
-    // as a successful one does. The shot can be read again; a draft can't.
-    if (keepEdits && detail.querySelector('.shot-form')) return;
+    // A failed repaint of the shot on screen leaves it there, details opened
+    // for editing included, and reads it again later. The shot can be read
+    // again; a draft can't. The error is only for a shot with nothing shown.
+    if (shown) {
+      retryShot(id, failures + 1);
+      return;
+    }
     delete detail.dataset.shotId;
     detail.innerHTML = '<div class="history-meta">Couldn\'t load this shot. Tap to try again.</div>';
   }
+}
+
+// A failed read of the shot on screen is tried again after a pause that
+// doubles each time, up to 30 s, until it reads or the shot is left. The
+// retry is a background repaint: details opened while it waits stay open.
+// A shot that has left the history leaves the selection at the next poll,
+// which ends its retries.
+function retryShot(id, failures) {
+  clearTimeout(shotRetryTimer);
+  shotRetryTimer = setTimeout(() => {
+    shotRetryTimer = null;
+    if (selectedShotId !== id) return;
+    showShot(id, false, { keepEdits: true, failures: failures });
+  }, Math.min(30000, 2000 * 2 ** (failures - 1)));
 }
 
 function revealShot(detail) {

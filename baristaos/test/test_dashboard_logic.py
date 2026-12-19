@@ -2257,11 +2257,13 @@ class TestReferenceShot:
             "if (keepEdits && detail.querySelector('.shot-form')) return;"
             in show[show.index("await Promise.race") : first]
         )
-        # A failed background repaint leaves the open details alone too.
+        # A failed repaint of the shot on screen leaves the open details
+        # alone too, and reads the shot again (#163).
         failed = show[show.index("} catch (err) {") :]
-        assert failed.index(
-            "if (keepEdits && detail.querySelector('.shot-form')) return;"
-        ) < failed.index("Couldn\\'t load this shot.")
+        assert failed.index("if (shown) {") < failed.index("Couldn\\'t load this shot.")
+        assert failed.index("retryShot(id, failures + 1);") < failed.index(
+            "Couldn\\'t load this shot."
+        )
         assert (
             "cancel.addEventListener('click', () => showShot(shot.id, false));" in page
         )
@@ -2423,6 +2425,427 @@ class TestChannelingChip:
         mark = page[page.index("  .curve .channeling-mark {") :]
         mark = mark[: mark.index("}")]
         assert "stroke-dasharray" in mark
+
+
+PAGE = Path(__file__).resolve().parents[1] / "web" / "static" / "index.html"
+
+# The page's own history and shot detail code, run in node against a
+# stand-in sheet, fetch and timers. Only the painting of a detail is
+# stubbed: a painted sheet reads "painted <id> <grind>".
+SHEET_FUNCTIONS = (
+    "renderRecent",
+    "dropStaleFlags",
+    "applyReferences",
+    "loadShot",
+    "referenceShotFor",
+    "toggleShot",
+    "showShot",
+    "retryShot",
+)
+
+SHEET_HARNESS = r"""
+const DashboardLogic = require(/*LOGIC*/);
+const out = {};
+(async () => {
+  // Every change to the sheet's HTML, in order.
+  const writes = [];
+  function element(id) {
+    let html = '';
+    return {
+      id: id, hidden: false, className: '', dataset: {}, textContent: '',
+      formOpen: false,
+      get innerHTML() { return html; },
+      set innerHTML(value) {
+        html = value;
+        this.formOpen = false;
+        if (id === 'shot-sheet') writes.push(value);
+      },
+      querySelector(selector) {
+        return selector === '.shot-form' && this.formOpen ? {} : null;
+      },
+    };
+  }
+  const elements = {};
+  const document = {
+    getElementById: id => elements[id] || (elements[id] = element(id)),
+    querySelector: selector => (selector === '#shot-sheet .shot-form'
+      ? document.getElementById('shot-sheet').querySelector('.shot-form')
+      : null),
+  };
+  const sheet = document.getElementById('shot-sheet');
+  function paintShot(detail, shot) {
+    detail.dataset.shotId = String(shot.id);
+    detail.innerHTML = `painted ${shot.id} ${shot.grind}`;
+  }
+  const reveals = [];
+  function revealShot(detail) { reveals.push(detail.innerHTML); }
+  function paintHistoryNote() {}
+  function paintRecentTiles() {}
+  function paintHistoryList() {}
+  function paintLiveRefSwitch() {}
+  function bindShotShare() {}
+
+  // Each read of /api/shots/<id> asks `serve` for its answer.
+  const reads = [];
+  let serve = () => offline();
+  async function fetch(url) {
+    reads.push(url);
+    const answer = await serve(url);
+    if (answer instanceof Error) throw answer;
+    return { ok: answer.ok, status: answer.status, json: async () => answer.body };
+  }
+  const answer = body => ({ ok: true, status: 200, body: body });
+  const offline = () => new TypeError('Failed to fetch');
+  const broken = () => ({ ok: false, status: 500, body: null });
+
+  // Timers run only when a scenario runs them.
+  let timers = [];
+  let timerSeq = 0;
+  function setTimeout(fn, ms) {
+    timerSeq += 1;
+    timers.push({ id: timerSeq, fn: fn, ms: ms });
+    return timerSeq;
+  }
+  function clearTimeout(id) { timers = timers.filter(timer => timer.id !== id); }
+  const settle = async () => {
+    for (let i = 0; i < 20; i += 1) await new Promise(resolve => setImmediate(resolve));
+  };
+  // Retries waiting, by delay. The short wait for a reference is not one.
+  const retries = () => timers
+    .filter(timer => timer.ms !== REFERENCE_WAIT_MS).map(timer => timer.ms);
+  async function runRetries() {
+    const due = timers.filter(timer => timer.ms !== REFERENCE_WAIT_MS);
+    timers = timers.filter(timer => timer.ms === REFERENCE_WAIT_MS);
+    due.forEach(timer => timer.fn());
+    await settle();
+  }
+
+  let pullsSig = '';
+  let shotMemory = {};
+  let historySig = '';
+  let flagsSig = '';
+  let historyShots = [];
+  let selectedShotId = null;
+  const shotCache = new Map();
+  let shotLoadToken = 0;
+  let shotRetryTimer = null;
+  const NO_REFERENCES = { beans: {}, default: null, live_overlay: true };
+  let references = NO_REFERENCES;
+  let referencesSig = JSON.stringify(NO_REFERENCES);
+  const REFERENCE_WAIT_MS = 300;
+
+  /*PAGE*/
+
+  const summary = fields => Object.assign({
+    id: 5, started_at: '2026-12-18T08:00:00', seconds: 27, ml: 36, dose: 18,
+    bean: 'Kenya', grind: '12', note: '', rating: null,
+    possible_channeling: false, channeling_at: null,
+  }, fields);
+  const full = fields => Object.assign(summary(fields), { samples: [] });
+  const poll = (recent, refs) => renderRecent({
+    recent: recent, count: recent.length, references: refs,
+  });
+  // Shot 5 open and painted from a good read.
+  async function openShot() {
+    poll([summary({})]);
+    serve = () => answer(full({}));
+    toggleShot(5);
+    await settle();
+    writes.length = 0;
+    reads.length = 0;
+    reveals.length = 0;
+  }
+
+  /*SCENARIO*/
+})().then(
+  () => process.stdout.write(JSON.stringify(out)),
+  error => { console.error(error); process.exit(1); },
+);
+"""
+
+READING = '<div class="history-meta">Reading the curve…</div>'
+LOAD_ERROR = (
+    '<div class="history-meta">Couldn\'t load this shot. Tap to try again.</div>'
+)
+
+
+def _page_function(page, name):
+    for head in ("\nasync function %s(" % name, "\nfunction %s(" % name):
+        start = page.find(head)
+        if start >= 0:
+            return page[start + 1 : page.index("\n}\n", start) + 2]
+    raise AssertionError("index.html has no function %s" % name)
+
+
+def run_sheet(scenario):
+    """Run `scenario` against the page's history code; return its `out`."""
+    page = PAGE.read_text(encoding="utf-8")
+    code = "\n".join(_page_function(page, name) for name in SHEET_FUNCTIONS)
+    script = (
+        SHEET_HARNESS.replace("/*SCENARIO*/", scenario)
+        .replace("/*LOGIC*/", json.dumps(str(LOGIC)))
+        .replace("/*PAGE*/", code)
+    )
+    result = subprocess.run(
+        ["node", "-e", script],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    return json.loads(result.stdout)
+
+
+class TestShotDetailRefresh:
+    """Issue 163: a failed background refresh keeps the readable detail."""
+
+    page = PAGE.read_text(encoding="utf-8")
+
+    def test_the_harness_matches_the_page(self):
+        page = self.page
+        assert "const REFERENCE_WAIT_MS = 300;" in page
+        assert "let shotLoadToken = 0;\nlet shotRetryTimer = null;\n" in page
+        assert "if (selectedShotId != null) showShot(selectedShotId, false);" in page
+        assert "showShot(selectedShotId, false, { keepEdits: true });" in page
+        assert "if (selectedShotId != null) showShot(selectedShotId, true);" in page
+
+    def test_opening_a_shot_from_the_list_paints_it(self):
+        out = run_sheet(
+            """
+          poll([summary({})]);
+          serve = () => answer(full({}));
+          toggleShot(5);
+          out.reading = sheet.innerHTML;
+          await settle();
+          out.sheet = sheet.innerHTML;
+          out.writes = writes;
+          out.reads = reads;
+          out.reveals = reveals;
+          out.retries = retries();
+        """
+        )
+        assert out["reading"] == READING
+        assert out["sheet"] == "painted 5 12"
+        assert out["writes"] == [READING, "painted 5 12"]
+        assert out["reads"] == ["/api/shots/5"]
+        assert out["reveals"][-1] == "painted 5 12"
+        assert out["retries"] == []
+
+    def test_a_failed_refresh_from_the_history_change_keeps_the_detail(self):
+        # A clock step re-stamps the shot: the history moved and the cached
+        # read is dropped, so the open shot is read again, and that fails.
+        out = run_sheet(
+            """
+          await openShot();
+          serve = () => offline();
+          poll([summary({ started_at: '2026-12-18T08:00:05' })]);
+          await settle();
+          out.reads = reads;
+          out.sheet = sheet.innerHTML;
+          out.shotId = sheet.dataset.shotId ?? null;
+          out.hidden = sheet.hidden;
+          out.writes = writes;
+          out.retries = retries();
+        """
+        )
+        assert out["reads"] == ["/api/shots/5"]
+        assert out["sheet"] == "painted 5 12"
+        assert out["shotId"] == "5"
+        assert out["hidden"] is False
+        assert out["writes"] == []
+        assert out["retries"] == [2000]
+
+    @pytest.mark.parametrize("change", ["flag", "reference"])
+    def test_a_failed_refresh_from_the_references_change_keeps_the_detail(self, change):
+        # The background repaint with keepEdits: a channeling flag that
+        # changed drops the cached read; a reference saved under another
+        # bean does the same before the poll brings the new references.
+        trigger = {
+            "flag": "poll([summary({ possible_channeling: true, channeling_at: 18.3 })]);",
+            "reference": (
+                "shotCache.delete(5);"
+                "poll([summary({})], { beans: { kenya: 9 }, default: null });"
+            ),
+        }[change]
+        out = run_sheet(
+            """
+          await openShot();
+          serve = () => broken();
+          %s
+          await settle();
+          out.reads = reads;
+          out.sheet = sheet.innerHTML;
+          out.writes = writes;
+          out.retries = retries();
+        """
+            % trigger
+        )
+        assert out["reads"] == ["/api/shots/5"]
+        assert out["sheet"] == "painted 5 12"
+        assert out["writes"] == []
+        assert out["retries"] == [2000]
+
+    def test_the_retry_reads_the_shot_again_without_clearing_it(self):
+        out = run_sheet(
+            """
+          await openShot();
+          serve = () => offline();
+          poll([summary({ started_at: '2026-12-18T08:00:05' })]);
+          await settle();
+          // Still failing: the detail stays and the pause doubles, to 30 s.
+          out.waits = [retries()];
+          for (let i = 0; i < 5; i += 1) {
+            await runRetries();
+            out.waits.push(retries());
+          }
+          out.failing = { sheet: sheet.innerHTML, writes: writes.slice() };
+          out.readsWhileFailing = reads.length;
+          // It reads: the new detail replaces the old in one paint.
+          serve = () => answer(full({ started_at: '2026-12-18T08:00:05', grind: '11' }));
+          await runRetries();
+          out.sheet = sheet.innerHTML;
+          out.writes = writes;
+          out.reads = reads.length;
+          out.retries = retries();
+          out.reveals = reveals.length;
+        """
+        )
+        assert out["waits"] == [[2000], [4000], [8000], [16000], [30000], [30000]]
+        assert out["failing"] == {"sheet": "painted 5 12", "writes": []}
+        assert out["readsWhileFailing"] == 6
+        assert out["sheet"] == "painted 5 11"
+        assert out["writes"] == ["painted 5 11"]
+        assert READING not in out["writes"]
+        assert LOAD_ERROR not in out["writes"]
+        assert out["reads"] == 7
+        assert out["retries"] == []
+        # A background read never scrolls the page.
+        assert out["reveals"] == 0
+
+    def test_leaving_the_shot_ends_the_retries(self):
+        closed = run_sheet(
+            """
+          await openShot();
+          serve = () => offline();
+          poll([summary({ started_at: '2026-12-18T08:00:05' })]);
+          await settle();
+          out.waiting = retries();
+          toggleShot(5);
+          await runRetries();
+          out.reads = reads;
+          out.retries = retries();
+        """
+        )
+        # Closed while a retry waits: the retry reads nothing.
+        assert closed == {
+            "waiting": [2000],
+            "reads": ["/api/shots/5"],
+            "retries": [],
+        }
+        other = run_sheet(
+            """
+          await openShot();
+          serve = () => offline();
+          poll([summary({ started_at: '2026-12-18T08:00:05' }), summary({ id: 6 })]);
+          await settle();
+          out.waiting = retries();
+          serve = () => answer(full({ id: 6 }));
+          toggleShot(6);
+          out.afterOpen = retries();
+          await settle();
+          await runRetries();
+          out.sheet = sheet.innerHTML;
+          out.reads = reads;
+        """
+        )
+        # Another shot opened while a retry waits replaces it.
+        assert other == {
+            "waiting": [2000],
+            "afterOpen": [],
+            "sheet": "painted 6 12",
+            "reads": ["/api/shots/5", "/api/shots/6"],
+        }
+
+    def test_an_open_form_is_not_replaced_by_the_error(self):
+        out = run_sheet(
+            """
+          await openShot();
+          // Details opened while the background repaint reads the shot.
+          let fail;
+          serve = () => new Promise(resolve => { fail = () => resolve(offline()); });
+          poll([summary({ possible_channeling: true, channeling_at: 18.3 })]);
+          await settle();
+          sheet.formOpen = true;
+          fail();
+          await settle();
+          out.keepEdits = {
+            form: sheet.formOpen, writes: writes.slice(), retries: retries(),
+          };
+          // The retry reads the shot but leaves the form for Save or Cancel.
+          serve = () => answer(full({ possible_channeling: true, channeling_at: 18.3 }));
+          await runRetries();
+          out.retried = {
+            form: sheet.formOpen, writes: writes.slice(), retries: retries(),
+            cached: shotCache.has(5),
+          };
+
+          // The history-change repaint is not keepEdits; a failed one still
+          // leaves a form that was open before it started.
+          serve = () => offline();
+          poll([summary({
+            possible_channeling: true, channeling_at: 18.3,
+            started_at: '2026-12-18T08:00:05',
+          })]);
+          await settle();
+          out.history = {
+            form: sheet.formOpen, writes: writes.slice(), retries: retries(),
+          };
+        """
+        )
+        assert out["keepEdits"] == {"form": True, "writes": [], "retries": [2000]}
+        assert out["retried"] == {
+            "form": True,
+            "writes": [],
+            "retries": [],
+            "cached": True,
+        }
+        assert out["history"] == {"form": True, "writes": [], "retries": [2000]}
+
+    def test_a_shot_never_shown_still_gets_the_load_error(self):
+        out = run_sheet(
+            """
+          poll([summary({}), summary({ id: 6 })]);
+          serve = () => offline();
+          toggleShot(5);
+          await settle();
+          out.first = {
+            writes: writes.slice(), shotId: sheet.dataset.shotId ?? null, retries: retries(),
+          };
+
+          // Shot 5 painted, then shot 6 is opened and its read fails: there
+          // is nothing of shot 6 to keep, so the error shows.
+          toggleShot(5);
+          serve = () => answer(full({}));
+          toggleShot(5);
+          await settle();
+          writes.length = 0;
+          serve = () => broken();
+          toggleShot(6);
+          await settle();
+          out.other = {
+            writes: writes.slice(), shotId: sheet.dataset.shotId ?? null, retries: retries(),
+          };
+        """
+        )
+        assert out["first"] == {
+            "writes": [READING, LOAD_ERROR],
+            "shotId": None,
+            "retries": [],
+        }
+        assert out["other"] == {
+            "writes": [READING, LOAD_ERROR],
+            "shotId": None,
+            "retries": [],
+        }
 
 
 def call_in_zone(expression, zone):

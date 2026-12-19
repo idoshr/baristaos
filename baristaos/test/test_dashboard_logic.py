@@ -2940,15 +2940,34 @@ class TestVisualizerOutcome:
     def test_over_plain_http_settings_says_how_to_get_a_private_link(self):
         text = call("logic.visualizerPrivateLinkText('192.168.1.50', '8080')")
         assert text["command"] == "ssh -L 8080:localhost:8080 <user>@192.168.1.50"
-        assert "http://localhost:8080." in text["detail"]
+        # The steps: tunnel from a computer, open it there, save it there.
+        assert "From a computer, open a tunnel with the line below" in text["detail"]
+        assert (
+            "go to http://localhost:8080 and save the account in Settings there."
+            in text["detail"]
+        )
         assert "off the Wi-Fi" in text["detail"]
-        assert "HTTPS" in text["detail"]
+        assert "HTTPS or from the Pi itself" in text["detail"]
+        # A phone reading this learns it shares shots once a computer saved it.
+        assert "a phone too, can share shots with it." in text["detail"]
+        assert "pull" not in text["detail"].lower()
+        # A proxy on the page's port would mark the tunnel as plain HTTP and
+        # refuse the save, so the text says to tunnel to the dashboard. The
+        # page can't tell a proxy from the dashboard, so 8080 says so too: a
+        # proxy can sit there when WEB_PORT moved the dashboard.
+        assert (
+            "save the account in Settings there. If a proxy on the Pi serves this "
+            "page, change localhost:8080 in the line to the dashboard's own port "
+            "(WEB_PORT, 8080 by default). Once it is saved" in text["detail"]
+        )
         # Port 80 needs root on the computer, so the tunnel ends on 8080.
         text = call("logic.visualizerPrivateLinkText('raspberrypi.local', '')")
         assert text["command"] == "ssh -L 8080:localhost:80 <user>@raspberrypi.local"
-        assert "http://localhost:8080." in text["detail"]
+        assert "http://localhost:8080 and save" in text["detail"]
+        assert "change localhost:80 in the line" in text["detail"]
         text = call("logic.visualizerPrivateLinkText('[fd00::5]', '5000')")
         assert text["command"] == "ssh -L 5000:localhost:5000 <user>@fd00::5"
+        assert "change localhost:5000 in the line" in text["detail"]
         # Anything odd in the address is left out rather than repeated.
         for host in ("'a b'", "'x;rm -rf /'", "undefined", "''"):
             command = call(f"logic.visualizerPrivateLinkText({host}, '70000')")[

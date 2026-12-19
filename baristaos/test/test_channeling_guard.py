@@ -788,6 +788,21 @@ class TestConfiguration(unittest.TestCase):
         for text in ("Possible channeling", TIP):
             self.assertTrue(text in readme, f"README is missing {text}")
 
+    def test_the_readme_says_channeling_before_the_brew_level_is_not_flagged(self):
+        # The detector looks at extraction only, which starts at brew_bar,
+        # so a channel in preinfusion is not flagged. The README says so.
+        readme = (ROOT / "README.md").read_text(encoding="utf-8")
+        section = readme[readme.index("#### Possible channeling") :]
+        section = " ".join(section[: section.index("\n### ")].split())
+        brew = f"{DEFAULT_THRESHOLDS.brew_bar:g}"
+        self.assertEqual(brew, "6")
+        self.assertIn(
+            "A shot that channels before head pressure reaches "
+            f"`CHANNELING_BREW_BAR` ({brew} bar by default) is not flagged, "
+            "because extraction has not started.",
+            section,
+        )
+
     def test_main_reads_the_thresholds_into_the_shot_log(self):
         from baristaos.test.test_main_import import _NO_SENSORS, TestMainImport
 

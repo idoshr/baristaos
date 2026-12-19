@@ -1068,6 +1068,63 @@ class TestSettingsRoutes(ServerTestCase):
                 self.assertEqual(response.status_code, 403)
         self.assertFalse(self.settings_path.exists())
 
+    def test_the_readme_says_a_proxy_must_terminate_tls_or_set_the_header(self):
+        # A proxy on the Pi connects from loopback. One that forwards plain
+        # HTTP without a forwarding proto still looks private, so the README
+        # says the proxy must terminate TLS or set the header.
+        self.save_account_from(
+            {"REMOTE_ADDR": "127.0.0.1", "HTTP_X_FORWARDED_FOR": "192.168.1.20"}
+        )
+        # A tunnel that ends on a plain-HTTP proxy setting the header is
+        # marked as plain HTTP too, so the README says to tunnel past it.
+        self.http.delete("/api/visualizer", headers=HEADER)
+        refused = self.http.post(
+            "/api/visualizer",
+            json={"token": TOKEN},
+            headers=dict(HEADER, **{"X-Forwarded-Proto": "http"}),
+            environ_base={"REMOTE_ADDR": "127.0.0.1"},
+        )
+        self.assertEqual(refused.status_code, 403)
+        # Bound to one LAN address, a tunnel or proxy on the Pi connects from
+        # the Pi's LAN address, not loopback, so the README asks for the
+        # default WEB_HOST or 127.0.0.1.
+        from_lan_address = self.http.post(
+            "/api/visualizer",
+            json={"token": TOKEN},
+            headers=HEADER,
+            environ_base={"REMOTE_ADDR": "192.168.1.50"},
+        )
+        self.assertEqual(from_lan_address.status_code, 403)
+        self.assertFalse(self.settings_path.exists())
+        readme = (Path(__file__).resolve().parents[2] / "README.md").read_text(
+            encoding="utf-8"
+        )
+        section = readme[readme.index("### Share to Visualizer") :]
+        section = " ".join(section[: section.index("\n### ")].split())
+        for text in (
+            "A reverse proxy on the Pi must terminate TLS, or set "
+            "`X-Forwarded-Proto` (or `Forwarded` with `proto=`) to the scheme "
+            "the browser used.",
+            "A request whose header says it came over plain HTTP is refused.",
+            "a proxy that forwards plain HTTP without that header is taken for "
+            "a private link by mistake",
+            # The header only refuses: saving through a proxy needs HTTPS, and
+            # a tunnel has to reach the dashboard, not a plain-HTTP proxy.
+            "The header does not make plain HTTP safe",
+            "To save the account through a proxy, the proxy must serve HTTPS.",
+            "tunnel to the dashboard's own port (`WEB_PORT`, 8080 by default), "
+            "not the proxy's",
+            "so `WEB_HOST` must be the default `0.0.0.0` or `127.0.0.1`, and the "
+            "proxy's upstream `127.0.0.1`.",
+            "Settings on a phone shows the same tunnel line",
+            "ssh -L 8080:localhost:8080 <user>@raspberrypi.local",
+        ):
+            self.assertIn(text, section)
+        # The web server section must not say the header keeps it private.
+        whole = " ".join(readme.split())
+        self.assertIn("Through a proxy, save it only over HTTPS.", whole)
+        self.assertNotIn("set `X-Forwarded-Proto` for that to hold", whole)
+
     def test_the_rest_still_works_from_another_device(self):
         """Only saving sends a secret, so only saving needs a private link."""
         self.save_account()

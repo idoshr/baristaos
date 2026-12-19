@@ -3135,10 +3135,9 @@ function renderRecent(block) {
   dropStaleFlags(recent);
   // A list read already out may answer with the amounts before the move.
   // This read can be dropped too, if a write here is still out: the list
-  // stays unread, so a later poll reads it again until an answer applies.
+  // stays unread (see loadBeans), so a later poll reads it again.
   if (bagMoved) {
     beanWriteEpoch += 1;
-    beansRead = false;
     loadBeans();
   }
   if (!recent.some(shot => shot.id === selectedShotId)) {
@@ -5267,10 +5266,9 @@ let lowShots = 3;
 let beanState = null;
 let beanNames = {};
 // The last read of the list was answered and applied. Set only by an
-// answer. Cleared by a read that failed, which is tried again on a later
-// poll no more than every 10 s, and when the shot list shows another
-// phone moved a shot, which is read again on later polls until a read is
-// applied: one dropped for a write still out leaves it cleared.
+// answer. Cleared as each read starts, so a read dropped for a write still
+// out, such as a refresh after a move, is read again on later polls until
+// one applies. A read that failed is tried again no more than every 10 s.
 let beansRead = false;
 let beanReads = 0;
 let beanReadFailedAt = 0;
@@ -5319,6 +5317,8 @@ function renderBeans(block, shotRunning) {
 
 async function loadBeans() {
   const epoch = beanWriteEpoch;
+  // Wanted, and unread until an answer is applied: see beansRead.
+  beansRead = false;
   beanReads += 1;
   try {
     const res = await fetch('/api/beans', { cache: 'no-store' });
@@ -5351,6 +5351,9 @@ async function postBeans(path, body) {
   let res;
   beanWriteEpoch += 1;
   beanWrites += 1;
+  // This write moves the epoch once more as it ends. Any other move means
+  // another write here, or a shot moved on another phone, while it was out.
+  const settled = beanWriteEpoch + 1;
   try {
     res = await fetch(path, {
       method: 'POST',
@@ -5372,6 +5375,9 @@ async function postBeans(path, body) {
   }
   if (res.ok && payload) {
     applyBeanState(payload);
+    // Its answer can predate them, and would replace a newer list: read
+    // the list again after it.
+    if (beanWriteEpoch !== settled) loadBeans();
     refreshStatus().catch(() => {});
     return { ok: true };
   }

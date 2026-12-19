@@ -3053,11 +3053,10 @@ function moveSeen(bagMoved) {
         )
         assert self._run_in_node(script) == ["after the move"]
 
-    def test_a_move_refresh_dropped_for_a_write_here_is_tried_again(self):
+    def _bag_list_script(self, functions, body):
         # The page's loadBeans, applyBeanState, move refresh and renderBeans'
-        # retry check, run in node: a move saved here is still out when the
-        # shot list shows another phone's move, so that read is dropped. The
-        # save here then fails, which reads nothing of its own.
+        # retry check, with the given page functions, run in node. fetch
+        # answers only when the test resolves it.
         start = self.page.index("function renderRecent(")
         recent = self.page[start : self.page.index("\n}\n", start)]
         block = recent[recent.index("  if (bagMoved) {") :]
@@ -3066,9 +3065,10 @@ function moveSeen(bagMoved) {
         render = self.page[start : self.page.index("\n}\n", start)]
         check = render[render.index("const retry = ") + len("const retry = ") :]
         check = check[: check.index(";")]
-        script = (
+        return (
             self._page_function("async function loadBeans(")
             + self._page_function("function applyBeanState(")
+            + "".join(self._page_function(name) for name in functions)
             + """
 const BEAN_RETRY_MS = 10000;
 let beanWriteEpoch = 0;
@@ -3083,9 +3083,19 @@ const DashboardLogic = { bagNames: () => ({}) };
 const applied = [];
 function paintBeanSettings() { applied.push(beanState.amounts); }
 const answers = [];
-function fetch() { return new Promise(resolve => answers.push(resolve)); }
+function fetch(url) {
+  return new Promise(resolve => answers.push({ url: url, resolve: resolve }));
+}
 const answer = amounts => ({ ok: true, json: async () => ({ bags: [], amounts: amounts }) });
 const settle = () => new Promise(resolve => setTimeout(resolve, 0));
+function reset() {
+  beanWriteEpoch = 0;
+  beanWrites = 0;
+  beanReads = 0;
+  beansRead = true;
+  applied.length = 0;
+  answers.length = 0;
+}
 function moveSeen(bagMoved) {
 """
             + block
@@ -3094,31 +3104,103 @@ function moveSeen(bagMoved) {
 function retry() { return """
             + check
             + """; }
-(async () => {
+"""
+            + body
+        )
+
+    def test_a_move_refresh_dropped_for_a_write_here_is_tried_again(self):
+        # A move saved here is still out when a bag list read answers, so
+        # the read is dropped. The save then fails, which reads nothing of
+        # its own.
+        script = self._bag_list_script(
+            [],
+            """
+async function dropped(refresh) {
+  reset();
   beanWriteEpoch += 1;
   beanWrites += 1;
-  moveSeen(true);
-  answers[0](answer('after the move'));
+  refresh();
+  answers[0].resolve(answer('after the move'));
   await settle();
-  const dropped = applied.length === 0;
+  const lost = applied.length === 0;
   beanWriteEpoch += 1;
   beanWrites -= 1;
   const again = retry();
   if (again) {
     loadBeans();
-    answers[1](answer('after the move'));
+    answers[1].resolve(answer('after the move'));
     await settle();
   }
-  process.stdout.write(JSON.stringify({
-    dropped: dropped, again: again, applied: applied, read: beansRead,
-  }));
+  return { dropped: lost, again: again, applied: applied.slice(), read: beansRead };
+}
+(async () => {
+  const outcomes = [
+    // Another phone's move, seen in the shot list.
+    await dropped(() => moveSeen(true)),
+    // The read after a move saved here, as saveShotDetails starts it once
+    // the save succeeds, while a second move saved here is still out.
+    await dropped(() => loadBeans()),
+  ];
+  process.stdout.write(JSON.stringify(outcomes));
 })();
-"""
+""",
         )
-        assert self._run_in_node(script) == {
+        tried_again = {
             "dropped": True,
             "again": True,
             "applied": ["after the move"],
+            "read": True,
+        }
+        remote, local = self._run_in_node(script)
+        assert remote == tried_again
+        assert local == tried_again
+
+    def test_a_bag_write_answer_from_before_a_move_is_read_again(self):
+        # A bag edited here answers with every bag. Another phone moves a
+        # shot while that answer's body is still being read, and the list
+        # read after the move applies first.
+        script = self._bag_list_script(
+            ["async function postBeans("],
+            """
+async function refreshStatus() {}
+function showToast() {}
+let body = null;
+async function write(moveWhileOut) {
+  reset();
+  const done = postBeans('/api/beans/1', { name: 'Guji' });
+  answers[0].resolve({
+    ok: true, status: 200, json: () => new Promise(resolve => { body = resolve; }),
+  });
+  await settle();
+  if (moveWhileOut) {
+    moveSeen(true);
+    answers[1].resolve(answer('after the move'));
+    await settle();
+  }
+  body({ bags: [], amounts: moveWhileOut ? 'before the move' : 'written' });
+  const result = await done;
+  await settle();
+  const later = answers.slice(moveWhileOut ? 2 : 1);
+  for (const read of later) read.resolve(answer('after the move'));
+  await settle();
+  return {
+    ok: result.ok, applied: applied.slice(), reads: later.length, read: beansRead,
+  };
+}
+(async () => {
+  process.stdout.write(JSON.stringify([await write(false), await write(true)]));
+})();
+""",
+        )
+        alone, moved = self._run_in_node(script)
+        # An ordinary bag edit paints its own answer and reads nothing more.
+        assert alone == {"ok": True, "applied": ["written"], "reads": 0, "read": True}
+        # After a move seen while it was out, the list is read again, so
+        # the amounts after the move are the ones left painted.
+        assert moved == {
+            "ok": True,
+            "applied": ["after the move", "before the move", "after the move"],
+            "reads": 1,
             "read": True,
         }
 

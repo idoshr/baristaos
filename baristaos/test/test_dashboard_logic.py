@@ -2265,8 +2265,12 @@ class TestReferenceShot:
             "Couldn\\'t load this shot."
         )
         assert (
-            "cancel.addEventListener('click', () => showShot(shot.id, false));" in page
+            "cancel.addEventListener('click', () => cancelShotForm(form, existing, shot));"
+            in page
         )
+        cancel = page[page.index("function cancelShotForm(") :]
+        cancel = cancel[: cancel.index("\n}\n")]
+        assert "showShot(shot.id, false);" in cancel
         # The live setting alone does not move the detail's comparison.
         apply = page[page.index("function applyReferences") :]
         apply = apply[: apply.index("\n}\n")]
@@ -2441,6 +2445,7 @@ SHEET_FUNCTIONS = (
     "toggleShot",
     "showShot",
     "retryShot",
+    "cancelShotForm",
 )
 
 SHEET_HARNESS = r"""
@@ -2473,6 +2478,11 @@ const out = {};
       : null),
   };
   const sheet = document.getElementById('shot-sheet');
+  // The open form, as openShotForm leaves it in the sheet.
+  const form = {
+    get isConnected() { return sheet.formOpen; },
+    replaceWith() { sheet.formOpen = false; },
+  };
   function paintShot(detail, shot) {
     detail.dataset.shotId = String(shot.id);
     detail.innerHTML = `painted ${shot.id} ${shot.grind}`;
@@ -2809,6 +2819,63 @@ class TestShotDetailRefresh:
             "cached": True,
         }
         assert out["history"] == {"form": True, "writes": [], "retries": [2000]}
+
+    def test_a_retry_that_finds_the_shot_read_leaves_the_form(self):
+        # While the retry waits, the live reference reads the same shot, so
+        # the retry finds it cached; the form opened meanwhile stays.
+        out = run_sheet(
+            """
+          await openShot();
+          serve = () => offline();
+          poll([summary({ possible_channeling: true, channeling_at: 18.3 })]);
+          await settle();
+          sheet.formOpen = true;
+          serve = () => answer(full({ possible_channeling: true, channeling_at: 18.3 }));
+          await loadShot(5);
+          reads.length = 0;
+          await runRetries();
+          out.form = sheet.formOpen;
+          out.writes = writes;
+          out.reads = reads;
+          out.retries = retries();
+        """
+        )
+        assert out == {"form": True, "writes": [], "reads": [], "retries": []}
+
+    def test_cancel_closes_the_form_when_the_shot_cannot_be_read(self):
+        # A failed refresh dropped the cached read; Cancel's own read fails
+        # too. The form still closes, back to the details it replaced.
+        out = run_sheet(
+            """
+          await openShot();
+          serve = () => offline();
+          poll([summary({ possible_channeling: true, channeling_at: 18.3 })]);
+          await settle();
+          sheet.formOpen = true;
+          cancelShotForm(form, {}, { id: 5 });
+          out.reading = { form: sheet.formOpen, sheet: sheet.innerHTML };
+          await settle();
+          out.failed = {
+            form: sheet.formOpen, sheet: sheet.innerHTML, writes: writes.slice(),
+            retries: retries(),
+          };
+          serve = () => answer(full({
+            possible_channeling: true, channeling_at: 18.3, grind: '11',
+          }));
+          await runRetries();
+          out.sheet = sheet.innerHTML;
+          out.reads = reads.length;
+        """
+        )
+        assert out["reading"] == {"form": False, "sheet": "painted 5 12"}
+        assert out["failed"] == {
+            "form": False,
+            "sheet": "painted 5 12",
+            "writes": [],
+            "retries": [2000],
+        }
+        assert out["sheet"] == "painted 5 11"
+        assert out["reads"] == 3
 
     def test_a_shot_never_shown_still_gets_the_load_error(self):
         out = run_sheet(

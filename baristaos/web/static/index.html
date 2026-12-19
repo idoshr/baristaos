@@ -3399,6 +3399,9 @@ async function showShot(id, scroll, { keepEdits = false, failures = 0 } = {}) {
     ? DashboardLogic.shotReference(cached, references).compareId
     : null;
   if (cached && (compareId == null || shotCache.has(compareId))) {
+    // A background repaint leaves details opened for editing alone. A retry
+    // can find the shot already read, by the live reference for one.
+    if (keepEdits && detail.querySelector('.shot-form')) return;
     paintShot(detail, cached, compareId == null ? null : shotCache.get(compareId));
     if (scroll) revealShot(detail);
     return;
@@ -3786,11 +3789,19 @@ function openShotForm(detail, shot) {
   cancel.type = 'button';
   cancel.className = 'shot-edit';
   cancel.textContent = 'Cancel';
-  cancel.addEventListener('click', () => showShot(shot.id, false));
+  const existing = detail.querySelector('.shot-details');
+  cancel.addEventListener('click', () => cancelShotForm(form, existing, shot));
   actions.append(save, cancel);
   form.append(actions);
-  const existing = detail.querySelector('.shot-details');
   if (existing) existing.replaceWith(form);
+}
+
+// Cancel puts back the details the form replaced, so the shot stays readable
+// and the form closes even if the shot can't be read again now. Then it
+// repaints the shot with the references and flags as they are.
+function cancelShotForm(form, details, shot) {
+  if (form.isConnected) form.replaceWith(details);
+  showShot(shot.id, false);
 }
 
 async function saveShotDetails(detail, shot, form) {

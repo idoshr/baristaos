@@ -46,7 +46,7 @@
     "bean_bag_id": {
       "type": ["integer", "null"],
       "minimum": 1,
-      "description": "Optional. The bean bag that was active when the shot started (see GET /api/beans). Its dose counts against that bag. A shot saved before bags existed has no such key."
+      "description": "Optional. The bean bag the shot counts against (see GET /api/beans): the one that was active when the shot started, unless POST /api/shots/{id} moved it since. Its dose counts against that bag. A shot saved before bags existed, or unlinked since, has no such key."
     },
     "samples": {
       "type": "array",

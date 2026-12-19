@@ -2153,7 +2153,9 @@ class TestReferenceShot:
         # reference, so a bag switch shows on the next status poll.
         assert "renderBeans(data.beans," in block("render")
         poll = block("poll")
-        assert poll.index("render(data);") < poll.index("await refreshHeroCurve(data);")
+        assert poll.index("render(data, readAt);") < poll.index(
+            "await refreshHeroCurve(data);"
+        )
 
     def test_actions_toast_and_setting_copy(self):
         assert (
@@ -2254,7 +2256,7 @@ class TestReferenceShot:
         show = show[: show.index("\n}\n")]
         first = show.index("paintShot(detail, shot, reference || null);")
         assert (
-            "if (keepEdits && detail.querySelector('.shot-form')) return;"
+            "if (keepEdits && draftFor(detail, shot)) return;"
             in show[show.index("await Promise.race") : first]
         )
         # A failed repaint of the shot on screen leaves the open details
@@ -2438,6 +2440,8 @@ PAGE = Path(__file__).resolve().parents[1] / "web" / "static" / "index.html"
 # stubbed: a painted sheet reads "painted <id> <grind>".
 SHEET_FUNCTIONS = (
     "renderRecent",
+    "shotFormSig",
+    "draftFor",
     "dropStaleFlags",
     "applyReferences",
     "loadShot",
@@ -2456,9 +2460,16 @@ const out = {};
   const writes = [];
   function element(id) {
     let html = '';
+    let open = false;
     return {
       id: id, hidden: false, className: '', dataset: {}, textContent: '',
-      formOpen: false,
+      painted: null, openedOn: null,
+      // Opened on the shot painted then, as openShotForm stamps the form.
+      get formOpen() { return open; },
+      set formOpen(value) {
+        open = value;
+        if (value) this.openedOn = this.painted;
+      },
       get innerHTML() { return html; },
       set innerHTML(value) {
         html = value;
@@ -2466,7 +2477,8 @@ const out = {};
         if (id === 'shot-sheet') writes.push(value);
       },
       querySelector(selector) {
-        return selector === '.shot-form' && this.formOpen ? {} : null;
+        if (selector !== '.shot-form' || !this.formOpen) return null;
+        return { dataset: { shot: shotFormSig(this.openedOn) } };
       },
     };
   }
@@ -2486,6 +2498,7 @@ const out = {};
   function paintShot(detail, shot) {
     detail.dataset.shotId = String(shot.id);
     detail.innerHTML = `painted ${shot.id} ${shot.grind}`;
+    detail.painted = shot;
   }
   const reveals = [];
   function revealShot(detail) { reveals.push(detail.innerHTML); }
@@ -2532,13 +2545,19 @@ const out = {};
 
   let pullsSig = '';
   let shotMemory = {};
+  let memoryClock = 0;
+  let memoryAt = 0;
   let historySig = '';
   let flagsSig = '';
   let historyShots = [];
+  let historyChanges = 0;
   let selectedShotId = null;
   const shotCache = new Map();
   let shotLoadToken = 0;
   let shotRetryTimer = null;
+  // A move another phone made reads the bag list again: not followed here.
+  let beanWriteEpoch = 0;
+  function loadBeans() {}
   const NO_REFERENCES = { beans: {}, default: null, live_overlay: true };
   let references = NO_REFERENCES;
   let referencesSig = JSON.stringify(NO_REFERENCES);
@@ -2614,7 +2633,7 @@ class TestShotDetailRefresh:
         page = self.page
         assert "const REFERENCE_WAIT_MS = 300;" in page
         assert "let shotLoadToken = 0;\nlet shotRetryTimer = null;\n" in page
-        assert "if (selectedShotId != null) showShot(selectedShotId, false);" in page
+        assert "showShot(selectedShotId, false, { keepEdits: !drafting });" in page
         assert "showShot(selectedShotId, false, { keepEdits: true });" in page
         assert "if (selectedShotId != null) showShot(selectedShotId, true);" in page
 
@@ -2639,6 +2658,60 @@ class TestShotDetailRefresh:
         assert out["reads"] == ["/api/shots/5"]
         assert out["reveals"][-1] == "painted 5 12"
         assert out["retries"] == []
+
+    def test_a_status_read_older_than_the_remembered_values_leaves_them(self):
+        # Each status read takes a tick when it starts; a save's answer
+        # takes one when it is put in. renderRecent puts the status's
+        # remembered dose and bean in only from a read newer than those.
+        out = run_sheet(
+            """
+          const status = (bean, dose) => ({
+            recent: [summary({})], count: 1, last_bean: bean, last_dose: dose,
+          });
+          const memory = () => Object.assign({}, shotMemory);
+          renderRecent(status('Kenya', 18), ++memoryClock);
+          out.first = memory();
+          // A read starts, then a save's answer is put in, as
+          // saveShotDetails does, then the read answers.
+          const before = ++memoryClock;
+          Object.assign(shotMemory, { last_bean: 'Guji', last_dose: 19 });
+          memoryAt = ++memoryClock;
+          renderRecent(status('Kenya', 18), before);
+          out.afterSave = memory();
+          // Two reads out: the later one answers first.
+          const earlier = ++memoryClock;
+          const later = ++memoryClock;
+          renderRecent(status('Sidamo', 18.5), later);
+          renderRecent(status('Kenya', 18), earlier);
+          out.laterFirst = memory();
+          // In order: each is put in.
+          const one = ++memoryClock;
+          const two = ++memoryClock;
+          renderRecent(status('Kenya', 18), one);
+          out.inOrderOne = memory();
+          renderRecent(status('Yirga', 20), two);
+          out.inOrderTwo = memory();
+          // A call with no tick counts as a read that started now.
+          renderRecent(status('Huila', 17));
+          out.noTick = memory();
+        """
+        )
+        assert out["first"] == {"last_dose": 18, "last_bean": "Kenya"}
+        assert out["afterSave"] == {"last_dose": 19, "last_bean": "Guji"}
+        assert out["laterFirst"] == {"last_dose": 18.5, "last_bean": "Sidamo"}
+        assert out["inOrderOne"] == {"last_dose": 18, "last_bean": "Kenya"}
+        assert out["inOrderTwo"] == {"last_dose": 20, "last_bean": "Yirga"}
+        assert out["noTick"] == {"last_dose": 17, "last_bean": "Huila"}
+        # Every status read takes its tick before it asks, and hands it on.
+        page = self.page
+        for head in ("async function poll(", "async function refreshStatus("):
+            body = _page_function(page, head[head.index("function ") + 9 : -1])
+            assert (
+                body.index("const readAt = ++memoryClock;")
+                < body.index("fetch('/api/status'")
+                < body.index(", readAt);")
+            )
+        assert "  renderRecent(data.shots, readAt);\n" in _page_function(page, "render")
 
     def test_a_failed_refresh_from_the_history_change_keeps_the_detail(self):
         # A clock step re-stamps the shot: the history moved and the cached
@@ -2877,6 +2950,53 @@ class TestShotDetailRefresh:
         assert out["sheet"] == "painted 5 11"
         assert out["reads"] == 3
 
+    def test_a_retry_keeps_a_draft_only_for_the_shot_as_it_is(self):
+        # Issue 164: details opened while a retry waits stay only while the
+        # shot is as the form opened on it, but for its bag. Another phone's
+        # dose edit would be undone by Save: once the shot reads, the draft
+        # is replaced, whether the retry reads it or finds it read.
+        def run(change, found):
+            return run_sheet(
+                """
+          await openShot();
+          serve = () => offline();
+          poll([summary({ possible_channeling: true, channeling_at: 18.3 })]);
+          await settle();
+          sheet.formOpen = true;
+          const now = { possible_channeling: true, channeling_at: 18.3 };
+          Object.assign(now, %s);
+          poll([summary(now)]);
+          await settle();
+          out.failing = { form: sheet.formOpen, retries: retries() };
+          serve = () => answer(full(now));
+          if (%s) {
+            await loadShot(5);
+            reads.length = 0;
+          }
+          const before = reads.length;
+          await runRetries();
+          out.form = sheet.formOpen;
+          out.dose = sheet.painted.dose;
+          out.reads = reads.length - before;
+          out.retries = retries();
+        """
+                % (json.dumps(change), "true" if found else "false")
+            )
+
+        for found in (False, True):
+            edited = run({"dose": 19}, found)
+            # The failed read keeps the draft on screen until the shot reads.
+            assert edited["failing"] == {"form": True, "retries": [2000]}
+            assert edited["form"] is False
+            assert edited["dose"] == 19
+            assert edited["reads"] == (0 if found else 1)
+            assert edited["retries"] == []
+            moved = run({"bean_bag_id": 4}, found)
+            assert moved["failing"] == {"form": True, "retries": [2000]}
+            assert moved["form"] is True
+            assert moved["dose"] == 18
+            assert moved["retries"] == []
+
     def test_a_shot_never_shown_still_gets_the_load_error(self):
         out = run_sheet(
             """
@@ -3113,7 +3233,12 @@ class TestBeanBags:
         }
 
     def test_bag_names_by_id(self):
-        bags = [_bag(id=2, name="Gicha"), _bag(id=1), {"id": "3", "name": "x"}]
+        bags = [
+            _bag(id=2, name="Gicha"),
+            _bag(id=1),
+            {"id": "3", "name": "x"},
+            {"id": 2**53 + 1, "name": "Far"},
+        ]
         assert call("logic.bagNames(%s)" % json.dumps(bags)) == {
             "1": "Kiambu",
             "2": "Gicha",
@@ -3267,10 +3392,12 @@ class TestBeanBags:
         apply = self.page[self.page.index("function applyBeanState") :]
         assert "beansRead = true;" in apply[:200]
         # A read that overlapped a write is dropped; the write's answer stands.
+        # So is one older than a read already applied.
         assert (
-            "if (epoch === beanWriteEpoch && !beanWrites) applyBeanState(state);"
+            "if (epoch === beanWriteEpoch && !beanWrites && seq > beanAppliedSeq &&"
             in load
         )
+        assert "beanAppliedSeq = seq;" in load
         post = self.page[self.page.index("async function postBeans") :]
         assert post.count("beanWriteEpoch += 1;") == 2
 
@@ -3295,6 +3422,1091 @@ class TestBeanBags:
         assert "body.glance .bean-status," in self.page
         assert 'class="bean-notice bean-status" id="bean-notice"' in self.page
         assert "notice.className = 'bean-notice';" in self.page
+
+
+class TestShotBag:
+    """Issue 164: the shot form can move a shot to another bag."""
+
+    def setup_method(self):
+        self.page = (
+            Path(__file__).resolve().parents[1] / "web" / "static" / "index.html"
+        ).read_text(encoding="utf-8")
+
+    def choices(self, bags, current="null"):
+        return call("logic.shotBagChoices(%s, %s)" % (json.dumps(bags), current))
+
+    def test_no_bag_then_open_bags_then_archived_ones(self):
+        bags = [
+            _bag(id=4, name="Guji", roast_date=None),
+            _bag(id=3, name="Old", archived=True, roast_date=None),
+            _bag(id=2, name="Gicha", roast_date=None),
+        ]
+        assert self.choices(bags) == [
+            {"value": "", "label": "No bag"},
+            {"value": "4", "label": "Guji"},
+            {"value": "2", "label": "Gicha"},
+            {"value": "3", "label": "Old (archived)"},
+        ]
+        assert self.choices([]) == [{"value": "", "label": "No bag"}]
+        assert self.choices(None) == [{"value": "", "label": "No bag"}]
+
+    def test_a_repeated_name_says_which_bag(self):
+        bags = [
+            _bag(id=5, name="Kiambu", roast_date="2026-12-03"),
+            _bag(id=2, name="Kiambu", roast_date=None, archived=True),
+            _bag(id=1, name="Gicha", roast_date="2026-11-03"),
+        ]
+        labels = [choice["label"] for choice in self.choices(bags)]
+        assert labels[1].startswith("Kiambu · roasted ")
+        assert labels[2] == "Gicha"
+        assert labels[3] == "Kiambu · bag 2 (archived)"
+        # The same name and roast date: the bag's number tells them apart,
+        # in the form and in the shot's details.
+        bags = [
+            _bag(id=7, name="Kiambu", roast_date="2026-12-03"),
+            _bag(id=6, name="Kiambu", roast_date="2026-12-03"),
+            _bag(id=5, name="Kiambu", roast_date="2026-11-20"),
+        ]
+        labels = [choice["label"] for choice in self.choices(bags)][1:]
+        assert labels[0].startswith("Kiambu · roasted ")
+        assert labels[0].endswith(" · bag 7")
+        assert labels[1].endswith(" · bag 6")
+        assert "bag 5" not in labels[2]
+        assert len(set(labels)) == 3
+        detail = call("logic.shotBagText({bean_bag_id: 6}, %s)" % json.dumps(bags))
+        assert detail == labels[1]
+
+    def test_a_bag_the_list_lacks_stays_a_choice(self):
+        bags = [_bag(id=2, name="Gicha"), {"id": "x", "name": "Broken"}]
+        assert self.choices(bags, "7") == [
+            {"value": "", "label": "No bag"},
+            {"value": "2", "label": "Gicha"},
+            {"value": "7", "label": "Bag 7 (not in the list)"},
+        ]
+        assert len(self.choices(bags, "2")) == 2
+
+    def test_a_bag_number_the_browser_cannot_hold_is_not_a_choice(self):
+        # 2**53 and 2**53 + 1 both read as 2**53 in the browser: picking or
+        # naming either could mean the other. Neither is offered.
+        big = 2**53
+        assert call("%d === %d" % (big, big + 1)) is True
+        bags = [
+            _bag(id=big, name="Far", roast_date=None),
+            _bag(id=big + 1, name="Farther", roast_date=None),
+            _bag(id=big - 1, name="Edge", roast_date=None),
+        ]
+        assert self.choices(bags) == [
+            {"value": "", "label": "No bag"},
+            {"value": str(big - 1), "label": "Edge"},
+        ]
+        # A shot on one shows that it is on such a bag, without naming one,
+        # and it cannot be picked: Save leaves the shot where it is.
+        for current in (big + 1, big + 3):
+            last = self.choices(bags, str(current))[-1]
+            assert last["label"] == "Bag number too large to show"
+            assert last["disabled"] is True
+            assert len(self.choices(bags, str(current))) == 3
+        assert "option.disabled = choice.disabled === true;" in self.page
+
+    def test_a_bag_number_the_browser_cannot_hold_names_no_bag(self):
+        # Bags 2**53 (Far) and 2**53 + 1 (Farther) both read as 2**53. The
+        # shot is on Farther, so Far is the wrong name for it, in its
+        # details and as the bean its form fills in, whether looked up by
+        # number or matched against the active bag.
+        big = 2**53
+        assert call("%d === %d" % (big, big + 1)) is True
+        bags = [
+            _bag(id=big, name="Far", roast_date=None),
+            _bag(id=big + 1, name="Farther", roast_date=None),
+            _bag(id=3, name="Gicha", roast_date=None),
+        ]
+        shot = {"bean_bag_id": big + 1}
+        text = call("logic.shotBagText(%s, %s)" % (json.dumps(shot), json.dumps(bags)))
+        assert text == "Bag number too large to show"
+        names = call("logic.bagNames(%s)" % json.dumps(bags))
+        assert names == {"3": "Gicha"}
+        memory = json.dumps({"last_bean": "Last bean"})
+        for active in (bags[0], bags[2]):
+            known = json.dumps(
+                {"active": active, "names": {str(big): "Far", "3": "Gicha"}}
+            )
+            filled = call(
+                "logic.shotFormDefaults(%s, %s, %s)" % (json.dumps(shot), memory, known)
+            )
+            assert filled["bean"] == "", active["name"]
+        # A bag the browser can hold is filled in as before.
+        safe = json.dumps({"active": bags[2], "names": names})
+        filled = call(
+            "logic.shotFormDefaults(%s, %s, %s)"
+            % (json.dumps({"bean_bag_id": 3}), memory, safe)
+        )
+        assert filled["bean"] == "Gicha"
+
+    def test_only_a_changed_bag_is_sent(self):
+        def change(current, value, by_hand="undefined"):
+            script = "(function () { const v = logic.shotBagChange(%s, %s, %s);"
+            script += " return v === undefined ? 'unchanged' : v; })()"
+            return call(script % (current, json.dumps(value), by_hand))
+
+        assert change("3", "3") == "unchanged"
+        assert change("null", "") == "unchanged"
+        assert change("undefined", "") == "unchanged"
+        assert change("3", "4") == 4
+        assert change("3", "") is None
+        assert change("null", "4") == 4
+        for bad in ("0", "-1", "1.5", "x"):
+            assert change("3", bad) == "unchanged", bad
+        # Picked by hand: sent even as the bag the form opened on, as
+        # another phone may have moved the shot since. Never a bad value.
+        assert change("3", "3", "true") == 3
+        assert change("null", "", "true") is None
+        assert change("3", "4", "true") == 4
+        assert change("3", "3", "false") == "unchanged"
+        for bad in ("0", "-1", "1.5", "x"):
+            assert change("3", bad, "true") == "unchanged", bad
+        # A bag number the browser cannot hold exactly is never sent.
+        big = 2**53
+        assert change("3", str(big - 1)) == big - 1
+        for value in (str(big), str(big + 1)):
+            assert change("3", value, "true") == "unchanged", value
+        assert change(str(big), "", "true") is None
+
+    def test_the_details_name_the_shot_bag(self):
+        bags = json.dumps(
+            [
+                _bag(id=2, name="Gicha"),
+                _bag(id=1, name="Kiambu", archived=True),
+            ]
+        )
+
+        def text(shot, listed=bags):
+            return call("logic.shotBagText(%s, %s)" % (json.dumps(shot), listed))
+
+        assert text({"bean_bag_id": 2}) == "Gicha"
+        assert text({"bean_bag_id": 1}) == "Kiambu (archived)"
+        assert text({"bean_bag_id": 9}) == "Bag 9 (not in the list)"
+        assert text({}) == ""
+        # Before the bags have been read, nothing is guessed.
+        assert text({"bean_bag_id": 2}, "null") == ""
+
+    def test_the_form_sends_the_bag_only_when_it_changed(self):
+        start = self.page.index("async function saveShotDetails(")
+        save = self.page[start : self.page.index("\n}\n", start)]
+        literal = save[save.index("const body = {") :]
+        literal = literal[: literal.index("};")]
+        assert "bean_bag_id" not in literal
+        sent = "DashboardLogic.shotBagChange(shot.bean_bag_id, bagSelect.value, byHand)"
+        assert sent in save
+        assert "const byHand = form.dataset.bagPicked === '1';" in save
+        assert "if (moved !== undefined) body.bean_bag_id = moved;" in save
+        # Set by the picker's own change event only, so an untouched picker
+        # on a draft kept across another phone's move sends nothing.
+        opened = self._page_function("function openShotForm(")
+        listener = opened[opened.index("select.addEventListener('change', () => {") :]
+        assert listener.index("form.dataset.bagPicked = '1';") < listener.index(
+            "if (ownBean || bean.value !== form.dataset.filled) return;"
+        )
+        assert opened.count("bagPicked") == 1
+        assert save.index("body.bean_bag_id = moved;") < save.index(
+            "JSON.stringify(body)"
+        )
+        # A move changes two bags' amounts: they are read again.
+        assert "if (moving) {" in save
+        assert "loadBeans();" in save
+
+    def test_the_page_checks_for_the_new_logic(self):
+        # A cached dashboard_logic.js from before the update has none of
+        # these: the form and the details go on without the bag.
+        assert "typeof DashboardLogic.shotBagChoices !== 'function'" in self.page
+        assert "typeof DashboardLogic.shotBagChange === 'function'" in self.page
+        assert "typeof DashboardLogic.shotBagText === 'function'" in self.page
+        assert "select.name = 'bean_bag_id';" in self.page
+        assert ".shot-field select {" in self.page
+
+    def test_no_bag_clears_a_bean_the_form_filled_in(self):
+        # The fallbacks for a shot without a bag (the active bag's name, the
+        # last bean) would name a bag the shot is not on, and be saved.
+        start = self.page.index("function openShotForm(")
+        form = self.page[start : self.page.index("\n}\n", start)]
+        assert (
+            "filled = picked === null ? '' : DashboardLogic.shotFormDefaults(" in form
+        )
+        assert "if (ownBean || bean.value !== form.dataset.filled) return;" in form
+
+    def test_a_move_holds_off_older_bag_list_reads(self):
+        start = self.page.index("async function saveShotDetails(")
+        save = self.page[start : self.page.index("\n}\n", start)]
+        assert "const moving = 'bean_bag_id' in body;" in save
+        bump = save.index("beanWriteEpoch += 1;")
+        assert bump < save.index("await fetch(") < save.rindex("beanWrites -= 1;")
+        assert save.index("beanWrites += 1;") < save.index("await fetch(")
+        assert save.rindex("beanWriteEpoch += 1;") > save.index("await fetch(")
+        # The list is read again only after the write has finished.
+        assert save.index("beanWrites -= 1;") < save.index("loadBeans();")
+
+    def test_a_move_on_another_phone_refreshes_this_one(self):
+        start = self.page.index("const historySigNext = recent.map(")
+        signature = self.page[start : self.page.index("].join(':')", start)]
+        assert "shot.bean_bag_id" in signature
+        start = self.page.index("function dropStaleFlags(")
+        drop = self.page[start : self.page.index("\n}\n", start)]
+        assert "cached.bean_bag_id !== shot.bean_bag_id" in drop
+        assert "cached.started_at !== shot.started_at" in drop
+
+    def test_a_move_is_seen_between_two_lists_of_shots(self):
+        def moved(before, after):
+            return call(
+                "logic.shotBagMoved(%s, %s)" % (json.dumps(before), json.dumps(after))
+            )
+
+        on_one = [{"id": 2, "bean_bag_id": 1}, {"id": 1}]
+        assert moved(on_one, on_one) is False
+        assert moved(on_one, [{"id": 2, "bean_bag_id": 3}, {"id": 1}]) is True
+        # Unlinked, or linked: the key comes or goes.
+        assert moved(on_one, [{"id": 2}, {"id": 1}]) is True
+        linked = [{"id": 2, "bean_bag_id": 1}, {"id": 1, "bean_bag_id": 1}]
+        assert moved(on_one, linked) is True
+        # A new shot, or one that left the list, moved nothing.
+        assert moved(on_one, [{"id": 3, "bean_bag_id": 2}] + on_one) is False
+        assert moved(on_one, on_one[:1]) is False
+        assert moved([], on_one) is False
+        assert moved(None, on_one) is False
+        assert moved(on_one, None) is False
+
+    def _page_function(self, name):
+        start = self.page.index(name)
+        return self.page[start : self.page.index("\n}\n", start) + 2]
+
+    def _run_in_node(self, script):
+        result = subprocess.run(
+            ["node", "-e", script], check=True, capture_output=True, text=True
+        )
+        return json.loads(result.stdout)
+
+    def test_a_move_on_another_phone_reads_the_bag_list_again(self):
+        start = self.page.index("function renderRecent(")
+        recent = self.page[start : self.page.index("\n}\n", start)]
+        moved = recent[recent.index("historySig = historySigNext;") - 400 :]
+        # Worked out against the list as it was, before it is replaced.
+        check = "DashboardLogic.shotBagMoved(historyShots, recent);"
+        assert moved.index(check) < moved.index("historyShots = recent;")
+        assert "typeof DashboardLogic.shotBagMoved === 'function'" in moved
+        assert moved.index("historyShots = recent;") < moved.index("if (bagMoved) {")
+
+    def test_a_list_read_from_before_a_move_is_not_applied_after_it(self):
+        # The page's loadBeans and its move refresh, run in node: a list
+        # read is out (Settings opened), the shot list shows a move, and the
+        # read from before the move answers last.
+        start = self.page.index("function renderRecent(")
+        recent = self.page[start : self.page.index("\n}\n", start)]
+        block = recent[recent.index("  if (bagMoved) {") :]
+        block = block[: block.index("\n  }\n") + 4]
+        script = (
+            self._page_function("async function loadBeans(")
+            + """
+let beanWriteEpoch = 0;
+let beanWrites = 0;
+let beanReads = 0;
+let beanReadSeq = 0;
+let beanAppliedSeq = 0;
+let beanReadFailedAt = 0;
+let beansRead = true;
+const applied = [];
+function applyBeanState(state) { applied.push(state.amounts); return true; }
+const answers = [];
+function fetch() { return new Promise(resolve => answers.push(resolve)); }
+const answer = amounts => ({ ok: true, json: async () => ({ amounts: amounts }) });
+const settle = () => new Promise(resolve => setTimeout(resolve, 0));
+function moveSeen(bagMoved) {
+"""
+            + block
+            + """
+}
+(async () => {
+  loadBeans();
+  moveSeen(true);
+  answers[1](answer('after the move'));
+  await settle();
+  answers[0](answer('before the move'));
+  await settle();
+  process.stdout.write(JSON.stringify(applied));
+})();
+"""
+        )
+        assert self._run_in_node(script) == ["after the move"]
+
+    def _bag_list_script(self, functions, body):
+        # The page's loadBeans, applyBeanState, move refresh and renderBeans'
+        # retry check, with the given page functions, run in node. fetch
+        # answers only when the test resolves it.
+        start = self.page.index("function renderRecent(")
+        recent = self.page[start : self.page.index("\n}\n", start)]
+        block = recent[recent.index("  if (bagMoved) {") :]
+        block = block[: block.index("\n  }\n") + 4]
+        start = self.page.index("function renderBeans(")
+        render = self.page[start : self.page.index("\n}\n", start)]
+        check = render[render.index("const retry = ") + len("const retry = ") :]
+        check = check[: check.index(";")]
+        return (
+            self._page_function("async function loadBeans(")
+            + self._page_function("function applyBeanState(")
+            + "".join(self._page_function(name) for name in functions)
+            + """
+const BEAN_RETRY_MS = 10000;
+let beanWriteEpoch = 0;
+let beanWrites = 0;
+let beanReads = 0;
+let beanReadSeq = 0;
+let beanAppliedSeq = 0;
+let beanReadFailedAt = 0;
+let beansRead = true;
+let beanState = null;
+let beanNames = {};
+let lowShots = 3;
+const DashboardLogic = { bagNames: () => ({}) };
+const applied = [];
+function paintBeanSettings() { applied.push(beanState.amounts); }
+function paintShotBag() {}
+const answers = [];
+function fetch(url) {
+  return new Promise(resolve => answers.push({ url: url, resolve: resolve }));
+}
+const answer = amounts => ({ ok: true, json: async () => ({ bags: [], amounts: amounts }) });
+const settle = () => new Promise(resolve => setTimeout(resolve, 0));
+function reset() {
+  beanWriteEpoch = 0;
+  beanWrites = 0;
+  beanReads = 0;
+  beanReadSeq = 0;
+  beanAppliedSeq = 0;
+  beansRead = true;
+  applied.length = 0;
+  answers.length = 0;
+}
+function moveSeen(bagMoved) {
+"""
+            + block
+            + """
+}
+function retry() { return """
+            + check
+            + """; }
+"""
+            + body
+        )
+
+    def test_a_move_refresh_dropped_for_a_write_here_is_tried_again(self):
+        # A move saved here is still out when a bag list read answers, so
+        # the read is dropped. The save then fails, which reads nothing of
+        # its own.
+        script = self._bag_list_script(
+            [],
+            """
+async function dropped(refresh) {
+  reset();
+  beanWriteEpoch += 1;
+  beanWrites += 1;
+  refresh();
+  answers[0].resolve(answer('after the move'));
+  await settle();
+  const lost = applied.length === 0;
+  beanWriteEpoch += 1;
+  beanWrites -= 1;
+  const again = retry();
+  if (again) {
+    loadBeans();
+    answers[1].resolve(answer('after the move'));
+    await settle();
+  }
+  return { dropped: lost, again: again, applied: applied.slice(), read: beansRead };
+}
+(async () => {
+  const outcomes = [
+    // Another phone's move, seen in the shot list.
+    await dropped(() => moveSeen(true)),
+    // The read after a move saved here, as saveShotDetails starts it once
+    // the save succeeds, while a second move saved here is still out.
+    await dropped(() => loadBeans()),
+  ];
+  process.stdout.write(JSON.stringify(outcomes));
+})();
+""",
+        )
+        tried_again = {
+            "dropped": True,
+            "again": True,
+            "applied": ["after the move"],
+            "read": True,
+        }
+        remote, local = self._run_in_node(script)
+        assert remote == tried_again
+        assert local == tried_again
+
+    def test_a_bag_write_answer_from_before_a_move_is_read_again(self):
+        # A bag edited here answers with every bag. While that answer's body
+        # is still being read, another phone moves a shot, or a list read
+        # starts for another reason, such as a new active bag, and that read
+        # applies first.
+        script = self._bag_list_script(
+            ["async function postBeans("],
+            """
+async function refreshStatus() {}
+function showToast() {}
+let body = null;
+async function write(meanwhile) {
+  reset();
+  const done = postBeans('/api/beans/1', { name: 'Guji' });
+  answers[0].resolve({
+    ok: true, status: 200, json: () => new Promise(resolve => { body = resolve; }),
+  });
+  await settle();
+  if (meanwhile) {
+    meanwhile();
+    answers[1].resolve(answer('newer'));
+    await settle();
+  }
+  body({ bags: [], amounts: 'written' });
+  const result = await done;
+  await settle();
+  const later = answers.slice(meanwhile ? 2 : 1);
+  for (const read of later) read.resolve(answer('newer'));
+  await settle();
+  return {
+    ok: result.ok, applied: applied.slice(), reads: later.length, read: beansRead,
+  };
+}
+(async () => {
+  process.stdout.write(JSON.stringify([
+    await write(null),
+    await write(() => moveSeen(true)),
+    await write(() => loadBeans()),
+  ]));
+})();
+""",
+        )
+        alone, moved, overtaken = self._run_in_node(script)
+        # An ordinary bag edit paints its own answer and reads nothing more.
+        assert alone == {"ok": True, "applied": ["written"], "reads": 0, "read": True}
+        # Otherwise its answer may be older than the list painted meanwhile:
+        # it is not painted over it, and the list is read again.
+        again = {"ok": True, "applied": ["newer", "newer"], "reads": 1, "read": True}
+        assert moved == again
+        assert overtaken == again
+
+    def test_an_older_list_read_is_not_painted_over_a_newer_one(self):
+        # Another phone's move starts a read, then Settings opens and starts
+        # another, with no write here. The newer read answers first.
+        script = self._bag_list_script(
+            [],
+            """
+(async () => {
+  const outcomes = [];
+  for (const order of [[1, 0], [0, 1]]) {
+    reset();
+    moveSeen(true);
+    loadBeans();
+    const names = ['move refresh', 'settings'];
+    for (const index of order) {
+      answers[index].resolve(answer(names[index]));
+      await settle();
+    }
+    outcomes.push({ applied: applied.slice(), read: beansRead });
+  }
+  process.stdout.write(JSON.stringify(outcomes));
+})();
+""",
+        )
+        newer_first, in_order = self._run_in_node(script)
+        assert newer_first == {"applied": ["settings"], "read": True}
+        assert in_order == {"applied": ["move refresh", "settings"], "read": True}
+
+    def _save_script(self, body):
+        # The page's saveShotDetails and what it reads of the shot list, run
+        # in node with the real logic module. fetch answers when told to.
+        return (
+            "const DashboardLogic = require(%s);\n" % json.dumps(str(LOGIC))
+            + "".join(
+                self._page_function(name)
+                for name in (
+                    "function shotFormSig(",
+                    "function shotBagValue(",
+                    "function shotListKey(",
+                    "async function saveShotDetails(",
+                )
+            )
+            + """
+let historyShots = [];
+let historyChanges = 0;
+const shotCache = new Map();
+const shotMemory = {};
+let memoryClock = 0;
+let memoryAt = 0;
+let selectedShotId = 2;
+let beanWriteEpoch = 0;
+let beanWrites = 0;
+const sent = [];
+const shown = [];
+let refreshed = 0;
+let answer = null;
+const answers = [];
+function fetch(url, options) {
+  sent.push(JSON.parse(options.body));
+  return new Promise(resolve => { answer = resolve; answers.push(resolve); });
+}
+function showToast() {}
+function loadBeans() {}
+async function refreshStatus() { refreshed += 1; }
+function paintHistoryList() {}
+function showShot(id) { shown.push(shotCache.has(id) ? 'cached' : 'read again'); }
+const settle = () => new Promise(resolve => setTimeout(resolve, 0));
+function form(values) {
+  const field = value => ({ value: value });
+  return {
+    dataset: values.dataset || {},
+    elements: {
+      dose: field(values.dose || ''),
+      bean: field(values.bean || ''),
+      grind: field(''),
+      note: field(values.note || ''),
+      bean_bag_id: field(values.bag),
+    },
+    querySelector: () => ({ dataset: {} }),
+  };
+}
+const reply = shot => ({ ok: true, json: async () => shot });
+"""
+            + body
+        )
+
+    def test_a_save_answer_a_poll_overtook_is_read_again(self):
+        # A save of shot 2 is out. Another phone changes the shot and polls
+        # show it, then the save's answer comes.
+        script = self._save_script(
+            """
+async function save(values, meanwhile) {
+  const shot = { id: 2, started_at: 't', bean_bag_id: 3 };
+  historyShots = [Object.assign({}, shot)];
+  shotCache.clear();
+  shown.length = 0;
+  refreshed = 0;
+  delete shotMemory.last_dose;
+  delete shotMemory.last_bean;
+  const done = saveShotDetails(null, shot, form(values));
+  meanwhile(shot);
+  answer(reply(Object.assign({}, shot, sent[sent.length - 1])));
+  await done;
+  return {
+    listed: historyShots[0].bean_bag_id,
+    note: historyShots[0].note || '',
+    cached: shotCache.has(2),
+    shown: shown.slice(),
+    refreshed: refreshed,
+    memory: Object.assign({}, shotMemory),
+  };
+}
+// What renderRecent does with a list that changed.
+function poll(shot, change) {
+  memoryAt = ++memoryClock;
+  historyShots = [Object.assign({}, shot, change)];
+  historyChanges += 1;
+}
+// And with a list that did not, when an edit to a shot off the list set
+// the remembered dose and bean since.
+const newer = { last_dose: 19, last_bean: 'Guji' };
+function memoryPoll() {
+  Object.assign(shotMemory, newer);
+  memoryAt = ++memoryClock;
+}
+const move = { bag: '4', dose: '18.5', dataset: { bagPicked: '1' } };
+const note = { bag: '3', note: 'sweet', bean: 'Own' };
+(async () => {
+  process.stdout.write(JSON.stringify([
+    await save(move, () => {}),
+    // Moved to bag 5.
+    await save(move, shot => poll(shot, { bean_bag_id: 5 })),
+    // Moved to bag 5 and back to 3: the shot looks as it did.
+    await save(move, shot => { poll(shot, { bean_bag_id: 5 }); poll(shot, {}); }),
+    // The same for a save of the note alone.
+    await save(note, shot => { poll(shot, { bean_bag_id: 5 }); poll(shot, {}); }),
+    await save(note, () => {}),
+    // The list stays as it was, and the remembered dose and bean change.
+    await save(move, memoryPoll),
+    await save(note, memoryPoll),
+    await twoSaves(true),
+    await twoSaves(false),
+    await readOut(() => {}),
+    await readOut(memoryPoll),
+  ]));
+})();
+// A status read starts, as poll() does, before the save's answer comes.
+async function readOut(meanwhile) {
+  const readAt = ++memoryClock;
+  await save(note, meanwhile);
+  return { readOlder: readAt < memoryAt, tick: memoryAt === memoryClock };
+}
+// Shot 2 is moved here and, while that save is out, shot 5 is given bean
+// Guji. The server takes the move first. Its answer comes after the edit's,
+// or before it.
+async function twoSaves(editAnswersFirst) {
+  const moved = { id: 2, started_at: 't', bean_bag_id: 3 };
+  const edited = { id: 5, started_at: 'u', bean_bag_id: 3 };
+  historyShots = [Object.assign({}, moved), Object.assign({}, edited)];
+  shotCache.clear();
+  refreshed = 0;
+  delete shotMemory.last_dose;
+  delete shotMemory.last_bean;
+  sent.length = 0;
+  answers.length = 0;
+  const first = saveShotDetails(null, moved, form(
+    { bag: '4', dose: '18.5', bean: 'Own', dataset: { bagPicked: '1' } }));
+  const second = saveShotDetails(null, edited, form({ bag: '3', dose: '19', bean: 'Guji' }));
+  const [moveAnswer, editAnswer] = answers;
+  const order = editAnswersFirst
+    ? [[editAnswer, edited, 1, second], [moveAnswer, moved, 0, first]]
+    : [[moveAnswer, moved, 0, first], [editAnswer, edited, 1, second]];
+  for (const [give, shot, index, done] of order) {
+    give(reply(Object.assign({}, shot, sent[index])));
+    await done;
+  }
+  return {
+    cached: [shotCache.has(2), shotCache.has(5)],
+    refreshed: refreshed,
+    memory: Object.assign({}, shotMemory),
+  };
+}
+"""
+        )
+        (
+            alone,
+            overtaken,
+            back,
+            note_back,
+            note_alone,
+            move_memory,
+            note_memory,
+            edit_first,
+            move_first,
+            read_then_save,
+            read_then_stale_save,
+        ) = self._run_in_node(script)
+        assert alone == {
+            "listed": 4,
+            "note": "",
+            "cached": True,
+            "shown": ["cached"],
+            "refreshed": 1,
+            "memory": {"last_dose": 18.5},
+        }
+        # Not painted: the shot is read again. A move reads the status again
+        # anyway; a note alone does so here, for the list. The remembered
+        # dose and bean, which other forms fill in, come with the status.
+        read_again = {
+            "cached": False,
+            "shown": ["read again"],
+            "refreshed": 1,
+            "memory": {},
+        }
+        assert overtaken == dict(read_again, listed=5, note="")
+        assert back == dict(read_again, listed=3, note="")
+        assert note_back == dict(read_again, listed=3, note="")
+        assert note_alone == {
+            "listed": 3,
+            "note": "sweet",
+            "cached": True,
+            "shown": ["cached"],
+            "refreshed": 0,
+            "memory": {"last_bean": "Own"},
+        }
+        # The shot is painted as saved, but the answer's dose and bean do not
+        # replace the newer ones the poll brought: the status is read again.
+        newer = {"last_dose": 19, "last_bean": "Guji"}
+        assert move_memory == dict(alone, memory=newer)
+        assert note_memory == dict(note_alone, refreshed=1, memory=newer)
+        # Two saves out at once. Each answer paints its own shot. Only the
+        # first answer puts its dose and bean in; the later one may be the
+        # older of the two, so the status is read again. A move does that
+        # anyway, once; the edit that answers second reads it once more.
+        assert edit_first == {
+            "cached": [True, True],
+            "refreshed": 1,
+            "memory": {"last_dose": 19, "last_bean": "Guji"},
+        }
+        assert move_first == {
+            "cached": [True, True],
+            "refreshed": 2,
+            "memory": {"last_dose": 18.5, "last_bean": "Own"},
+        }
+        # An answer put in takes a tick newer than any status read already
+        # out, so that read leaves it (see renderRecent). One left out takes
+        # none: the poll's values stay, with the poll's tick.
+        assert read_then_save == {"readOlder": True, "tick": True}
+        assert read_then_stale_save == {"readOlder": True, "tick": True}
+        # A poll puts the remembered values in with its tick, before any
+        # return, as memoryPoll() and poll() do here.
+        recent = self._page_function("function renderRecent(")
+        assert (
+            recent.index("if (readAt > memoryAt) {")
+            < recent.index("shotMemory = {")
+            < recent.index("memoryAt = readAt;")
+            < recent.index("if (!recent.length) {")
+            < recent.index("return;")
+        )
+        # And each list that changed, as poll() does here.
+        moved = recent[recent.index("historySig = historySigNext;") :]
+        assert (
+            moved.index("historyShots = recent;")
+            < moved.index("historyChanges += 1;")
+            < moved.index("dropStaleFlags(recent);")
+        )
+        emptied = recent[recent.index("if (!recent.length) {") :]
+        assert emptied.index("historyChanges += 1;") < emptied.index("return;")
+
+    def test_a_bean_filled_in_for_the_old_bag_is_not_saved_after_a_move(self):
+        # The form filled in Kenya for bag 3. Another phone moved the shot to
+        # bag 4 while the form was open, and the poll showed it.
+        script = self._save_script(
+            """
+async function save(values, listedBag, shotBean, openBag = 3) {
+  const shot = { id: 2, started_at: 't' };
+  if (openBag !== null) shot.bean_bag_id = openBag;
+  if (shotBean) shot.bean = shotBean;
+  historyShots = [Object.assign({}, shot, { bean_bag_id: listedBag })];
+  sent.length = 0;
+  const done = saveShotDetails(null, shot, form(Object.assign({ note: 'sweet' }, values)));
+  answer(reply(shot));
+  await done;
+  const body = sent[0];
+  return {
+    bean: 'bean' in body ? body.bean : 'left out',
+    bag: 'bean_bag_id' in body ? body.bean_bag_id : 'unsent',
+  };
+}
+const filled = { bean: 'Kenya', bag: '3', dataset: { filled: 'Kenya', filledFor: '3' } };
+(async () => {
+  process.stdout.write(JSON.stringify([
+    await save(filled, 3),
+    await save(filled, 4),
+    await save(Object.assign({}, filled, { bean: 'Guji' }), 4),
+    await save(filled, 4, 'Kenya'),
+    await save({ bean: 'Guji', bag: '4', dataset: {
+      filled: 'Guji', filledFor: '4', bagPicked: '1' } }, 5),
+    await save({ bean: 'Kenya', bag: '', dataset: { filled: 'Kenya', filledFor: '' } },
+      4, null, null),
+  ]));
+})();
+"""
+        )
+        same, moved, typed, own, picked, unlinked = self._run_in_node(script)
+        # Still on the bag it was filled in for: saved, as before.
+        assert same == {"bean": "Kenya", "bag": "unsent"}
+        # Moved since: left out, so the shot keeps no bean rather than the
+        # old bag's name. The untouched picker sends no bag either.
+        assert moved == {"bean": "left out", "bag": "unsent"}
+        # A bean typed here, or the shot's own, is sent as it is.
+        assert typed == {"bean": "Guji", "bag": "unsent"}
+        assert own == {"bean": "Kenya", "bag": "unsent"}
+        # A bag picked here goes with the bean filled in for it.
+        assert picked == {"bean": "Guji", "bag": 4}
+        # A shot with no bag that is on one now: the active bag's name or the
+        # last bean would name another bag.
+        assert unlinked == {"bean": "left out", "bag": "unsent"}
+
+    def test_the_bag_shows_up_when_the_list_comes_after_the_shot(self):
+        # The page's paintShotBag against a stub sheet. The details only
+        # change their Bag row; an open form only gains the picker.
+        script = (
+            self._page_function("function paintShotBag(")
+            + """
+const shotCache = new Map([[2, { id: 2, bean_bag_id: 3 }]]);
+const shotFormBags = new WeakMap();
+let bagLabel = 'Kenya';
+function shotBagRow() { return bagLabel ? { row: bagLabel } : null; }
+const events = [];
+function node(name) {
+  return {
+    name: name,
+    replaceWith(other) { events.push(name + ' replaced by ' + other.row); },
+    remove() { events.push(name + ' removed'); },
+    before(other) { events.push(other.row + ' before ' + name); },
+  };
+}
+let sheet;
+const document = { getElementById: () => sheet };
+function details(oldRow) {
+  const actions = node('actions');
+  const found = { '.shot-bag': oldRow, '.shot-actions': actions };
+  return { querySelector: selector => found[selector] || null };
+}
+function stubSheet(inside) {
+  sheet = {
+    hidden: false,
+    dataset: { shotId: '2' },
+    querySelector: selector => inside[selector] || null,
+  };
+}
+const out = {};
+stubSheet({ '.shot-details': details(null) });
+paintShotBag();
+out.added = events.splice(0);
+stubSheet({ '.shot-details': details(node('old row')) });
+bagLabel = 'Kenya (archived)';
+paintShotBag();
+out.relabelled = events.splice(0);
+bagLabel = '';
+paintShotBag();
+out.removed = events.splice(0);
+const added = [];
+const openForm = { elements: {} };
+shotFormBags.set(openForm, () => {
+  added.push('picker');
+  openForm.elements.bean_bag_id = {};
+});
+stubSheet({ '.shot-form': openForm, '.shot-details': details(null) });
+paintShotBag();
+paintShotBag();
+out.form = { added: added, other: events.splice(0) };
+sheet.hidden = true;
+delete openForm.elements.bean_bag_id;
+paintShotBag();
+out.hidden = added.length;
+process.stdout.write(JSON.stringify(out));
+"""
+        )
+        out = self._run_in_node(script)
+        assert out["added"] == ["Kenya before actions"]
+        assert out["relabelled"] == ["old row replaced by Kenya (archived)"]
+        assert out["removed"] == ["old row removed"]
+        # Added once, and nothing else in the form is touched.
+        assert out["form"] == {"added": ["picker"], "other": []}
+        assert out["hidden"] == 1
+        # Run each time the list is painted, and the form registers its
+        # picker for it.
+        apply = self._page_function("function applyBeanState(")
+        assert "paintShotBag();" in apply
+        opened = self._page_function("function openShotForm(")
+        assert "shotFormBags.set(form, addBag);" in opened
+        assert opened.index("addBag();") < opened.index("shotFormBags.set(")
+
+    def test_a_move_on_another_phone_keeps_an_open_draft(self):
+        start = self.page.index("function renderRecent(")
+        recent = self.page[start : self.page.index("\n}\n", start)]
+        moved = recent[recent.index("historySig = historySigNext;") :]
+        assert "if (selectedShotId != null && !draftFor(sheet, open)) {" in moved
+        assert "if (selectedShotId != null) showShot(" not in moved
+        # A background repaint: details opened while it waits on the read
+        # stay. A draft already open then is one draftFor turned down.
+        assert "const drafting = !!sheet.querySelector('.shot-form');" in moved
+        assert "showShot(selectedShotId, false, { keepEdits: !drafting });" in moved
+        # Kept only on the shot it was opened for, as it was then, but for
+        # its bag: after a switch back to JSON another shot can have its id,
+        # and Save sends every field, so it would undo another phone's edit.
+        sig = self._page_function("function shotFormSig(")
+        fields = (
+            "shot.started_at, shot.dose, shot.bean, shot.grind, shot.note, shot.rating"
+        )
+        assert fields in sig
+        assert "bean_bag_id" not in sig
+        draft = self._page_function("function draftFor(")
+        assert "form.dataset.shot === shotFormSig(shot)" in draft
+        opened = self._page_function("function openShotForm(")
+        assert "form.dataset.shot = shotFormSig(shot);" in opened
+        # The repaint that waited keeps only such a draft.
+        show = self._page_function("async function showShot(")
+        assert show.index("if (keepEdits && draftFor(detail, shot)) return;") < (
+            show.index("paintShot(detail, shot, reference || null);")
+        )
+
+    def test_details_opened_while_the_repaint_waits_on_the_read(self):
+        # The page's own showShot and draftFor, run in node against a stub
+        # sheet: the detail read is held, Edit opens the form, then the read
+        # comes back with the shot as the server has it.
+        script = (
+            self._page_function("function shotFormSig(")
+            + self._page_function("function draftFor(")
+            + self._page_function("async function showShot(")
+            + """
+let shotLoadToken = 0;
+let shotRetryTimer = null;
+let selectedShotId = 2;
+const shotCache = new Map();
+const references = {};
+const REFERENCE_WAIT_MS = 0;
+const DashboardLogic = { shotReference: () => ({ compareId: null }) };
+const sheet = {
+  hidden: true, className: '', dataset: { shotId: '2' }, innerHTML: '', form: null,
+  querySelector(selector) { return selector === '.shot-form' ? this.form : null; },
+};
+const document = { getElementById: () => sheet };
+let painted = 0;
+function paintShot(detail) { painted += 1; detail.form = null; }
+function revealShot() {}
+async function referenceShotFor() { return null; }
+let release = null;
+function loadShot() { return new Promise(resolve => { release = resolve; }); }
+const was = { id: 2, started_at: 'A', dose: 18, note: 'sweet', bean_bag_id: 1 };
+// openedOn: the shot as the form opened on it, or null for no form.
+// read: the shot as the held read comes back with it.
+async function run(keepEdits, openedOn, read) {
+  painted = 0;
+  sheet.form = null;
+  const done = showShot(2, false, { keepEdits: keepEdits });
+  if (openedOn) sheet.form = { dataset: { shot: shotFormSig(openedOn) } };
+  release(Object.assign({}, was, read));
+  await done;
+  return { kept: sheet.form !== null, painted: painted };
+}
+(async () => {
+  const outcomes = [
+    await run(true, was, { bean_bag_id: 4 }),
+    await run(true, was, { started_at: 'B' }),
+    await run(true, was, { dose: 19, bean_bag_id: 4 }),
+    await run(false, was, {}),
+    await run(true, null, {}),
+  ];
+  process.stdout.write(JSON.stringify(outcomes));
+})();
+"""
+        )
+        moved, other, edited, foreground, none = self._run_in_node(script)
+        # A background repaint keeps details opened for the shot it read,
+        # whose bag alone moved.
+        assert moved == {"kept": True, "painted": 0}
+        # Not a draft for the shot that had the id before: Save would write
+        # it to this one.
+        assert other == {"kept": False, "painted": 1}
+        # Not one whose dose another phone changed: Save would undo it.
+        assert edited == {"kept": False, "painted": 1}
+        # Not a repaint asked for in the foreground, such as Cancel.
+        assert foreground == {"kept": False, "painted": 1}
+        # With no form open, the shot is painted as read.
+        assert none == {"kept": False, "painted": 1}
+
+    def test_a_cached_detail_another_phone_edited_is_read_again(self):
+        # The page's dropStaleFlags, draftFor, loadShot and showShot, run in
+        # node: the open shot is cached and its form is open when the shot
+        # list shows another phone's change.
+        script = (
+            self._page_function("function shotFormSig(")
+            + self._page_function("function draftFor(")
+            + self._page_function("function dropStaleFlags(")
+            + self._page_function("async function loadShot(")
+            + self._page_function("async function showShot(")
+            + """
+let shotLoadToken = 0;
+let shotRetryTimer = null;
+let selectedShotId = 2;
+const shotCache = new Map();
+const references = {};
+const REFERENCE_WAIT_MS = 0;
+const DashboardLogic = { shotReference: () => ({ compareId: null }) };
+const was = {
+  id: 2, started_at: 'A', dose: 18, note: 'sweet', bean_bag_id: 1,
+  possible_channeling: false, channeling_at: null,
+};
+let historyShots = [];
+let now = null;
+const sheet = {
+  hidden: false, className: '', dataset: { shotId: '2' }, innerHTML: '', form: null,
+  querySelector(selector) { return selector === '.shot-form' ? this.form : null; },
+};
+const document = { getElementById: () => sheet };
+let painted = [];
+function paintShot(detail, shot) { painted.push(shot.dose); detail.form = null; }
+function revealShot() {}
+async function referenceShotFor() { return null; }
+let reads = 0;
+async function fetch() {
+  reads += 1;
+  return { ok: true, json: async () => Object.assign({}, now) };
+}
+// As renderRecent does once the list moved: check the cache, then
+// repaint the open shot unless its draft is for the shot as it is now.
+async function changed(change) {
+  now = Object.assign({}, was, change);
+  historyShots = [now];
+  shotCache.clear();
+  shotCache.set(2, Object.assign({}, was));
+  sheet.form = { dataset: { shot: shotFormSig(was) } };
+  painted = [];
+  reads = 0;
+  dropStaleFlags(historyShots);
+  const kept = draftFor(sheet, now);
+  if (!kept) await showShot(2, false, { keepEdits: false });
+  return { kept: kept, reads: reads, painted: painted, cached: shotCache.has(2) };
+}
+(async () => {
+  const outcomes = [await changed({ dose: 19 }), await changed({ bean_bag_id: 4 })];
+  process.stdout.write(JSON.stringify(outcomes));
+})();
+"""
+        )
+        dose, bag = self._run_in_node(script)
+        # The draft goes, and the shot is read again rather than painted
+        # from the cache with the old dose, which Edit would offer again.
+        assert dose == {"kept": False, "reads": 1, "painted": [19], "cached": True}
+        # Its bag alone moved: the draft stays and the old detail goes.
+        assert bag == {"kept": True, "reads": 0, "painted": [], "cached": False}
+
+    def test_a_read_the_summary_moved_on_from_is_not_kept(self):
+        # The page's loadShot and dropStaleFlags, run in node: the summary
+        # changed while the detail read was out, so nothing was cached to
+        # drop then.
+        script = (
+            self._page_function("function shotFormSig(")
+            + self._page_function("function dropStaleFlags(")
+            + self._page_function("async function loadShot(")
+            + """
+const shotCache = new Map();
+const listed = {
+  id: 2, started_at: 'T2', bean_bag_id: 2, possible_channeling: false,
+  channeling_at: null, dose: 18,
+};
+let historyShots = [listed];
+let served = null;
+async function fetch() { return { ok: true, json: async () => served }; }
+async function read(id, shot) {
+  shotCache.clear();
+  served = Object.assign({}, listed, { id: id }, shot);
+  const got = await loadShot(id);
+  return { returned: got === served, cached: shotCache.has(id) };
+}
+(async () => {
+  const outcomes = [
+    await read(2, {}),
+    await read(2, { bean_bag_id: 1 }),
+    await read(2, { started_at: 'T1' }),
+    await read(2, { possible_channeling: true, channeling_at: 9.5 }),
+    await read(2, { dose: 17 }),
+    await read(7, { bean_bag_id: 1 }),
+  ];
+  process.stdout.write(JSON.stringify(outcomes));
+})();
+"""
+        )
+        agrees, moved, restamped, flagged, edited, unlisted = self._run_in_node(script)
+        assert agrees == {"returned": True, "cached": True}
+        # Read before another phone moved it or edited it, a clock step
+        # re-stamped it, or other thresholds flagged it: shown, not kept, so
+        # read again.
+        assert moved == {"returned": True, "cached": False}
+        assert restamped == {"returned": True, "cached": False}
+        assert flagged == {"returned": True, "cached": False}
+        assert edited == {"returned": True, "cached": False}
+        # A shot the list doesn't name, such as a reference, is kept.
+        assert unlisted == {"returned": True, "cached": True}
+        load = self._page_function("async function loadShot(")
+        assert load.index("shotCache.set(id, shot);") < load.index(
+            "dropStaleFlags(historyShots);"
+        )
+
+    def test_a_failed_bag_list_read_is_tried_again(self):
+        start = self.page.index("async function loadBeans(")
+        load = self.page[start : self.page.index("\n}\n", start)]
+        failed = load[load.index("} catch (err) {") :]
+        assert failed.index("beansRead = false;") < failed.index("} finally {")
+        start = self.page.index("function renderBeans(")
+        render = self.page[start : self.page.index("\n}\n", start)]
+        assert "const retry = !beansRead && !beanReads" in render
 
 
 VISUALIZER_URL = "https://visualizer.coffee/shots/15d4ec9f-7f86-4f63-b2ac-cfce8277f33f"

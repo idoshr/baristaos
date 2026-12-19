@@ -392,6 +392,15 @@ class BeanBags:
         """
         return self._published_active
 
+    def has(self, bag_id: int) -> bool:
+        """Whether a saved bag has this id, archived or not.
+
+        A bag is archived, never deleted, so one found here stays. A bag
+        whose save failed is not found: the previous bags were put back.
+        """
+        with self._lock:
+            return bag_id in self._bags
+
     def reserve_ids(self, ids: Iterable[int]) -> None:
         """Never hand out these ids to a new bag.
 

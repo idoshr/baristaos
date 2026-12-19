@@ -1740,12 +1740,14 @@
 
   // What to send as bean_bag_id for the bag picked in the shot form:
   // undefined when it is the bag the shot already names (send nothing),
-  // null for no bag, else the bag's id.
-  function shotBagChange(currentId, value) {
+  // null for no bag, else the bag's id. A bag picked by hand (byHand) is
+  // sent even when it is the one the form opened on: another phone may
+  // have moved the shot since, and picking that bag moves it back.
+  function shotBagChange(currentId, value, byHand) {
     const current = typeof currentId === "number" ? currentId : null;
     const picked = value === "" || value == null ? null : Number(value);
     if (picked !== null && !(Number.isInteger(picked) && picked >= 1)) return undefined;
-    return picked === current ? undefined : picked;
+    return picked === current && byHand !== true ? undefined : picked;
   }
 
   // The bag a saved shot counts against, for its details. Empty with no

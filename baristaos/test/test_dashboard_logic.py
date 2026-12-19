@@ -2869,10 +2869,10 @@ class TestShotBag:
         assert len(self.choices(bags, "2")) == 2
 
     def test_only_a_changed_bag_is_sent(self):
-        def change(current, value):
-            script = "(function () { const v = logic.shotBagChange(%s, %s);"
+        def change(current, value, by_hand="undefined"):
+            script = "(function () { const v = logic.shotBagChange(%s, %s, %s);"
             script += " return v === undefined ? 'unchanged' : v; })()"
-            return call(script % (current, json.dumps(value)))
+            return call(script % (current, json.dumps(value), by_hand))
 
         assert change("3", "3") == "unchanged"
         assert change("null", "") == "unchanged"
@@ -2882,6 +2882,14 @@ class TestShotBag:
         assert change("null", "4") == 4
         for bad in ("0", "-1", "1.5", "x"):
             assert change("3", bad) == "unchanged", bad
+        # Picked by hand: sent even as the bag the form opened on, as
+        # another phone may have moved the shot since. Never a bad value.
+        assert change("3", "3", "true") == 3
+        assert change("null", "", "true") is None
+        assert change("3", "4", "true") == 4
+        assert change("3", "3", "false") == "unchanged"
+        for bad in ("0", "-1", "1.5", "x"):
+            assert change("3", bad, "true") == "unchanged", bad
 
     def test_the_details_name_the_shot_bag(self):
         bags = json.dumps(
@@ -2907,8 +2915,18 @@ class TestShotBag:
         literal = save[save.index("const body = {") :]
         literal = literal[: literal.index("};")]
         assert "bean_bag_id" not in literal
-        assert "DashboardLogic.shotBagChange(shot.bean_bag_id, bagSelect.value)" in save
+        sent = "DashboardLogic.shotBagChange(shot.bean_bag_id, bagSelect.value, byHand)"
+        assert sent in save
+        assert "const byHand = form.dataset.bagPicked === '1';" in save
         assert "if (moved !== undefined) body.bean_bag_id = moved;" in save
+        # Set by the picker's own change event only, so an untouched picker
+        # on a draft kept across another phone's move sends nothing.
+        opened = self._page_function("function openShotForm(")
+        listener = opened[opened.index("select.addEventListener('change', () => {") :]
+        assert listener.index("form.dataset.bagPicked = '1';") < listener.index(
+            "if (ownBean || bean.value !== filled) return;"
+        )
+        assert opened.count("bagPicked") == 1
         assert save.index("body.bean_bag_id = moved;") < save.index(
             "JSON.stringify(body)"
         )

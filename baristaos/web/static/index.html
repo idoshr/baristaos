@@ -3820,6 +3820,8 @@ function openShotForm(detail, shot) {
     // active bag's name or the last bean would name a bag the shot is not
     // on. A bean the shot has, or one typed here, is left as it is.
     select.addEventListener('change', () => {
+      // Picked by hand: Save sends it, even as the bag the form opened on.
+      form.dataset.bagPicked = '1';
       const bean = form.elements.bean;
       if (ownBean || bean.value !== filled) return;
       const picked = select.value === '' ? null : Number(select.value);
@@ -3902,11 +3904,15 @@ async function saveShotDetails(detail, shot, form) {
   const bean = form.elements.bean.value;
   const hadBean = typeof shot.bean === 'string' && shot.bean.trim() !== '';
   if (hadBean || bean.trim()) body.bean = bean;
-  // Only a bag that changed is sent. Saving the other details leaves the
-  // shot on its bag, even one the bag list has lost.
+  // Only a bag that changed, or was picked by hand, is sent. Saving the
+  // other details leaves the shot on its bag, even one the bag list has
+  // lost, or one another phone moved it to while this form was open. A
+  // bag picked here is sent even as the bag the form opened on, which the
+  // picker still shows: the shot may be on another one now.
   const bagSelect = form.elements.bean_bag_id;
   if (bagSelect && typeof DashboardLogic.shotBagChange === 'function') {
-    const moved = DashboardLogic.shotBagChange(shot.bean_bag_id, bagSelect.value);
+    const byHand = form.dataset.bagPicked === '1';
+    const moved = DashboardLogic.shotBagChange(shot.bean_bag_id, bagSelect.value, byHand);
     if (moved !== undefined) body.bean_bag_id = moved;
   }
   // A move changes two bags' amounts. As for a write to the bags, a bag

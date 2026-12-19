@@ -3140,15 +3140,16 @@ function renderRecent(block) {
     bindShotShare(null);
   }
   paintHistoryList();
-  // Not over details being edited: Save and Cancel repaint the shot as it
-  // is then, and a detail the summary no longer matches is read afresh.
-  // Only while it is the shot the form was opened for: after a restart on
-  // other data, such as a switch back to JSON, another shot has its id.
-  const form = document.querySelector('#shot-sheet .shot-form');
+  // Not over details being edited for this shot: Save and Cancel repaint
+  // it as it is then, and a detail the summary no longer matches is read
+  // afresh. A draft for another shot that had this id is replaced. Details
+  // opened while the repaint waits on the read stay, if for this shot.
+  const sheet = document.getElementById('shot-sheet');
   const open = recent.find(shot => shot.id === selectedShotId);
-  const keepDraft = !!form && !!open &&
-    form.dataset.startedAt === String(open.started_at);
-  if (selectedShotId != null && !keepDraft) showShot(selectedShotId, false);
+  const drafting = !!sheet.querySelector('.shot-form');
+  if (selectedShotId != null && !draftFor(sheet, open)) {
+    showShot(selectedShotId, false, { keepEdits: !drafting });
+  }
 }
 
 function paintRecentTiles(tiles) {
@@ -3402,6 +3403,14 @@ function toggleShot(id) {
 // the shot without one.
 const REFERENCE_WAIT_MS = 300;
 
+// Details being edited for this shot, which a background repaint keeps.
+// Not a draft for another shot that had its id: after a restart on other
+// data, such as a switch back to JSON, Save would write it to this one.
+function draftFor(detail, shot) {
+  const form = detail.querySelector('.shot-form');
+  return !!form && !!shot && form.dataset.startedAt === String(shot.started_at);
+}
+
 // keepEdits: a background repaint. Details opened for editing while the
 // shot or its reference loads stay open.
 async function showShot(id, scroll, { keepEdits = false } = {}) {
@@ -3434,7 +3443,7 @@ async function showShot(id, scroll, { keepEdits = false } = {}) {
     const waited = new Promise(resolve => setTimeout(resolve, REFERENCE_WAIT_MS));
     const reference = await Promise.race([pending, waited]);
     if (token !== shotLoadToken || selectedShotId !== id) return;
-    if (keepEdits && detail.querySelector('.shot-form')) return;
+    if (keepEdits && draftFor(detail, shot)) return;
     paintShot(detail, shot, reference || null);
     if (scroll) revealShot(detail);
     if (reference !== undefined) return;

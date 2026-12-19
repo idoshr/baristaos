@@ -2254,7 +2254,7 @@ class TestReferenceShot:
         show = show[: show.index("\n}\n")]
         first = show.index("paintShot(detail, shot, reference || null);")
         assert (
-            "if (keepEdits && detail.querySelector('.shot-form')) return;"
+            "if (keepEdits && draftFor(detail, shot)) return;"
             in show[show.index("await Promise.race") : first]
         )
         # A failed background repaint leaves the open details alone too.
@@ -2991,18 +2991,26 @@ class TestShotBag:
         start = self.page.index("function renderRecent(")
         recent = self.page[start : self.page.index("\n}\n", start)]
         moved = recent[recent.index("historySig = historySigNext;") :]
-        assert "const form = document.querySelector('#shot-sheet .shot-form');" in moved
-        guarded = (
-            "if (selectedShotId != null && !keepDraft) showShot(selectedShotId, false);"
-        )
-        assert guarded in moved
+        assert "if (selectedShotId != null && !draftFor(sheet, open)) {" in moved
         assert "if (selectedShotId != null) showShot(" not in moved
+        # A background repaint: details opened while it waits on the read
+        # stay. A draft already open then is for another shot, and goes.
+        assert "const drafting = !!sheet.querySelector('.shot-form');" in moved
+        assert "showShot(selectedShotId, false, { keepEdits: !drafting });" in moved
         # Only on the shot it was opened for: after a switch back to JSON,
         # another shot can have its id, and the draft would be saved to it.
-        assert "form.dataset.startedAt === String(open.started_at)" in moved
+        start = self.page.index("function draftFor(")
+        draft = self.page[start : self.page.index("\n}\n", start)]
+        assert "form.dataset.startedAt === String(shot.started_at)" in draft
         start = self.page.index("function openShotForm(")
         opened = self.page[start : self.page.index("\n}\n", start)]
         assert "form.dataset.startedAt = String(shot.started_at);" in opened
+        # The repaint that waited keeps only a draft for the shot it read.
+        start = self.page.index("async function showShot(")
+        show = self.page[start : self.page.index("\n}\n", start)]
+        assert show.index("if (keepEdits && draftFor(detail, shot)) return;") < (
+            show.index("paintShot(detail, shot, reference || null);")
+        )
 
     def test_a_read_that_crossed_a_move_is_not_kept(self):
         start = self.page.index("async function loadShot(")

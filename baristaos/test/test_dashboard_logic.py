@@ -2543,6 +2543,7 @@ const out = {};
 
   let pullsSig = '';
   let shotMemory = {};
+  let memoryReads = 0;
   let historySig = '';
   let flagsSig = '';
   let historyShots = [];
@@ -3881,6 +3882,7 @@ let historyShots = [];
 let historyChanges = 0;
 const shotCache = new Map();
 const shotMemory = {};
+let memoryReads = 0;
 let selectedShotId = 2;
 let beanWriteEpoch = 0;
 let beanWrites = 0;
@@ -3945,8 +3947,16 @@ async function save(values, meanwhile) {
 }
 // What renderRecent does with a list that changed.
 function poll(shot, change) {
+  memoryReads += 1;
   historyShots = [Object.assign({}, shot, change)];
   historyChanges += 1;
+}
+// And with a list that did not, when an edit to a shot off the list set
+// the remembered dose and bean since.
+const newer = { last_dose: 19, last_bean: 'Guji' };
+function memoryPoll() {
+  Object.assign(shotMemory, newer);
+  memoryReads += 1;
 }
 const move = { bag: '4', dose: '18.5', dataset: { bagPicked: '1' } };
 const note = { bag: '3', note: 'sweet', bean: 'Own' };
@@ -3960,11 +3970,22 @@ const note = { bag: '3', note: 'sweet', bean: 'Own' };
     // The same for a save of the note alone.
     await save(note, shot => { poll(shot, { bean_bag_id: 5 }); poll(shot, {}); }),
     await save(note, () => {}),
+    // The list stays as it was, and the remembered dose and bean change.
+    await save(move, memoryPoll),
+    await save(note, memoryPoll),
   ]));
 })();
 """
         )
-        alone, overtaken, back, note_back, note_alone = self._run_in_node(script)
+        (
+            alone,
+            overtaken,
+            back,
+            note_back,
+            note_alone,
+            move_memory,
+            note_memory,
+        ) = self._run_in_node(script)
         assert alone == {
             "listed": 4,
             "note": "",
@@ -3993,8 +4014,21 @@ const note = { bag: '3', note: 'sweet', bean: 'Own' };
             "refreshed": 0,
             "memory": {"last_bean": "Own"},
         }
-        # The page counts each list that changed, as poll() does here.
+        # The shot is painted as saved, but the answer's dose and bean do not
+        # replace the newer ones the poll brought: the status is read again.
+        newer = {"last_dose": 19, "last_bean": "Guji"}
+        assert move_memory == dict(alone, memory=newer)
+        assert note_memory == dict(note_alone, refreshed=1, memory=newer)
+        # The page counts each time a poll puts the remembered values in,
+        # before any return, as memoryPoll() and poll() do here.
         recent = self._page_function("function renderRecent(")
+        assert (
+            recent.index("shotMemory = {")
+            < recent.index("memoryReads += 1;")
+            < recent.index("if (!recent.length) {")
+            < recent.index("return;")
+        )
+        # And each list that changed, as poll() does here.
         moved = recent[recent.index("historySig = historySigNext;") :]
         assert (
             moved.index("historyShots = recent;")

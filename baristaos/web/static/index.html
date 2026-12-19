@@ -3086,6 +3086,7 @@ function renderRecent(block) {
     last_dose: block && typeof block.last_dose === 'number' ? block.last_dose : undefined,
     last_bean: block && typeof block.last_bean === 'string' ? block.last_bean : '',
   };
+  memoryReads += 1;
   const referencesMoved = applyReferences(block && block.references);
   // started_at too: a clock step re-stamps an unsynced shot.
   const historySigNext = recent.map(shot => [
@@ -3264,6 +3265,10 @@ function dropStaleFlags(recent) {
   }
 }
 let shotMemory = {};
+// Counts the times a poll put the status's remembered dose and bean in
+// shotMemory. Any edit sets them, also one to a shot off the recent list,
+// so they can change while the list stays as it was.
+let memoryReads = 0;
 let selectedShotId = null;
 const shotCache = new Map();
 let shotLoadToken = 0;
@@ -4027,6 +4032,7 @@ async function saveShotDetails(detail, shot, form) {
   // have changed and changed back since (see historyChanges).
   const sentOn = shotListKey(shot.id);
   const seen = historyChanges;
+  const memorySeen = memoryReads;
   // A move changes two bags' amounts. As for a write to the bags, a bag
   // list read that started before it is not applied after it.
   const moving = 'bean_bag_id' in body;
@@ -4074,8 +4080,15 @@ async function saveShotDetails(detail, shot, form) {
         });
         historyShots[index] = merged;
       }
-      if (typeof saved.dose === 'number') shotMemory.last_dose = saved.dose;
-      if (typeof saved.bean === 'string' && saved.bean) shotMemory.last_bean = saved.bean;
+      // A poll since the save went out brought the remembered dose and bean
+      // as the status has them, which may be newer than this answer's: the
+      // status is read again instead.
+      if (memoryReads === memorySeen) {
+        if (typeof saved.dose === 'number') shotMemory.last_dose = saved.dose;
+        if (typeof saved.bean === 'string' && saved.bean) shotMemory.last_bean = saved.bean;
+      } else if (!moving) {
+        refreshStatus().catch(() => {});
+      }
     }
     // The dose moved between bags: read their amounts again.
     if (moving) {

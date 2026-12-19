@@ -899,8 +899,9 @@ rinse, or backflush is left out. Each record stores:
   pressure when that sensor is fitted, and flow rate
 - `clock_synced`: false when the wall clock was still before 2020, which
   is what a Pi with no RTC reports until the clock is set
-- `bean_bag_id`: the bean bag that was in use when the shot started, when
-  there was one (see Bean bags)
+- `bean_bag_id`: the bean bag the shot counts against: the one in use when
+  the shot started, when there was one, unless the shot was moved since (see
+  Bean bags)
 
 A shot marked that way is re-stamped if the clock then steps forward by
 30 seconds or more while this process is running.
@@ -1077,6 +1078,16 @@ shot. When you edit that shot, its bean is filled in with the bag's name,
 and its dose with the last dose you saved. The default reference shot is
 the exception: it has no bean, so its bean is left empty, and saving a
 note or a rating keeps it the default.
+
+A shot made while the wrong bag was in use can be moved. Open the shot,
+choose **Edit**, and pick its bag under **Bag**, or **No bag**. Archived
+bags are listed too, so a shot can go back to the bag it was made with.
+Its dose then counts against the bag you picked: the old bag's amount
+left goes up by that dose, and the new bag's goes down. The shot's dose,
+bean, grind, note and rating stay as they are. A bean the form filled in from the bag follows
+the bag you pick. `POST /api/shots/<id>` with `{"bean_bag_id": 3}` does the
+same, and `{"bean_bag_id": null}` unlinks the shot. It needs the
+`X-Espresso-Dashboard: 1` header, and an id that no bag has answers `400`.
 
 How much is left is worked out from the shots every time it is shown: the
 bag's weight minus the doses its shots carry now. Saving a dose later, or

@@ -1693,6 +1693,66 @@
     return names;
   }
 
+  function isBag(bag) {
+    return Boolean(bag) && typeof bag.id === "number" && typeof bag.name === "string";
+  }
+
+  // A bag as the shot form names it. Two bags often share a name (the
+  // same coffee bought again), so a repeated name adds the roast date, or
+  // the bag's number without one. An archived bag says so.
+  function shotBagLabel(bag, list) {
+    let label = bag.name;
+    const twin = list.some(function (other) {
+      return other !== bag && other.name === bag.name;
+    });
+    if (twin) {
+      const roasted = bagDateText(bag.roast_date);
+      label += roasted ? " · roasted " + roasted : " · bag " + bag.id;
+    }
+    return bag.archived ? label + " (archived)" : label;
+  }
+
+  // The shot form's bag choices: no bag, the open bags, then the archived
+  // ones, each newest first (the API's order). An archived bag stays a
+  // choice, so a shot can go back to the bag it was made with. The bag the
+  // shot names stays one even when the list lacks it, so the form shows
+  // the shot as it is. Values are strings, as a select's are.
+  function shotBagChoices(bags, currentId) {
+    const list = (Array.isArray(bags) ? bags : []).filter(isBag);
+    const choices = [{ value: "", label: "No bag" }];
+    list
+      .filter(function (bag) { return !bag.archived; })
+      .concat(list.filter(function (bag) { return bag.archived; }))
+      .forEach(function (bag) {
+        choices.push({ value: String(bag.id), label: shotBagLabel(bag, list) });
+      });
+    const known = list.some(function (bag) { return bag.id === currentId; });
+    if (typeof currentId === "number" && !known) {
+      choices.push({ value: String(currentId), label: "Bag " + currentId + " (not in the list)" });
+    }
+    return choices;
+  }
+
+  // What to send as bean_bag_id for the bag picked in the shot form:
+  // undefined when it is the bag the shot already names (send nothing),
+  // null for no bag, else the bag's id.
+  function shotBagChange(currentId, value) {
+    const current = typeof currentId === "number" ? currentId : null;
+    const picked = value === "" || value == null ? null : Number(value);
+    if (picked !== null && !(Number.isInteger(picked) && picked >= 1)) return undefined;
+    return picked === current ? undefined : picked;
+  }
+
+  // The bag a saved shot counts against, for its details. Empty with no
+  // bag, or before the bags have been read.
+  function shotBagText(shot, bags) {
+    const id = shot && typeof shot.bean_bag_id === "number" ? shot.bean_bag_id : null;
+    if (id === null || !Array.isArray(bags)) return "";
+    const list = bags.filter(isBag);
+    const bag = list.find(function (item) { return item.id === id; });
+    return bag ? shotBagLabel(bag, list) : "Bag " + id + " (not in the list)";
+  }
+
   // The low-bag notice choices: off, or 1 to 10 shots, plus a value set
   // another way (the API takes up to 20) so the select can show it.
   function lowShotsChoices(current) {
@@ -2001,6 +2061,9 @@
     bagRowLines: bagRowLines,
     bagGroups: bagGroups,
     bagNames: bagNames,
+    shotBagChoices: shotBagChoices,
+    shotBagChange: shotBagChange,
+    shotBagText: shotBagText,
     lowShotsChoices: lowShotsChoices,
     visualizerShotUrl: visualizerShotUrl,
     visualizerOutcome: visualizerOutcome,

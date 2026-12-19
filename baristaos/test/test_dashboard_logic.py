@@ -2807,6 +2807,110 @@ class TestBeanBags:
         assert "notice.className = 'bean-notice';" in self.page
 
 
+class TestShotBag:
+    """Issue 164: the shot form can move a shot to another bag."""
+
+    def setup_method(self):
+        self.page = (
+            Path(__file__).resolve().parents[1] / "web" / "static" / "index.html"
+        ).read_text(encoding="utf-8")
+
+    def choices(self, bags, current="null"):
+        return call("logic.shotBagChoices(%s, %s)" % (json.dumps(bags), current))
+
+    def test_no_bag_then_open_bags_then_archived_ones(self):
+        bags = [
+            _bag(id=4, name="Guji", roast_date=None),
+            _bag(id=3, name="Old", archived=True, roast_date=None),
+            _bag(id=2, name="Gicha", roast_date=None),
+        ]
+        assert self.choices(bags) == [
+            {"value": "", "label": "No bag"},
+            {"value": "4", "label": "Guji"},
+            {"value": "2", "label": "Gicha"},
+            {"value": "3", "label": "Old (archived)"},
+        ]
+        assert self.choices([]) == [{"value": "", "label": "No bag"}]
+        assert self.choices(None) == [{"value": "", "label": "No bag"}]
+
+    def test_a_repeated_name_says_which_bag(self):
+        bags = [
+            _bag(id=5, name="Kiambu", roast_date="2026-12-03"),
+            _bag(id=2, name="Kiambu", roast_date=None, archived=True),
+            _bag(id=1, name="Gicha", roast_date="2026-11-03"),
+        ]
+        labels = [choice["label"] for choice in self.choices(bags)]
+        assert labels[1].startswith("Kiambu · roasted ")
+        assert labels[2] == "Gicha"
+        assert labels[3] == "Kiambu · bag 2 (archived)"
+
+    def test_a_bag_the_list_lacks_stays_a_choice(self):
+        bags = [_bag(id=2, name="Gicha"), {"id": "x", "name": "Broken"}]
+        assert self.choices(bags, "7") == [
+            {"value": "", "label": "No bag"},
+            {"value": "2", "label": "Gicha"},
+            {"value": "7", "label": "Bag 7 (not in the list)"},
+        ]
+        assert len(self.choices(bags, "2")) == 2
+
+    def test_only_a_changed_bag_is_sent(self):
+        def change(current, value):
+            script = "(function () { const v = logic.shotBagChange(%s, %s);"
+            script += " return v === undefined ? 'unchanged' : v; })()"
+            return call(script % (current, json.dumps(value)))
+
+        assert change("3", "3") == "unchanged"
+        assert change("null", "") == "unchanged"
+        assert change("undefined", "") == "unchanged"
+        assert change("3", "4") == 4
+        assert change("3", "") is None
+        assert change("null", "4") == 4
+        for bad in ("0", "-1", "1.5", "x"):
+            assert change("3", bad) == "unchanged", bad
+
+    def test_the_details_name_the_shot_bag(self):
+        bags = json.dumps(
+            [
+                _bag(id=2, name="Gicha"),
+                _bag(id=1, name="Kiambu", archived=True),
+            ]
+        )
+
+        def text(shot, listed=bags):
+            return call("logic.shotBagText(%s, %s)" % (json.dumps(shot), listed))
+
+        assert text({"bean_bag_id": 2}) == "Gicha"
+        assert text({"bean_bag_id": 1}) == "Kiambu (archived)"
+        assert text({"bean_bag_id": 9}) == "Bag 9 (not in the list)"
+        assert text({}) == ""
+        # Before the bags have been read, nothing is guessed.
+        assert text({"bean_bag_id": 2}, "null") == ""
+
+    def test_the_form_sends_the_bag_only_when_it_changed(self):
+        start = self.page.index("async function saveShotDetails(")
+        save = self.page[start : self.page.index("\n}\n", start)]
+        literal = save[save.index("const body = {") :]
+        literal = literal[: literal.index("};")]
+        assert "bean_bag_id" not in literal
+        assert "DashboardLogic.shotBagChange(shot.bean_bag_id, bagSelect.value)" in save
+        assert "if (moved !== undefined) body.bean_bag_id = moved;" in save
+        assert save.index("body.bean_bag_id = moved;") < save.index(
+            "JSON.stringify(body)"
+        )
+        # A move changes two bags' amounts: they are read again.
+        assert "if ('bean_bag_id' in body) {" in save
+        assert "loadBeans();" in save
+
+    def test_the_page_checks_for_the_new_logic(self):
+        # A cached dashboard_logic.js from before the update has none of
+        # these: the form and the details go on without the bag.
+        assert "typeof DashboardLogic.shotBagChoices !== 'function'" in self.page
+        assert "typeof DashboardLogic.shotBagChange === 'function'" in self.page
+        assert "typeof DashboardLogic.shotBagText === 'function'" in self.page
+        assert "select.name = 'bean_bag_id';" in self.page
+        assert ".shot-field select {" in self.page
+
+
 VISUALIZER_URL = "https://visualizer.coffee/shots/15d4ec9f-7f86-4f63-b2ac-cfce8277f33f"
 
 

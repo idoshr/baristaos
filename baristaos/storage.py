@@ -34,7 +34,7 @@ from typing import Callable, Mapping, Optional
 from baristaos.bean_bags import BeanBags
 from baristaos.channeling_guard import ChannelingThresholds
 from baristaos.reference_shots import ReferenceShots, saved_shot_ids
-from baristaos.shot_history import ShotHistory, ShotReadError
+from baristaos.shot_history import ShotHistory, ShotReadError, clean_bag_id
 from baristaos.sqlite_store import (
     DATABASE_NAME,
     SIM_DATABASE_NAME,
@@ -119,6 +119,7 @@ class Stores:
       shots take ids above theirs.
     - ``link`` ties the stores together once, when the dashboard starts.
     - ``references_payload`` prunes a reference only when the log loaded.
+    - ``update_shot`` moves a shot only to a bag that is stored.
     - ``beans_payload`` and ``active_bean_payload`` count each bag's doses
       from the shots.
 
@@ -173,6 +174,22 @@ class Stores:
         except ShotReadError as error:
             print(error)
             return self.references.current()
+
+    def update_shot(self, shot_id: int, fields: dict) -> Optional[dict]:
+        """Save a shot's details, or move it to another bag. None: no such shot.
+
+        ``bean_bag_id`` must name a stored bag, archived or not, so a shot
+        can go back to the bag it came from; ``None`` unlinks the shot. A
+        bad or unknown id raises ``ValueError`` before anything changes.
+        Bags are never deleted, so a bag found here is still there when the
+        shot is saved. The rest is ``ShotHistory.update``: only the fields
+        sent change.
+        """
+        if "bean_bag_id" in fields:
+            bag_id = clean_bag_id(fields["bean_bag_id"])
+            if bag_id is not None and not self.beans.has(bag_id):
+                raise ValueError(f"unknown bean bag: {bag_id}")
+        return self.shot_history.update(shot_id, fields)
 
     def beans_payload(self) -> dict:
         """Every bean bag, newest first, with what its shots say about it."""

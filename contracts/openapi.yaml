@@ -590,9 +590,10 @@ components:
           minimum: 1
           nullable: true
           description: >-
-            Optional. The bean bag that was active when the shot started. Its
-            dose counts against that bag. Shots saved before bags existed have
-            no such key.
+            Optional. The bean bag the shot counts against: the one that was
+            active when the shot started, unless POST /api/shots/{id} moved it
+            since. Its dose counts against that bag. Shots saved before bags
+            existed, or unlinked since, have no such key.
     Shot:
       allOf:
         - $ref: "#/components/schemas/ShotSummary"

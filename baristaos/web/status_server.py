@@ -422,14 +422,19 @@ class StatusServer:
         )
 
     def _update_shot(self, shot_id):
-        """Save dose, bean, grind, note and rating. All of them are optional."""
+        """Save dose, bean, grind, note and rating, or move the shot to
+        another bag with ``bean_bag_id``. All of them are optional.
+
+        A bag id must name a stored bag, archived or not; ``null`` unlinks
+        the shot. A bad value answers 400 and changes nothing.
+        """
         if request.headers.get("X-Espresso-Dashboard") != "1":
             return jsonify({"error": "missing dashboard header"}), 403
         body = request.get_json(silent=True)
         if not isinstance(body, dict):
             return jsonify({"error": "expected an object"}), 400
         try:
-            shot = self.shot_history.update(shot_id, body)
+            shot = self.stores.update_shot(shot_id, body)
         except ValueError as error:
             return jsonify({"error": str(error)}), 400
         except ShotSaveError as error:

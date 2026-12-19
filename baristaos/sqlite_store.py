@@ -55,7 +55,7 @@ from baristaos.json_store import dumps_compact
 from baristaos.reference_shots import ReferenceSaveError, ReferenceShots
 from baristaos.reference_shots import _parse as _parse_references
 from baristaos.shot_history import (
-    _DETAIL_FIELDS,
+    _EDIT_FIELDS,
     ShotHistory,
     ShotPendingError,
     ShotReadError,
@@ -1263,19 +1263,21 @@ class SqliteShotHistory(ShotHistory):
         return self._present(shot, derived, samples)
 
     def update(self, shot_id: int, fields: dict) -> Optional[dict]:
-        """Replace the optional notes on one shot, in one transaction.
+        """Replace the optional notes on one shot, or move it to a bag, in one
+        transaction.
 
         The same rules as :meth:`ShotHistory.update`. The transaction writes
-        only the details this edit sets, and the remembered dose or bean only
-        when it sets that. A write that fails for now stays queued and is
-        written with the next change, as the JSON log's file is. One that can
-        never succeed is undone by the writer, whether or not this call is
-        still waiting, and raises :class:`ShotSaveError` here.
+        only the details this edit sets, ``bean_bag_id`` among them, and the
+        remembered dose or bean only when it sets that. A write that fails
+        for now stays queued and is written with the next change, as the JSON
+        log's file is. One that can never succeed is undone by the writer,
+        whether or not this call is still waiting, and raises
+        :class:`ShotSaveError` here.
 
         The curve is read first, for the reply: if it cannot be read, nothing
         is changed and :class:`ShotReadError` is raised.
         """
-        unknown = sorted(set(fields) - set(_DETAIL_FIELDS))
+        unknown = sorted(set(fields) - set(_EDIT_FIELDS))
         if unknown:
             raise ValueError("unknown fields: " + ", ".join(unknown))
         cleaned = _clean_details(fields)
@@ -1698,7 +1700,8 @@ def _update_details(
     """The details one edit sets, and the dose or bean it makes the prefill.
 
     Only those: a value another edit set and has not written yet is never
-    carried along. ``changes`` keys are detail fields, checked by the caller.
+    carried along. ``changes`` keys are detail fields or ``bean_bag_id``,
+    each a column of ``shots``, checked by the caller.
     """
     assignments = ", ".join(f"{key} = ?" for key in changes)
 

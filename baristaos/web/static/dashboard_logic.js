@@ -1758,6 +1758,17 @@
     return bag ? shotBagLabel(bag, list) : "Bag " + id + " (not in the list)";
   }
 
+  // True when a shot in both lists of saved shots counts against another
+  // bag in the second: another phone moved it, so two bags' amounts moved.
+  function shotBagMoved(before, after) {
+    if (!Array.isArray(before) || !Array.isArray(after)) return false;
+    return after.some(function (shot) {
+      if (!shot) return false;
+      const was = before.find(function (item) { return !!item && item.id === shot.id; });
+      return !!was && was.bean_bag_id !== shot.bean_bag_id;
+    });
+  }
+
   // The low-bag notice choices: off, or 1 to 10 shots, plus a value set
   // another way (the API takes up to 20) so the select can show it.
   function lowShotsChoices(current) {
@@ -2069,6 +2080,7 @@
     shotBagChoices: shotBagChoices,
     shotBagChange: shotBagChange,
     shotBagText: shotBagText,
+    shotBagMoved: shotBagMoved,
     lowShotsChoices: lowShotsChoices,
     visualizerShotUrl: visualizerShotUrl,
     visualizerOutcome: visualizerOutcome,

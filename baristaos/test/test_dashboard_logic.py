@@ -2955,6 +2955,69 @@ class TestShotBag:
         assert "cached.bean_bag_id !== shot.bean_bag_id" in drop
         assert "cached.started_at !== shot.started_at" in drop
 
+    def test_a_move_is_seen_between_two_lists_of_shots(self):
+        def moved(before, after):
+            return call(
+                "logic.shotBagMoved(%s, %s)" % (json.dumps(before), json.dumps(after))
+            )
+
+        on_one = [{"id": 2, "bean_bag_id": 1}, {"id": 1}]
+        assert moved(on_one, on_one) is False
+        assert moved(on_one, [{"id": 2, "bean_bag_id": 3}, {"id": 1}]) is True
+        # Unlinked, or linked: the key comes or goes.
+        assert moved(on_one, [{"id": 2}, {"id": 1}]) is True
+        linked = [{"id": 2, "bean_bag_id": 1}, {"id": 1, "bean_bag_id": 1}]
+        assert moved(on_one, linked) is True
+        # A new shot, or one that left the list, moved nothing.
+        assert moved(on_one, [{"id": 3, "bean_bag_id": 2}] + on_one) is False
+        assert moved(on_one, on_one[:1]) is False
+        assert moved([], on_one) is False
+        assert moved(None, on_one) is False
+        assert moved(on_one, None) is False
+
+    def test_a_move_on_another_phone_reads_the_bag_list_again(self):
+        start = self.page.index("function renderRecent(")
+        recent = self.page[start : self.page.index("\n}\n", start)]
+        moved = recent[recent.index("historySig = historySigNext;") - 400 :]
+        # Worked out against the list as it was, before it is replaced.
+        check = "DashboardLogic.shotBagMoved(historyShots, recent);"
+        assert moved.index(check) < moved.index("historyShots = recent;")
+        assert "typeof DashboardLogic.shotBagMoved === 'function'" in moved
+        assert moved.index("historyShots = recent;") < moved.index(
+            "if (bagMoved) loadBeans();"
+        )
+
+    def test_a_move_on_another_phone_keeps_an_open_draft(self):
+        start = self.page.index("function renderRecent(")
+        recent = self.page[start : self.page.index("\n}\n", start)]
+        moved = recent[recent.index("historySig = historySigNext;") :]
+        editing = "const editing = document.querySelector('#shot-sheet .shot-form');"
+        assert editing in moved
+        guarded = (
+            "if (selectedShotId != null && !editing) showShot(selectedShotId, false);"
+        )
+        assert guarded in moved
+        assert "if (selectedShotId != null) showShot(" not in moved
+
+    def test_a_read_that_crossed_a_move_is_not_kept(self):
+        start = self.page.index("async function loadShot(")
+        load = self.page[start : self.page.index("\n}\n", start)]
+        assert "const listed = historyShots.find(item => item.id === id);" in load
+        assert (
+            "if (!listed || listed.bean_bag_id === shot.bean_bag_id) "
+            "shotCache.set(id, shot);"
+        ) in load
+        assert load.count("shotCache.set(") == 1
+
+    def test_a_failed_bag_list_read_is_tried_again(self):
+        start = self.page.index("async function loadBeans(")
+        load = self.page[start : self.page.index("\n}\n", start)]
+        failed = load[load.index("} catch (err) {") :]
+        assert failed.index("beansRead = false;") < failed.index("} finally {")
+        start = self.page.index("function renderBeans(")
+        render = self.page[start : self.page.index("\n}\n", start)]
+        assert "const retry = !beansRead && !beanReads" in render
+
 
 VISUALIZER_URL = "https://visualizer.coffee/shots/15d4ec9f-7f86-4f63-b2ac-cfce8277f33f"
 

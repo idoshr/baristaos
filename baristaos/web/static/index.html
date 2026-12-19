@@ -3125,17 +3125,25 @@ function renderRecent(block) {
     }
     return;
   }
+  // Another phone moved a shot: two bags' amounts moved, and the status
+  // reads the bag list again only when the active bag changes.
+  const bagMoved = typeof DashboardLogic.shotBagMoved === 'function' &&
+    DashboardLogic.shotBagMoved(historyShots, recent);
   historySig = historySigNext;
   flagsSig = flagsSigNext;
   historyShots = recent;
   dropStaleFlags(recent);
+  if (bagMoved) loadBeans();
   if (!recent.some(shot => shot.id === selectedShotId)) {
     selectedShotId = null;
     document.getElementById('shot-sheet').hidden = true;
     bindShotShare(null);
   }
   paintHistoryList();
-  if (selectedShotId != null) showShot(selectedShotId, false);
+  // Not over details being edited: Save and Cancel repaint the shot as it
+  // is then, and a detail the summary no longer matches is read afresh.
+  const editing = document.querySelector('#shot-sheet .shot-form');
+  if (selectedShotId != null && !editing) showShot(selectedShotId, false);
 }
 
 function paintRecentTiles(tiles) {
@@ -3278,7 +3286,10 @@ async function loadShot(id) {
     throw error;
   }
   const shot = await res.json();
-  shotCache.set(id, shot);
+  // A shot another phone moved while this read was out: the summary that
+  // moved it found nothing cached to drop. Keep only what agrees with it.
+  const listed = historyShots.find(item => item.id === id);
+  if (!listed || listed.bean_bag_id === shot.bean_bag_id) shotCache.set(id, shot);
   return shot;
 }
 
@@ -5214,8 +5225,9 @@ let activeBag = null;
 let lowShots = 3;
 let beanState = null;
 let beanNames = {};
-// The list has been read once. Set only by an answer, so a failed first
-// read is tried again on a later poll, no more than every 10 s.
+// The last read of the list was answered. Set only by an answer, and
+// cleared by a read that failed, so it is tried again on a later poll, no
+// more than every 10 s: the first read, or one after a shot moved bags.
 let beansRead = false;
 let beanReads = 0;
 let beanReadFailedAt = 0;
@@ -5270,6 +5282,7 @@ async function loadBeans() {
     const state = await res.json();
     if (epoch === beanWriteEpoch && !beanWrites) applyBeanState(state);
   } catch (err) {
+    beansRead = false;
     beanReadFailedAt = Date.now();
   } finally {
     beanReads -= 1;

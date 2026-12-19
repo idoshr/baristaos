@@ -3027,6 +3027,7 @@ class TestShotBag:
 let beanWriteEpoch = 0;
 let beanWrites = 0;
 let beanReads = 0;
+let beanReadSeq = 0;
 let beanReadFailedAt = 0;
 let beansRead = true;
 const applied = [];
@@ -3074,6 +3075,7 @@ const BEAN_RETRY_MS = 10000;
 let beanWriteEpoch = 0;
 let beanWrites = 0;
 let beanReads = 0;
+let beanReadSeq = 0;
 let beanReadFailedAt = 0;
 let beansRead = true;
 let beanState = null;
@@ -3092,6 +3094,7 @@ function reset() {
   beanWriteEpoch = 0;
   beanWrites = 0;
   beanReads = 0;
+  beanReadSeq = 0;
   beansRead = true;
   applied.length = 0;
   answers.length = 0;
@@ -3156,53 +3159,55 @@ async function dropped(refresh) {
         assert local == tried_again
 
     def test_a_bag_write_answer_from_before_a_move_is_read_again(self):
-        # A bag edited here answers with every bag. Another phone moves a
-        # shot while that answer's body is still being read, and the list
-        # read after the move applies first.
+        # A bag edited here answers with every bag. While that answer's body
+        # is still being read, another phone moves a shot, or a list read
+        # starts for another reason, such as a new active bag, and that read
+        # applies first.
         script = self._bag_list_script(
             ["async function postBeans("],
             """
 async function refreshStatus() {}
 function showToast() {}
 let body = null;
-async function write(moveWhileOut) {
+async function write(meanwhile) {
   reset();
   const done = postBeans('/api/beans/1', { name: 'Guji' });
   answers[0].resolve({
     ok: true, status: 200, json: () => new Promise(resolve => { body = resolve; }),
   });
   await settle();
-  if (moveWhileOut) {
-    moveSeen(true);
-    answers[1].resolve(answer('after the move'));
+  if (meanwhile) {
+    meanwhile();
+    answers[1].resolve(answer('newer'));
     await settle();
   }
-  body({ bags: [], amounts: moveWhileOut ? 'before the move' : 'written' });
+  body({ bags: [], amounts: 'written' });
   const result = await done;
   await settle();
-  const later = answers.slice(moveWhileOut ? 2 : 1);
-  for (const read of later) read.resolve(answer('after the move'));
+  const later = answers.slice(meanwhile ? 2 : 1);
+  for (const read of later) read.resolve(answer('newer'));
   await settle();
   return {
     ok: result.ok, applied: applied.slice(), reads: later.length, read: beansRead,
   };
 }
 (async () => {
-  process.stdout.write(JSON.stringify([await write(false), await write(true)]));
+  process.stdout.write(JSON.stringify([
+    await write(null),
+    await write(() => moveSeen(true)),
+    await write(() => loadBeans()),
+  ]));
 })();
 """,
         )
-        alone, moved = self._run_in_node(script)
+        alone, moved, overtaken = self._run_in_node(script)
         # An ordinary bag edit paints its own answer and reads nothing more.
         assert alone == {"ok": True, "applied": ["written"], "reads": 0, "read": True}
-        # After a move seen while it was out, the list is read again, so
-        # the amounts after the move are the ones left painted.
-        assert moved == {
-            "ok": True,
-            "applied": ["after the move", "before the move", "after the move"],
-            "reads": 1,
-            "read": True,
-        }
+        # Otherwise its answer may be older than the list painted meanwhile:
+        # it is not painted over it, and the list is read again.
+        again = {"ok": True, "applied": ["newer", "newer"], "reads": 1, "read": True}
+        assert moved == again
+        assert overtaken == again
 
     def test_a_move_on_another_phone_keeps_an_open_draft(self):
         start = self.page.index("function renderRecent(")

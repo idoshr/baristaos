@@ -5278,6 +5278,9 @@ const BEAN_RETRY_MS = 10000;
 // dropped: the write's own answer, or the read after the move, is newer.
 let beanWriteEpoch = 0;
 let beanWrites = 0;
+// Counts list reads as they start. A write's answer is not painted over a
+// read that started after the write ended: that read can be newer.
+let beanReadSeq = 0;
 let beanFormOpen = false;
 let showArchivedBags = false;
 
@@ -5317,6 +5320,7 @@ function renderBeans(block, shotRunning) {
 
 async function loadBeans() {
   const epoch = beanWriteEpoch;
+  beanReadSeq += 1;
   // Wanted, and unread until an answer is applied: see beansRead.
   beansRead = false;
   beanReads += 1;
@@ -5367,6 +5371,7 @@ async function postBeans(path, body) {
     beanWriteEpoch += 1;
     beanWrites -= 1;
   }
+  const reads = beanReadSeq;
   let payload = null;
   try {
     payload = await res.json();
@@ -5374,10 +5379,10 @@ async function postBeans(path, body) {
     payload = null;
   }
   if (res.ok && payload) {
-    applyBeanState(payload);
-    // Its answer can predate them, and would replace a newer list: read
-    // the list again after it.
-    if (beanWriteEpoch !== settled) loadBeans();
+    // Its answer can predate those, or a list read that started while it
+    // was being read, and would replace a newer list: read it again then.
+    if (beanWriteEpoch === settled && beanReadSeq === reads) applyBeanState(payload);
+    else loadBeans();
     refreshStatus().catch(() => {});
     return { ok: true };
   }

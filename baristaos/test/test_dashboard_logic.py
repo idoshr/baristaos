@@ -3174,7 +3174,12 @@ class TestBeanBags:
         }
 
     def test_bag_names_by_id(self):
-        bags = [_bag(id=2, name="Gicha"), _bag(id=1), {"id": "3", "name": "x"}]
+        bags = [
+            _bag(id=2, name="Gicha"),
+            _bag(id=1),
+            {"id": "3", "name": "x"},
+            {"id": 2**53 + 1, "name": "Far"},
+        ]
         assert call("logic.bagNames(%s)" % json.dumps(bags)) == {
             "1": "Kiambu",
             "2": "Gicha",
@@ -3422,25 +3427,58 @@ class TestShotBag:
         assert len(self.choices(bags, "2")) == 2
 
     def test_a_bag_number_the_browser_cannot_hold_is_not_a_choice(self):
-        # Both read as 2**53 in the browser: picking either could name the
-        # other. They stay in the list, so the shot shows as it is.
+        # Both read as 2**53 in the browser: picking or naming either could
+        # mean the other. Neither is offered.
         big = 2**53
         bags = [
             _bag(id=big + 1, name="Far", roast_date=None),
             _bag(id=big + 2, name="Farther", roast_date=None),
             _bag(id=big - 1, name="Edge", roast_date=None),
         ]
-        choices = self.choices(bags, str(big + 3))
-        assert [choice.get("disabled") for choice in choices] == [
-            None,
-            True,
-            True,
-            None,
-            True,
+        assert self.choices(bags) == [
+            {"value": "", "label": "No bag"},
+            {"value": str(big - 1), "label": "Edge"},
         ]
-        assert choices[3] == {"value": str(big - 1), "label": "Edge"}
-        assert choices[4]["label"].endswith("(not in the list)")
+        # A shot on one shows that it is on such a bag, without naming one,
+        # and it cannot be picked: Save leaves the shot where it is.
+        for current in (big + 1, big + 3):
+            last = self.choices(bags, str(current))[-1]
+            assert last["label"] == "Bag number too large to show"
+            assert last["disabled"] is True
+            assert len(self.choices(bags, str(current))) == 3
         assert "option.disabled = choice.disabled === true;" in self.page
+
+    def test_a_bag_number_the_browser_cannot_hold_names_no_bag(self):
+        # Bags big + 1 and big + 2 both read as 2**53. The shot is on
+        # big + 2, so Far is the wrong name for it, in its details and as
+        # the bean its form fills in.
+        big = 2**53
+        bags = [
+            _bag(id=big + 1, name="Far", roast_date=None),
+            _bag(id=big + 2, name="Farther", roast_date=None),
+            _bag(id=3, name="Gicha", roast_date=None),
+        ]
+        shot = {"bean_bag_id": big + 2}
+        text = call("logic.shotBagText(%s, %s)" % (json.dumps(shot), json.dumps(bags)))
+        assert text == "Bag number too large to show"
+        names = call("logic.bagNames(%s)" % json.dumps(bags))
+        assert names == {"3": "Gicha"}
+        memory = json.dumps({"last_bean": "Last bean"})
+        for active in (bags[0], bags[2]):
+            known = json.dumps(
+                {"active": active, "names": {str(big): "Far", "3": "Gicha"}}
+            )
+            filled = call(
+                "logic.shotFormDefaults(%s, %s, %s)" % (json.dumps(shot), memory, known)
+            )
+            assert filled["bean"] == "", active["name"]
+        # A bag the browser can hold is filled in as before.
+        safe = json.dumps({"active": bags[2], "names": names})
+        filled = call(
+            "logic.shotFormDefaults(%s, %s, %s)"
+            % (json.dumps({"bean_bag_id": 3}), memory, safe)
+        )
+        assert filled["bean"] == "Gicha"
 
     def test_only_a_changed_bag_is_sent(self):
         def change(current, value, by_hand="undefined"):

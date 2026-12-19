@@ -1159,11 +1159,14 @@
     const beans = bags || {};
     const names = beans.names || {};
     const linkedId = body.bean_bag_id != null ? body.bean_bag_id : null;
-    const linked = linkedId != null ? names[linkedId] : null;
+    // A bag number the browser cannot hold exactly may name another bag:
+    // its name is not known (see bagNames).
+    const exact = linkedId == null || Number.isSafeInteger(linkedId);
+    const linked = linkedId != null && exact ? names[linkedId] : null;
     const activeBag = beans.active && typeof beans.active.name === "string"
       ? beans.active
       : null;
-    const active = activeBag && (linkedId == null || activeBag.id === linkedId)
+    const active = activeBag && (linkedId == null || (exact && activeBag.id === linkedId))
       ? activeBag.name
       : "";
     let bean = "";
@@ -1682,16 +1685,20 @@
     };
   }
 
-  // Bag names by id, for the shot form's bean prefill.
+  // Bag names by id, for the shot form's bean prefill. A bag number too
+  // large for the browser to hold exactly is left out: two such numbers
+  // can read as one, and the name would be the other bag's.
   function bagNames(bags) {
     const names = {};
     (Array.isArray(bags) ? bags : []).forEach(function (bag) {
-      if (bag && typeof bag.id === "number" && typeof bag.name === "string") {
+      if (bag && Number.isSafeInteger(bag.id) && typeof bag.name === "string") {
         names[bag.id] = bag.name;
       }
     });
     return names;
   }
+
+  const BAG_TOO_LARGE = "Bag number too large to show";
 
   function isBag(bag) {
     return Boolean(bag) && typeof bag.id === "number" && typeof bag.name === "string";
@@ -1722,25 +1729,24 @@
   // choice, so a shot can go back to the bag it was made with. The bag the
   // shot names stays one even when the list lacks it, so the form shows
   // the shot as it is. Values are strings, as a select's are. A bag number
-  // too large for the browser to hold exactly is shown but disabled: two
-  // such numbers can read as one, and picking it could name another bag.
+  // too large for the browser to hold exactly is no choice: two such
+  // numbers can read as one, so picking it, or naming it, could mean
+  // another bag. A shot on one shows that, disabled, so Save sends nothing.
   function shotBagChoices(bags, currentId) {
     const list = (Array.isArray(bags) ? bags : []).filter(isBag);
+    const exact = list.filter(function (bag) { return Number.isSafeInteger(bag.id); });
     const choices = [{ value: "", label: "No bag" }];
-    function choice(id, label) {
-      const item = { value: String(id), label: label };
-      if (!Number.isSafeInteger(id)) item.disabled = true;
-      return item;
-    }
-    list
+    exact
       .filter(function (bag) { return !bag.archived; })
-      .concat(list.filter(function (bag) { return bag.archived; }))
+      .concat(exact.filter(function (bag) { return bag.archived; }))
       .forEach(function (bag) {
-        choices.push(choice(bag.id, shotBagLabel(bag, list)));
+        choices.push({ value: String(bag.id), label: shotBagLabel(bag, list) });
       });
-    const known = list.some(function (bag) { return bag.id === currentId; });
+    const known = exact.some(function (bag) { return bag.id === currentId; });
     if (typeof currentId === "number" && !known) {
-      choices.push(choice(currentId, "Bag " + currentId + " (not in the list)"));
+      choices.push(Number.isSafeInteger(currentId)
+        ? { value: String(currentId), label: "Bag " + currentId + " (not in the list)" }
+        : { value: String(currentId), label: BAG_TOO_LARGE, disabled: true });
     }
     return choices;
   }
@@ -1760,10 +1766,12 @@
   }
 
   // The bag a saved shot counts against, for its details. Empty with no
-  // bag, or before the bags have been read.
+  // bag, or before the bags have been read. A number too large for the
+  // browser to hold exactly is not looked up (see shotBagChoices).
   function shotBagText(shot, bags) {
     const id = shot && typeof shot.bean_bag_id === "number" ? shot.bean_bag_id : null;
     if (id === null || !Array.isArray(bags)) return "";
+    if (!Number.isSafeInteger(id)) return BAG_TOO_LARGE;
     const list = bags.filter(isBag);
     const bag = list.find(function (item) { return item.id === id; });
     return bag ? shotBagLabel(bag, list) : "Bag " + id + " (not in the list)";

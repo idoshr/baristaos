@@ -3928,6 +3928,8 @@ async function save(values, meanwhile) {
   shotCache.clear();
   shown.length = 0;
   refreshed = 0;
+  delete shotMemory.last_dose;
+  delete shotMemory.last_bean;
   const done = saveShotDetails(null, shot, form(values));
   meanwhile(shot);
   answer(reply(Object.assign({}, shot, sent[sent.length - 1])));
@@ -3938,6 +3940,7 @@ async function save(values, meanwhile) {
     cached: shotCache.has(2),
     shown: shown.slice(),
     refreshed: refreshed,
+    memory: Object.assign({}, shotMemory),
   };
 }
 // What renderRecent does with a list that changed.
@@ -3945,8 +3948,8 @@ function poll(shot, change) {
   historyShots = [Object.assign({}, shot, change)];
   historyChanges += 1;
 }
-const move = { bag: '4', dataset: { bagPicked: '1' } };
-const note = { bag: '3', note: 'sweet' };
+const move = { bag: '4', dose: '18.5', dataset: { bagPicked: '1' } };
+const note = { bag: '3', note: 'sweet', bean: 'Own' };
 (async () => {
   process.stdout.write(JSON.stringify([
     await save(move, () => {}),
@@ -3968,10 +3971,17 @@ const note = { bag: '3', note: 'sweet' };
             "cached": True,
             "shown": ["cached"],
             "refreshed": 1,
+            "memory": {"last_dose": 18.5},
         }
         # Not painted: the shot is read again. A move reads the status again
-        # anyway; a note alone does so here, for the list.
-        read_again = {"cached": False, "shown": ["read again"], "refreshed": 1}
+        # anyway; a note alone does so here, for the list. The remembered
+        # dose and bean, which other forms fill in, come with the status.
+        read_again = {
+            "cached": False,
+            "shown": ["read again"],
+            "refreshed": 1,
+            "memory": {},
+        }
         assert overtaken == dict(read_again, listed=5, note="")
         assert back == dict(read_again, listed=3, note="")
         assert note_back == dict(read_again, listed=3, note="")
@@ -3981,6 +3991,7 @@ const note = { bag: '3', note: 'sweet' };
             "cached": True,
             "shown": ["cached"],
             "refreshed": 0,
+            "memory": {"last_bean": "Own"},
         }
         # The page counts each list that changed, as poll() does here.
         recent = self._page_function("function renderRecent(")

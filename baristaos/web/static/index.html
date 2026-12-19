@@ -4058,7 +4058,8 @@ async function saveShotDetails(detail, shot, form) {
     const saved = await res.json();
     if (historyChanges !== seen || shotListKey(saved.id) !== sentOn) {
       // Not painted over what the poll showed: the shot is read again, and
-      // so is the list, which this save may have changed since.
+      // so is the list, which this save may have changed since. The status
+      // brings the remembered dose and bean too: the answer's may be older.
       shotCache.delete(saved.id);
       if (!moving) refreshStatus().catch(() => {});
     } else {
@@ -4073,9 +4074,9 @@ async function saveShotDetails(detail, shot, form) {
         });
         historyShots[index] = merged;
       }
+      if (typeof saved.dose === 'number') shotMemory.last_dose = saved.dose;
+      if (typeof saved.bean === 'string' && saved.bean) shotMemory.last_bean = saved.bean;
     }
-    if (typeof saved.dose === 'number') shotMemory.last_dose = saved.dose;
-    if (typeof saved.bean === 'string' && saved.bean) shotMemory.last_bean = saved.bean;
     // The dose moved between bags: read their amounts again.
     if (moving) {
       loadBeans();

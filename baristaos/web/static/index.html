@@ -3102,6 +3102,7 @@ function renderRecent(block) {
     historySig = '';
     flagsSig = '';
     historyShots = [];
+    historyChanges += 1;
     selectedShotId = null;
     document.getElementById('shot-sheet').hidden = true;
     bindShotShare(null);
@@ -3132,6 +3133,7 @@ function renderRecent(block) {
   historySig = historySigNext;
   flagsSig = flagsSigNext;
   historyShots = recent;
+  historyChanges += 1;
   dropStaleFlags(recent);
   // A list read already out may answer with the amounts before the move.
   // This read can be dropped too, if a write here is still out: the list
@@ -3236,6 +3238,10 @@ function paintRecentTiles(tiles) {
 let historySig = '';
 let flagsSig = '';
 let historyShots = [];
+// Counts the lists of saved shots a poll brought that changed one. A save
+// whose answer comes after one of them may be older than what that list
+// showed, even when the shot looks as it did when the save went out.
+let historyChanges = 0;
 
 // A cached detail keeps the flag it was served with. Its curve is the
 // same, so drop only a detail whose flag the summary no longer matches,
@@ -4016,9 +4022,11 @@ async function saveShotDetails(detail, shot, form) {
       : listed ? listed.bean_bag_id : shot.bean_bag_id;
     if (shotBagValue(onBag) !== form.dataset.filledFor) delete body.bean;
   }
-  // The shot as the list has it now. If a poll shows it changed by the
-  // time the answer comes, the answer may be the older of the two.
+  // The shot as the list has it now. If a poll changes the list before
+  // the answer comes, the answer may be the older of the two: the shot can
+  // have changed and changed back since (see historyChanges).
   const sentOn = shotListKey(shot.id);
+  const seen = historyChanges;
   // A move changes two bags' amounts. As for a write to the bags, a bag
   // list read that started before it is not applied after it.
   const moving = 'bean_bag_id' in body;
@@ -4048,9 +4056,11 @@ async function saveShotDetails(detail, shot, form) {
       return;
     }
     const saved = await res.json();
-    if (shotListKey(saved.id) !== sentOn) {
-      // Not painted over what the poll showed: the shot is read again.
+    if (historyChanges !== seen || shotListKey(saved.id) !== sentOn) {
+      // Not painted over what the poll showed: the shot is read again, and
+      // so is the list, which this save may have changed since.
       shotCache.delete(saved.id);
+      if (!moving) refreshStatus().catch(() => {});
     } else {
       shotCache.set(saved.id, saved);
       const index = historyShots.findIndex(item => item.id === saved.id);

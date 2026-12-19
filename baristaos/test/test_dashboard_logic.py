@@ -2546,6 +2546,7 @@ const out = {};
   let historySig = '';
   let flagsSig = '';
   let historyShots = [];
+  let historyChanges = 0;
   let selectedShotId = null;
   const shotCache = new Map();
   let shotLoadToken = 0;
@@ -3877,6 +3878,7 @@ async function write(meanwhile) {
             )
             + """
 let historyShots = [];
+let historyChanges = 0;
 const shotCache = new Map();
 const shotMemory = {};
 let selectedShotId = 2;
@@ -3884,6 +3886,7 @@ let beanWriteEpoch = 0;
 let beanWrites = 0;
 const sent = [];
 const shown = [];
+let refreshed = 0;
 let answer = null;
 function fetch(url, options) {
   sent.push(JSON.parse(options.body));
@@ -3891,7 +3894,7 @@ function fetch(url, options) {
 }
 function showToast() {}
 function loadBeans() {}
-async function refreshStatus() {}
+async function refreshStatus() { refreshed += 1; }
 function paintHistoryList() {}
 function showShot(id) { shown.push(shotCache.has(id) ? 'cached' : 'read again'); }
 const settle = () => new Promise(resolve => setTimeout(resolve, 0));
@@ -3915,33 +3918,80 @@ const reply = shot => ({ ok: true, json: async () => shot });
         )
 
     def test_a_save_answer_a_poll_overtook_is_read_again(self):
-        # A move to bag 4 is out. Another phone moves the shot to bag 5 and a
-        # poll shows it, then the move's answer comes.
+        # A save of shot 2 is out. Another phone changes the shot and polls
+        # show it, then the save's answer comes.
         script = self._save_script(
             """
-async function save(polled) {
+async function save(values, meanwhile) {
   const shot = { id: 2, started_at: 't', bean_bag_id: 3 };
   historyShots = [Object.assign({}, shot)];
   shotCache.clear();
   shown.length = 0;
-  const done = saveShotDetails(null, shot, form({ bag: '4', dataset: { bagPicked: '1' } }));
-  if (polled) historyShots = [Object.assign({}, shot, { bean_bag_id: 5 })];
-  answer(reply(Object.assign({}, shot, { bean_bag_id: 4 })));
+  refreshed = 0;
+  const done = saveShotDetails(null, shot, form(values));
+  meanwhile(shot);
+  answer(reply(Object.assign({}, shot, sent[sent.length - 1])));
   await done;
   return {
     listed: historyShots[0].bean_bag_id,
+    note: historyShots[0].note || '',
     cached: shotCache.has(2),
     shown: shown.slice(),
+    refreshed: refreshed,
   };
 }
+// What renderRecent does with a list that changed.
+function poll(shot, change) {
+  historyShots = [Object.assign({}, shot, change)];
+  historyChanges += 1;
+}
+const move = { bag: '4', dataset: { bagPicked: '1' } };
+const note = { bag: '3', note: 'sweet' };
 (async () => {
-  process.stdout.write(JSON.stringify([await save(false), await save(true)]));
+  process.stdout.write(JSON.stringify([
+    await save(move, () => {}),
+    // Moved to bag 5.
+    await save(move, shot => poll(shot, { bean_bag_id: 5 })),
+    // Moved to bag 5 and back to 3: the shot looks as it did.
+    await save(move, shot => { poll(shot, { bean_bag_id: 5 }); poll(shot, {}); }),
+    // The same for a save of the note alone.
+    await save(note, shot => { poll(shot, { bean_bag_id: 5 }); poll(shot, {}); }),
+    await save(note, () => {}),
+  ]));
 })();
 """
         )
-        alone, overtaken = self._run_in_node(script)
-        assert alone == {"listed": 4, "cached": True, "shown": ["cached"]}
-        assert overtaken == {"listed": 5, "cached": False, "shown": ["read again"]}
+        alone, overtaken, back, note_back, note_alone = self._run_in_node(script)
+        assert alone == {
+            "listed": 4,
+            "note": "",
+            "cached": True,
+            "shown": ["cached"],
+            "refreshed": 1,
+        }
+        # Not painted: the shot is read again. A move reads the status again
+        # anyway; a note alone does so here, for the list.
+        read_again = {"cached": False, "shown": ["read again"], "refreshed": 1}
+        assert overtaken == dict(read_again, listed=5, note="")
+        assert back == dict(read_again, listed=3, note="")
+        assert note_back == dict(read_again, listed=3, note="")
+        assert note_alone == {
+            "listed": 3,
+            "note": "sweet",
+            "cached": True,
+            "shown": ["cached"],
+            "refreshed": 0,
+        }
+        # The page counts each list that changed, as poll() does here.
+        recent = self._page_function("function renderRecent(")
+        moved = recent[recent.index("historySig = historySigNext;") :]
+        assert (
+            moved.index("historyShots = recent;")
+            < moved.index("historyChanges += 1;")
+            < moved.index("dropStaleFlags(recent);")
+        )
+        emptied = recent[recent.index("if (!recent.length) {") :]
+        assert emptied.index("historyChanges += 1;") < emptied.index("return;")
 
     def test_a_bean_filled_in_for_the_old_bag_is_not_saved_after_a_move(self):
         # The form filled in Kenya for bag 3. Another phone moved the shot to

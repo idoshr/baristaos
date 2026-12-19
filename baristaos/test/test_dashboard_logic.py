@@ -3427,12 +3427,13 @@ class TestShotBag:
         assert len(self.choices(bags, "2")) == 2
 
     def test_a_bag_number_the_browser_cannot_hold_is_not_a_choice(self):
-        # Both read as 2**53 in the browser: picking or naming either could
-        # mean the other. Neither is offered.
+        # 2**53 and 2**53 + 1 both read as 2**53 in the browser: picking or
+        # naming either could mean the other. Neither is offered.
         big = 2**53
+        assert call("%d === %d" % (big, big + 1)) is True
         bags = [
-            _bag(id=big + 1, name="Far", roast_date=None),
-            _bag(id=big + 2, name="Farther", roast_date=None),
+            _bag(id=big, name="Far", roast_date=None),
+            _bag(id=big + 1, name="Farther", roast_date=None),
             _bag(id=big - 1, name="Edge", roast_date=None),
         ]
         assert self.choices(bags) == [
@@ -3449,16 +3450,18 @@ class TestShotBag:
         assert "option.disabled = choice.disabled === true;" in self.page
 
     def test_a_bag_number_the_browser_cannot_hold_names_no_bag(self):
-        # Bags big + 1 and big + 2 both read as 2**53. The shot is on
-        # big + 2, so Far is the wrong name for it, in its details and as
-        # the bean its form fills in.
+        # Bags 2**53 (Far) and 2**53 + 1 (Farther) both read as 2**53. The
+        # shot is on Farther, so Far is the wrong name for it, in its
+        # details and as the bean its form fills in, whether looked up by
+        # number or matched against the active bag.
         big = 2**53
+        assert call("%d === %d" % (big, big + 1)) is True
         bags = [
-            _bag(id=big + 1, name="Far", roast_date=None),
-            _bag(id=big + 2, name="Farther", roast_date=None),
+            _bag(id=big, name="Far", roast_date=None),
+            _bag(id=big + 1, name="Farther", roast_date=None),
             _bag(id=3, name="Gicha", roast_date=None),
         ]
-        shot = {"bean_bag_id": big + 2}
+        shot = {"bean_bag_id": big + 1}
         text = call("logic.shotBagText(%s, %s)" % (json.dumps(shot), json.dumps(bags)))
         assert text == "Bag number too large to show"
         names = call("logic.bagNames(%s)" % json.dumps(bags))

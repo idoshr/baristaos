@@ -3012,6 +3012,72 @@ class TestShotBag:
             show.index("paintShot(detail, shot, reference || null);")
         )
 
+    def test_details_opened_while_the_repaint_waits_on_the_read(self):
+        # The page's own showShot and draftFor, run in node against a stub
+        # sheet: the detail read is held, Edit opens the form, then the read
+        # comes back with the shot as the server has it.
+        def page_function(name):
+            start = self.page.index(name)
+            return self.page[start : self.page.index("\n}\n", start) + 2]
+
+        stubs = """
+let shotLoadToken = 0;
+let selectedShotId = 2;
+const shotCache = new Map();
+const references = {};
+const REFERENCE_WAIT_MS = 0;
+const DashboardLogic = { shotReference: () => ({ compareId: null }) };
+const sheet = {
+  hidden: true, className: '', dataset: { shotId: '2' }, innerHTML: '', form: null,
+  querySelector(selector) { return selector === '.shot-form' ? this.form : null; },
+};
+const document = { getElementById: () => sheet };
+let painted = 0;
+function paintShot(detail) { painted += 1; detail.form = null; }
+function revealShot() {}
+async function referenceShotFor() { return null; }
+let release = null;
+function loadShot() { return new Promise(resolve => { release = resolve; }); }
+// openedFor: the start time of the shot the form was opened for, or null
+// for no form. read: the start time the held read comes back with.
+async function run(keepEdits, openedFor, read) {
+  painted = 0;
+  sheet.form = null;
+  const done = showShot(2, false, { keepEdits: keepEdits });
+  if (openedFor !== null) sheet.form = { dataset: { startedAt: openedFor } };
+  release({ id: 2, started_at: read });
+  await done;
+  return { kept: sheet.form !== null, painted: painted };
+}
+(async () => {
+  const outcomes = [
+    await run(true, 'A', 'A'),
+    await run(true, 'A', 'B'),
+    await run(false, 'A', 'A'),
+    await run(true, null, 'A'),
+  ];
+  process.stdout.write(JSON.stringify(outcomes));
+})();
+"""
+        script = (
+            page_function("function draftFor(")
+            + page_function("async function showShot(")
+            + stubs
+        )
+        result = subprocess.run(
+            ["node", "-e", script], check=True, capture_output=True, text=True
+        )
+        same, other, foreground, none = json.loads(result.stdout)
+        # A background repaint keeps details opened for the shot it read.
+        assert same == {"kept": True, "painted": 0}
+        # Not a draft for the shot that had the id before: Save would write
+        # it to this one.
+        assert other == {"kept": False, "painted": 1}
+        # Not a repaint asked for in the foreground, such as Cancel.
+        assert foreground == {"kept": False, "painted": 1}
+        # With no form open, the shot is painted as read.
+        assert none == {"kept": False, "painted": 1}
+
     def test_a_read_that_crossed_a_move_is_not_kept(self):
         start = self.page.index("async function loadShot(")
         load = self.page[start : self.page.index("\n}\n", start)]

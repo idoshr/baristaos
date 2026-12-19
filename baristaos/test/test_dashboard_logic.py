@@ -2991,13 +2991,18 @@ class TestShotBag:
         start = self.page.index("function renderRecent(")
         recent = self.page[start : self.page.index("\n}\n", start)]
         moved = recent[recent.index("historySig = historySigNext;") :]
-        editing = "const editing = document.querySelector('#shot-sheet .shot-form');"
-        assert editing in moved
+        assert "const form = document.querySelector('#shot-sheet .shot-form');" in moved
         guarded = (
-            "if (selectedShotId != null && !editing) showShot(selectedShotId, false);"
+            "if (selectedShotId != null && !keepDraft) showShot(selectedShotId, false);"
         )
         assert guarded in moved
         assert "if (selectedShotId != null) showShot(" not in moved
+        # Only on the shot it was opened for: after a switch back to JSON,
+        # another shot can have its id, and the draft would be saved to it.
+        assert "form.dataset.startedAt === String(open.started_at)" in moved
+        start = self.page.index("function openShotForm(")
+        opened = self.page[start : self.page.index("\n}\n", start)]
+        assert "form.dataset.startedAt = String(shot.started_at);" in opened
 
     def test_a_read_that_crossed_a_move_is_not_kept(self):
         start = self.page.index("async function loadShot(")

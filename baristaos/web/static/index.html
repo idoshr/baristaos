@@ -3142,8 +3142,13 @@ function renderRecent(block) {
   paintHistoryList();
   // Not over details being edited: Save and Cancel repaint the shot as it
   // is then, and a detail the summary no longer matches is read afresh.
-  const editing = document.querySelector('#shot-sheet .shot-form');
-  if (selectedShotId != null && !editing) showShot(selectedShotId, false);
+  // Only while it is the shot the form was opened for: after a restart on
+  // other data, such as a switch back to JSON, another shot has its id.
+  const form = document.querySelector('#shot-sheet .shot-form');
+  const open = recent.find(shot => shot.id === selectedShotId);
+  const keepDraft = !!form && !!open &&
+    form.dataset.startedAt === String(open.started_at);
+  if (selectedShotId != null && !keepDraft) showShot(selectedShotId, false);
 }
 
 function paintRecentTiles(tiles) {
@@ -3764,6 +3769,8 @@ function openShotForm(detail, shot) {
   );
   const form = document.createElement('form');
   form.className = 'shot-form';
+  // Which shot the draft is for, should another shot take its id.
+  form.dataset.startedAt = String(shot.started_at);
   form.addEventListener('submit', event => {
     event.preventDefault();
     saveShotDetails(detail, shot, form);

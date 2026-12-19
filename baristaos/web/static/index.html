@@ -3133,17 +3133,22 @@ function renderRecent(block) {
   flagsSig = flagsSigNext;
   historyShots = recent;
   dropStaleFlags(recent);
-  if (bagMoved) loadBeans();
+  // A list read already out may answer with the amounts before the move.
+  if (bagMoved) {
+    beanWriteEpoch += 1;
+    loadBeans();
+  }
   if (!recent.some(shot => shot.id === selectedShotId)) {
     selectedShotId = null;
     document.getElementById('shot-sheet').hidden = true;
     bindShotShare(null);
   }
   paintHistoryList();
-  // Not over details being edited for this shot: Save and Cancel repaint
-  // it as it is then, and a detail the summary no longer matches is read
-  // afresh. A draft for another shot that had this id is replaced. Details
-  // opened while the repaint waits on the read stay, if for this shot.
+  // Not over details being edited for this shot when only its bag moved:
+  // Save and Cancel repaint it as it is then, and a detail the summary no
+  // longer matches is read afresh. Any other draft is replaced (see
+  // draftFor). Details opened while the repaint waits on the read stay,
+  // on the same terms.
   const sheet = document.getElementById('shot-sheet');
   const open = recent.find(shot => shot.id === selectedShotId);
   const drafting = !!sheet.querySelector('.shot-form');
@@ -3292,10 +3297,10 @@ async function loadShot(id) {
     throw error;
   }
   const shot = await res.json();
-  // A shot another phone moved while this read was out: the summary that
-  // moved it found nothing cached to drop. Keep only what agrees with it.
-  const listed = historyShots.find(item => item.id === id);
-  if (!listed || listed.bean_bag_id === shot.bean_bag_id) shotCache.set(id, shot);
+  shotCache.set(id, shot);
+  // A summary that moved on while this read was out found nothing cached
+  // to drop then, such as another phone moving the shot: check it now.
+  dropStaleFlags(historyShots);
   return shot;
 }
 
@@ -3403,12 +3408,21 @@ function toggleShot(id) {
 // the shot without one.
 const REFERENCE_WAIT_MS = 300;
 
-// Details being edited for this shot, which a background repaint keeps.
-// Not a draft for another shot that had its id: after a restart on other
-// data, such as a switch back to JSON, Save would write it to this one.
+// A shot as its form opened on it: which shot, and the details Save sends.
+function shotFormSig(shot) {
+  return JSON.stringify([
+    shot.started_at, shot.dose, shot.bean, shot.grind, shot.note, shot.rating,
+  ]);
+}
+
+// Details being edited for this shot as it still is, which a background
+// repaint keeps: only its bag moved since the form opened. Not a draft
+// for another shot that had its id (after a restart on other data, such
+// as a switch back to JSON), nor one whose details another phone has
+// changed since: Save sends every field, and would undo that change.
 function draftFor(detail, shot) {
   const form = detail.querySelector('.shot-form');
-  return !!form && !!shot && form.dataset.startedAt === String(shot.started_at);
+  return !!form && !!shot && form.dataset.shot === shotFormSig(shot);
 }
 
 // keepEdits: a background repaint. Details opened for editing while the
@@ -3778,8 +3792,8 @@ function openShotForm(detail, shot) {
   );
   const form = document.createElement('form');
   form.className = 'shot-form';
-  // Which shot the draft is for, should another shot take its id.
-  form.dataset.startedAt = String(shot.started_at);
+  // The shot the draft is for, as it was: see draftFor.
+  form.dataset.shot = shotFormSig(shot);
   form.addEventListener('submit', event => {
     event.preventDefault();
     saveShotDetails(detail, shot, form);
@@ -5248,8 +5262,9 @@ let beansRead = false;
 let beanReads = 0;
 let beanReadFailedAt = 0;
 const BEAN_RETRY_MS = 10000;
-// Bumped as each write starts and ends. A list read that overlapped a
-// write is dropped: the write's own answer is newer.
+// Bumped as each write starts and ends, and when the shot list shows
+// that another phone moved a shot. A list read that overlapped one is
+// dropped: the write's own answer, or the read after the move, is newer.
 let beanWriteEpoch = 0;
 let beanWrites = 0;
 let beanFormOpen = false;

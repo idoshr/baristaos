@@ -259,7 +259,20 @@ def clean_edit(fields: dict) -> dict:
     unknown = sorted(set(fields) - set(_EDIT_FIELDS))
     if unknown:
         raise ValueError("unknown fields: " + ", ".join(unknown))
-    return _clean_details(fields)
+    cleaned: dict = {}
+    if "dose" in fields:
+        cleaned["dose"] = _clean_dose(fields["dose"])
+    if "bean" in fields:
+        cleaned["bean"] = _clean_text(fields["bean"], "bean", BEAN_LIMIT)
+    if "grind" in fields:
+        cleaned["grind"] = _clean_text(fields["grind"], "grind", GRIND_LIMIT)
+    if "note" in fields:
+        cleaned["note"] = _clean_text(fields["note"], "note", NOTE_LIMIT)
+    if "rating" in fields:
+        cleaned["rating"] = _clean_rating(fields["rating"])
+    if "bean_bag_id" in fields:
+        cleaned["bean_bag_id"] = clean_bag_id(fields["bean_bag_id"])
+    return cleaned
 
 
 def _empty_usage() -> dict:
@@ -1360,24 +1373,6 @@ class ShotHistory:
         except (TypeError, ValueError) as error:
             print(f"Ignoring unreadable shot in {self.state_path}: {error}")
             return None
-
-
-def _clean_details(fields: dict) -> dict:
-    """Validate only the keys the caller sent."""
-    cleaned: dict = {}
-    if "dose" in fields:
-        cleaned["dose"] = _clean_dose(fields["dose"])
-    if "bean" in fields:
-        cleaned["bean"] = _clean_text(fields["bean"], "bean", BEAN_LIMIT)
-    if "grind" in fields:
-        cleaned["grind"] = _clean_text(fields["grind"], "grind", GRIND_LIMIT)
-    if "note" in fields:
-        cleaned["note"] = _clean_text(fields["note"], "note", NOTE_LIMIT)
-    if "rating" in fields:
-        cleaned["rating"] = _clean_rating(fields["rating"])
-    if "bean_bag_id" in fields:
-        cleaned["bean_bag_id"] = clean_bag_id(fields["bean_bag_id"])
-    return cleaned
 
 
 def _wall_time() -> float:

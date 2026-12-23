@@ -11,13 +11,8 @@ import pytest
 LOGIC = Path(__file__).resolve().parents[1] / "web" / "static" / "dashboard_logic.js"
 
 
-def call(expression):
-    """Evaluate `expression` against the real dashboard logic module."""
-    script = (
-        "const logic = require(%s);\n" % json.dumps(str(LOGIC))
-        + "const value = (%s);\n" % expression
-        + "process.stdout.write(JSON.stringify(value));\n"
-    )
+def run_node(script):
+    """Run `script` in node; return the JSON it prints."""
     result = subprocess.run(
         ["node", "-e", script],
         check=True,
@@ -25,6 +20,16 @@ def call(expression):
         text=True,
     )
     return json.loads(result.stdout)
+
+
+def call(expression):
+    """Evaluate `expression` against the real dashboard logic module."""
+    script = (
+        "const logic = require(%s);\n" % json.dumps(str(LOGIC))
+        + "const value = (%s);\n" % expression
+        + "process.stdout.write(JSON.stringify(value));\n"
+    )
+    return run_node(script)
 
 
 class TestConnectionCopy:
@@ -2615,13 +2620,7 @@ def run_sheet(scenario):
         .replace("/*LOGIC*/", json.dumps(str(LOGIC)))
         .replace("/*PAGE*/", code)
     )
-    result = subprocess.run(
-        ["node", "-e", script],
-        check=True,
-        capture_output=True,
-        text=True,
-    )
-    return json.loads(result.stdout)
+    return run_node(script)
 
 
 class TestShotDetailRefresh:
@@ -3601,7 +3600,7 @@ class TestShotBag:
         assert "if (moved !== undefined) body.bean_bag_id = moved;" in save
         # Set by the picker's own change event only, so an untouched picker
         # on a draft kept across another phone's move sends nothing.
-        opened = self._page_function("function openShotForm(")
+        opened = _page_function(self.page, "openShotForm")
         listener = opened[opened.index("select.addEventListener('change', () => {") :]
         assert listener.index("form.dataset.bagPicked = '1';") < listener.index(
             "if (ownBean || bean.value !== form.dataset.filled) return;"
@@ -3673,16 +3672,6 @@ class TestShotBag:
         assert moved(None, on_one) is False
         assert moved(on_one, None) is False
 
-    def _page_function(self, name):
-        start = self.page.index(name)
-        return self.page[start : self.page.index("\n}\n", start) + 2]
-
-    def _run_in_node(self, script):
-        result = subprocess.run(
-            ["node", "-e", script], check=True, capture_output=True, text=True
-        )
-        return json.loads(result.stdout)
-
     def test_a_move_on_another_phone_reads_the_bag_list_again(self):
         start = self.page.index("function renderRecent(")
         recent = self.page[start : self.page.index("\n}\n", start)]
@@ -3702,7 +3691,7 @@ class TestShotBag:
         block = recent[recent.index("  if (bagMoved) {") :]
         block = block[: block.index("\n  }\n") + 4]
         script = (
-            self._page_function("async function loadBeans(")
+            _page_function(self.page, "loadBeans")
             + """
 let beanWriteEpoch = 0;
 let beanWrites = 0;
@@ -3733,7 +3722,7 @@ function moveSeen(bagMoved) {
 })();
 """
         )
-        assert self._run_in_node(script) == ["after the move"]
+        assert run_node(script) == ["after the move"]
 
     def _bag_list_script(self, functions, body):
         # The page's loadBeans, applyBeanState, move refresh and renderBeans'
@@ -3748,9 +3737,9 @@ function moveSeen(bagMoved) {
         check = render[render.index("const retry = ") + len("const retry = ") :]
         check = check[: check.index(";")]
         return (
-            self._page_function("async function loadBeans(")
-            + self._page_function("function applyBeanState(")
-            + "".join(self._page_function(name) for name in functions)
+            _page_function(self.page, "loadBeans")
+            + _page_function(self.page, "applyBeanState")
+            + "".join(_page_function(self.page, name) for name in functions)
             + """
 const BEAN_RETRY_MS = 10000;
 let beanWriteEpoch = 0;
@@ -3795,50 +3784,48 @@ function retry() { return """
             + body
         )
 
-    def test_a_move_refresh_dropped_for_a_write_here_is_tried_again(self):
-        # A move saved here is still out when a bag list read answers, so
-        # the read is dropped. The save then fails, which reads nothing of
-        # its own.
+    def test_a_move_refresh_wanted_during_a_write_here_waits_for_it(self):
+        # A move saved here is still out when a bag list read is wanted. Its
+        # answer would be dropped, so none is sent. The save then fails,
+        # which reads nothing of its own.
         script = self._bag_list_script(
             [],
             """
-async function dropped(refresh) {
+async function held(refresh) {
   reset();
   beanWriteEpoch += 1;
   beanWrites += 1;
   refresh();
-  answers[0].resolve(answer('after the move'));
-  await settle();
-  const lost = applied.length === 0;
+  const sent = answers.length;
   beanWriteEpoch += 1;
   beanWrites -= 1;
   const again = retry();
   if (again) {
     loadBeans();
-    answers[1].resolve(answer('after the move'));
+    answers[0].resolve(answer('after the move'));
     await settle();
   }
-  return { dropped: lost, again: again, applied: applied.slice(), read: beansRead };
+  return { sent: sent, again: again, applied: applied.slice(), read: beansRead };
 }
 (async () => {
   const outcomes = [
     // Another phone's move, seen in the shot list.
-    await dropped(() => moveSeen(true)),
+    await held(() => moveSeen(true)),
     // The read after a move saved here, as saveShotDetails starts it once
     // the save succeeds, while a second move saved here is still out.
-    await dropped(() => loadBeans()),
+    await held(() => loadBeans()),
   ];
   process.stdout.write(JSON.stringify(outcomes));
 })();
 """,
         )
         tried_again = {
-            "dropped": True,
+            "sent": 0,
             "again": True,
             "applied": ["after the move"],
             "read": True,
         }
-        remote, local = self._run_in_node(script)
+        remote, local = run_node(script)
         assert remote == tried_again
         assert local == tried_again
 
@@ -3848,7 +3835,7 @@ async function dropped(refresh) {
         # starts for another reason, such as a new active bag, and that read
         # applies first.
         script = self._bag_list_script(
-            ["async function postBeans("],
+            ["postBeans"],
             """
 async function refreshStatus() {}
 function showToast() {}
@@ -3884,7 +3871,7 @@ async function write(meanwhile) {
 })();
 """,
         )
-        alone, moved, overtaken = self._run_in_node(script)
+        alone, moved, overtaken = run_node(script)
         # An ordinary bag edit paints its own answer and reads nothing more.
         assert alone == {"ok": True, "applied": ["written"], "reads": 0, "read": True}
         # Otherwise its answer may be older than the list painted meanwhile:
@@ -3916,7 +3903,7 @@ async function write(meanwhile) {
 })();
 """,
         )
-        newer_first, in_order = self._run_in_node(script)
+        newer_first, in_order = run_node(script)
         assert newer_first == {"applied": ["settings"], "read": True}
         assert in_order == {"applied": ["move refresh", "settings"], "read": True}
 
@@ -3926,12 +3913,12 @@ async function write(meanwhile) {
         return (
             "const DashboardLogic = require(%s);\n" % json.dumps(str(LOGIC))
             + "".join(
-                self._page_function(name)
+                _page_function(self.page, name)
                 for name in (
-                    "function shotFormSig(",
-                    "function shotBagValue(",
-                    "function shotListKey(",
-                    "async function saveShotDetails(",
+                    "shotFormSig",
+                    "shotBagValue",
+                    "shotListKey",
+                    "saveShotDetails",
                 )
             )
             + """
@@ -4088,7 +4075,7 @@ async function twoSaves(editAnswersFirst) {
             move_first,
             read_then_save,
             read_then_stale_save,
-        ) = self._run_in_node(script)
+        ) = run_node(script)
         assert alone == {
             "listed": 4,
             "note": "",
@@ -4143,7 +4130,7 @@ async function twoSaves(editAnswersFirst) {
         assert read_then_stale_save == {"readOlder": True, "tick": True}
         # A poll puts the remembered values in with its tick, before any
         # return, as memoryPoll() and poll() do here.
-        recent = self._page_function("function renderRecent(")
+        recent = _page_function(self.page, "renderRecent")
         assert (
             recent.index("if (readAt > memoryAt) {")
             < recent.index("shotMemory = {")
@@ -4196,7 +4183,7 @@ const filled = { bean: 'Kenya', bag: '3', dataset: { filled: 'Kenya', filledFor:
 })();
 """
         )
-        same, moved, typed, own, picked, unlinked = self._run_in_node(script)
+        same, moved, typed, own, picked, unlinked = run_node(script)
         # Still on the bag it was filled in for: saved, as before.
         assert same == {"bean": "Kenya", "bag": "unsent"}
         # Moved since: left out, so the shot keeps no bean rather than the
@@ -4215,7 +4202,7 @@ const filled = { bean: 'Kenya', bag: '3', dataset: { filled: 'Kenya', filledFor:
         # The page's paintShotBag against a stub sheet. The details only
         # change their Bag row; an open form only gains the picker.
         script = (
-            self._page_function("function paintShotBag(")
+            _page_function(self.page, "paintShotBag")
             + """
 const shotCache = new Map([[2, { id: 2, bean_bag_id: 3 }]]);
 const shotFormBags = new WeakMap();
@@ -4272,7 +4259,7 @@ out.hidden = added.length;
 process.stdout.write(JSON.stringify(out));
 """
         )
-        out = self._run_in_node(script)
+        out = run_node(script)
         assert out["added"] == ["Kenya before actions"]
         assert out["relabelled"] == ["old row replaced by Kenya (archived)"]
         assert out["removed"] == ["old row removed"]
@@ -4281,9 +4268,9 @@ process.stdout.write(JSON.stringify(out));
         assert out["hidden"] == 1
         # Run each time the list is painted, and the form registers its
         # picker for it.
-        apply = self._page_function("function applyBeanState(")
+        apply = _page_function(self.page, "applyBeanState")
         assert "paintShotBag();" in apply
-        opened = self._page_function("function openShotForm(")
+        opened = _page_function(self.page, "openShotForm")
         assert "shotFormBags.set(form, addBag);" in opened
         assert opened.index("addBag();") < opened.index("shotFormBags.set(")
 
@@ -4300,18 +4287,18 @@ process.stdout.write(JSON.stringify(out));
         # Kept only on the shot it was opened for, as it was then, but for
         # its bag: after a switch back to JSON another shot can have its id,
         # and Save sends every field, so it would undo another phone's edit.
-        sig = self._page_function("function shotFormSig(")
+        sig = _page_function(self.page, "shotFormSig")
         fields = (
             "shot.started_at, shot.dose, shot.bean, shot.grind, shot.note, shot.rating"
         )
         assert fields in sig
         assert "bean_bag_id" not in sig
-        draft = self._page_function("function draftFor(")
+        draft = _page_function(self.page, "draftFor")
         assert "form.dataset.shot === shotFormSig(shot)" in draft
-        opened = self._page_function("function openShotForm(")
+        opened = _page_function(self.page, "openShotForm")
         assert "form.dataset.shot = shotFormSig(shot);" in opened
         # The repaint that waited keeps only such a draft.
-        show = self._page_function("async function showShot(")
+        show = _page_function(self.page, "showShot")
         assert show.index("if (keepEdits && draftFor(detail, shot)) return;") < (
             show.index("paintShot(detail, shot, reference || null);")
         )
@@ -4321,9 +4308,9 @@ process.stdout.write(JSON.stringify(out));
         # sheet: the detail read is held, Edit opens the form, then the read
         # comes back with the shot as the server has it.
         script = (
-            self._page_function("function shotFormSig(")
-            + self._page_function("function draftFor(")
-            + self._page_function("async function showShot(")
+            _page_function(self.page, "shotFormSig")
+            + _page_function(self.page, "draftFor")
+            + _page_function(self.page, "showShot")
             + """
 let shotLoadToken = 0;
 let shotRetryTimer = null;
@@ -4367,7 +4354,7 @@ async function run(keepEdits, openedOn, read) {
 })();
 """
         )
-        moved, other, edited, foreground, none = self._run_in_node(script)
+        moved, other, edited, foreground, none = run_node(script)
         # A background repaint keeps details opened for the shot it read,
         # whose bag alone moved.
         assert moved == {"kept": True, "painted": 0}
@@ -4386,11 +4373,11 @@ async function run(keepEdits, openedOn, read) {
         # node: the open shot is cached and its form is open when the shot
         # list shows another phone's change.
         script = (
-            self._page_function("function shotFormSig(")
-            + self._page_function("function draftFor(")
-            + self._page_function("function dropStaleFlags(")
-            + self._page_function("async function loadShot(")
-            + self._page_function("async function showShot(")
+            _page_function(self.page, "shotFormSig")
+            + _page_function(self.page, "draftFor")
+            + _page_function(self.page, "dropStaleFlags")
+            + _page_function(self.page, "loadShot")
+            + _page_function(self.page, "showShot")
             + """
 let shotLoadToken = 0;
 let shotRetryTimer = null;
@@ -4440,7 +4427,7 @@ async function changed(change) {
 })();
 """
         )
-        dose, bag = self._run_in_node(script)
+        dose, bag = run_node(script)
         # The draft goes, and the shot is read again rather than painted
         # from the cache with the old dose, which Edit would offer again.
         assert dose == {"kept": False, "reads": 1, "painted": [19], "cached": True}
@@ -4452,9 +4439,9 @@ async function changed(change) {
         # changed while the detail read was out, so nothing was cached to
         # drop then.
         script = (
-            self._page_function("function shotFormSig(")
-            + self._page_function("function dropStaleFlags(")
-            + self._page_function("async function loadShot(")
+            _page_function(self.page, "shotFormSig")
+            + _page_function(self.page, "dropStaleFlags")
+            + _page_function(self.page, "loadShot")
             + """
 const shotCache = new Map();
 const listed = {
@@ -4483,7 +4470,7 @@ async function read(id, shot) {
 })();
 """
         )
-        agrees, moved, restamped, flagged, edited, unlisted = self._run_in_node(script)
+        agrees, moved, restamped, flagged, edited, unlisted = run_node(script)
         assert agrees == {"returned": True, "cached": True}
         # Read before another phone moved it or edited it, a clock step
         # re-stamped it, or other thresholds flagged it: shown, not kept, so
@@ -4494,7 +4481,7 @@ async function read(id, shot) {
         assert edited == {"returned": True, "cached": False}
         # A shot the list doesn't name, such as a reference, is kept.
         assert unlisted == {"returned": True, "cached": True}
-        load = self._page_function("async function loadShot(")
+        load = _page_function(self.page, "loadShot")
         assert load.index("shotCache.set(id, shot);") < load.index(
             "dropStaleFlags(historyShots);"
         )

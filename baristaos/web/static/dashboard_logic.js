@@ -1034,8 +1034,14 @@
   }
 
   const CARD_THEMES = {
-    light: { bg: "#F2EBE1", card: "#FBF8F3", ink: "#3A2A20", mute: "#735E4D", acc: "#A04620" },
-    dark: { bg: "#1B1511", card: "#271F19", ink: "#F2E8DC", mute: "#B5A08C", acc: "#E58A5C" },
+    light: {
+      bg: "#F2EBE1", card: "#FBF8F3", ink: "#3A2A20", mute: "#735E4D", acc: "#A04620",
+      notice: "#8A6230", noticeBg: "#F4E4C4",
+    },
+    dark: {
+      bg: "#1B1511", card: "#271F19", ink: "#F2E8DC", mute: "#B5A08C", acc: "#E58A5C",
+      notice: "#E6C27A", noticeBg: "#3A2C1A",
+    },
   };
 
   function shotShareLabel(canShareFiles) {
@@ -1188,10 +1194,99 @@
     };
   }
 
+  // Without a canvas to measure on, a rough and generous width per letter.
+  function roughTextWidth(text, font) {
+    const px = Number((/(\d+)px/.exec(font) || [])[1]) || 32;
+    return Array.from(text).length * px * 0.62;
+  }
+
+  // The text, or as much of its start as fits ``room`` and an ellipsis.
+  function fitCardText(text, font, room, measure) {
+    if (measure(text, font) <= room) return text;
+    const letters = Array.from(text);
+    while (letters.length) {
+      letters.pop();
+      const cut = letters.join("").trimEnd() + "…";
+      if (measure(cut, font) <= room) return cut;
+    }
+    return "";
+  }
+
+  // Dose, grind and rating, two to a row from ``top`` down. A missing one
+  // is left off and the next takes its place. The rating is stars, filled
+  // or outlined, and the number in words, so it does not rest on colour.
+  function shotCardDetails(shot, colors, pad, columnWidth, top, measure) {
+    const font = "600 36px Manrope, sans-serif";
+    const doseText = shotAmount(shot.dose);
+    const grindText = typeof shot.grind === "string" ? beanWords(shot.grind) : "";
+    const rating = shot.rating;
+    const items = [];
+    if (doseText) items.push({ text: "Dose " + doseText + " g" });
+    if (grindText) items.push({ text: "Grind " + grindText });
+    if (Number.isInteger(rating) && rating >= 1 && rating <= 5) {
+      items.push({ text: rating + " of 5", rating: rating });
+    }
+    items.forEach(function (item, index) {
+      item.x = pad + (index % 2) * columnWidth;
+      item.y = top + Math.floor(index / 2) * 56;
+      item.font = font;
+      item.color = colors.ink;
+      if (item.rating) {
+        const radius = 17;
+        const step = 42;
+        const left = item.x;
+        item.stars = [1, 2, 3, 4, 5].map(function (score) {
+          return {
+            x: left + radius + (score - 1) * step,
+            y: item.y - 12,
+            r: radius,
+            filled: score <= item.rating,
+          };
+        });
+        item.x = left + 5 * step + 10;
+      } else {
+        item.text = fitCardText(item.text, font, columnWidth - 24, measure);
+      }
+    });
+    return items;
+  }
+
+  // The Possible channeling chip of the shot detail, with its time when
+  // there is room for it.
+  function shotCardBadge(shot, colors, x, y, room, measure) {
+    const note = channelingNote(shot);
+    if (!note) return null;
+    const font = "700 32px Manrope, sans-serif";
+    const textLeft = 68;
+    const right = 28;
+    let text = note.when ? note.label + " · " + note.when : note.label;
+    if (textLeft + measure(text, font) + right > room) text = note.label;
+    const height = 56;
+    return {
+      text: text,
+      x: x,
+      y: y,
+      w: Math.ceil(textLeft + measure(text, font) + right),
+      h: height,
+      textX: x + textLeft,
+      textY: y + 39,
+      iconX: x + 24,
+      iconY: y + 11,
+      iconSize: 32,
+      font: font,
+      color: colors.ink,
+      fill: colors.noticeBg,
+      stroke: colors.notice,
+    };
+  }
+
+  // ``size.measure`` is optional: ``(text, font)`` to a width in pixels,
+  // from the canvas the card is drawn on.
   function shotCardLayout(shot, theme, size) {
     const colors = CARD_THEMES[theme] || CARD_THEMES.light;
     const width = size && size.width ? size.width : 1080;
     const height = size && size.height ? size.height : 1440;
+    const measure = size && size.measure ? size.measure : roughTextWidth;
     const shotBody = shot || {};
     const seconds = shotBody.seconds;
     const samples = clipShotSamples(shotBody.samples, seconds);
@@ -1239,12 +1334,22 @@
     const volumeText = shotFigure(shotBody.ml, "ml");
     if (timeText) figures.push({ text: timeText });
     if (volumeText) figures.push({ text: volumeText });
+    const columnWidth = Math.round(plot.w / 2);
     figures.forEach(function (item, index) {
-      item.x = pad + index * Math.round((width - pad * 2) / 2);
+      item.x = pad + index * columnWidth;
       item.y = plot.y + plot.h + 110;
       item.font = "700 72px Manrope, sans-serif";
       item.color = colors.ink;
     });
+    const beanFont = "700 44px Manrope, sans-serif";
+    const beanText = typeof shotBody.bean === "string"
+      ? fitCardText(beanWords(shotBody.bean), beanFont, plot.w, measure)
+      : "";
+    const figuresEnd = plot.y + plot.h + (figures.length ? 110 : 10);
+    const details = shotCardDetails(
+      shotBody, colors, pad, columnWidth, figuresEnd + 66, measure
+    );
+    const detailsEnd = details.length ? details[details.length - 1].y : figuresEnd;
     const footerText = shotBody.simulated === true
       ? "Demo data, not a real machine."
       : "";
@@ -1266,12 +1371,21 @@
         font: "600 36px Manrope, sans-serif",
         color: colors.mute,
       },
+      bean: beanText ? {
+        text: beanText,
+        x: pad,
+        y: Math.round(height * 0.21),
+        font: beanFont,
+        color: colors.ink,
+      } : null,
       legend: legend,
       plot: plot,
       axis: { tMax: tMax, headMax: headMax, flowMax: flowMax },
       head: scale(headSamples, "head_bar", headMax),
       flow: flowSamples.length ? scale(flowSamples, "flow_mls", flowMax) : [],
       figures: figures,
+      details: details,
+      badge: shotCardBadge(shotBody, colors, pad, detailsEnd + 26, plot.w, measure),
       footer: footerText ? {
         text: footerText,
         x: pad,

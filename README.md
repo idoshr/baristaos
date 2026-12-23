@@ -985,8 +985,8 @@ and returns the next 20, still newest first and without curves. A missing
 summary, as before. A negative or non-numeric `offset` or `limit` answers
 `400`.
 `GET /api/shots/<id>` returns one shot with its curves. That object is what
-a later shareable shot card would be drawn from — start, duration, volume,
-peaks and curves. This change charts the shot; it does not render the card.
+the shareable shot card is drawn from, in the browser — start, duration,
+volume, curves, bean, dose, grind, rating and the possible channeling flag.
 An unknown id answers `404`. With SQLite, a shot or list the database can't
 read right now answers `503` with `{"error": "shot not read"}`, and so does
 a Visualizer download or upload of that shot.

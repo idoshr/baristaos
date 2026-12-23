@@ -1770,24 +1770,96 @@ class TestShotCard:
         assert kept["dose"] == 15
         assert kept["bean"] == "Blend"
 
-    def test_the_share_card_ignores_dose_notes_and_rating(self):
-        plain = self._layout(self._shot())
-        marked = self._layout(
-            self._shot(
-                dose=18,
-                bean="Kenya",
-                grind="fine",
-                note="sweet",
-                rating=4,
-            )
+    def test_the_share_card_shows_bean_dose_grind_and_rating(self):
+        layout = self._layout(
+            self._shot(dose=18, bean="Kenya", grind="2.4", note="sweet", rating=4)
         )
-        assert marked == plain
-        assert "Kenya" not in json.dumps(marked)
-        page = (
-            Path(__file__).resolve().parents[1] / "web" / "static" / "index.html"
-        ).read_text(encoding="utf-8")
-        for label in ("Dose (g)", "Bean", "Grind", "Note", "Rating"):
-            assert label in page
+        assert layout["bean"]["text"] == "Kenya"
+        dose, grind, rating = layout["details"]
+        assert dose["text"] == "Dose 18 g"
+        assert grind["text"] == "Grind 2.4"
+        assert rating["text"] == "4 of 5"
+        # Filled or outlined, and the number: not colour alone.
+        filled = [star["filled"] for star in rating["stars"]]
+        assert filled == [True, True, True, True, False]
+        assert dose["y"] > layout["figures"][0]["y"]
+        assert grind["x"] > dose["x"]
+        assert rating["y"] > dose["y"]
+        # The note is private to the dashboard, not part of the card.
+        assert "sweet" not in json.dumps(layout)
+        assert [item["text"] for item in layout["figures"]] == ["28 s", "36 ml"]
+
+    def test_missing_card_details_are_left_off(self):
+        blank = dict(dose=None, bean=None, grind=None, rating=None)
+        for shot in (
+            self._shot(),
+            self._shot(**blank),
+            self._shot(bean="  ", grind="", dose=0, rating=0),
+        ):
+            layout = self._layout(shot)
+            assert layout["bean"] is None
+            assert layout["details"] == []
+            assert layout["badge"] is None
+        # The next detail takes the place of a missing one.
+        first = self._layout(self._shot(dose=18.5))["details"]
+        only = self._layout(self._shot(grind="fine"))["details"]
+        assert [item["text"] for item in first] == ["Dose 18.5 g"]
+        assert [item["text"] for item in only] == ["Grind fine"]
+        assert (only[0]["x"], only[0]["y"]) == (first[0]["x"], first[0]["y"])
+
+    def test_a_long_bean_name_is_cut_and_stays_above_the_curve(self):
+        name = "Ethiopia Yirgacheffe Kochere natural 2026"
+        layout = self._layout(self._shot(bean=name, grind=name))
+        bean = layout["bean"]
+        assert bean["text"].endswith("…")
+        assert name.startswith(bean["text"][:-1])
+        assert layout["when"]["y"] < bean["y"] < layout["legend"][0]["y"] - 32
+        assert layout["details"][0]["text"].startswith("Grind Ethiopia")
+        assert layout["details"][0]["text"].endswith("…")
+        # The page passes the canvas's own measure, and the cut follows it.
+        fits, cut = call(
+            "[10, 100].map(px => logic.shotCardLayout({bean: %s}, 'light',"
+            " {width: 1080, height: 1440, measure: text => text.length * px})"
+            ".bean.text)" % json.dumps(name)
+        )
+        assert fits == name
+        assert cut == "Ethiopia…"
+
+    def test_the_channeling_badge_is_only_on_a_flagged_shot(self):
+        full = dict(dose=18, bean="Kenya", grind="2.4", rating=4, simulated=True)
+        flagged = dict(possible_channeling=True, channeling_at=12.34)
+        layout = self._layout(self._shot(**full, **flagged))
+        badge = layout["badge"]
+        assert badge["text"] == "Possible channeling · at 12.3 s"
+        assert badge["x"] >= layout["plot"]["x"]
+        assert badge["x"] + badge["w"] <= layout["plot"]["x"] + layout["plot"]["w"]
+        assert badge["x"] < badge["textX"]
+        assert badge["y"] < badge["textY"] < badge["y"] + badge["h"]
+        assert badge["y"] > layout["details"][-1]["y"]
+        # Clear of the footer's letters, on the fullest card there is.
+        assert badge["y"] + badge["h"] < layout["footer"]["y"] - 28
+
+        no_time = self._layout(self._shot(possible_channeling=True))
+        assert no_time["badge"]["text"] == "Possible channeling"
+        no_room = call(
+            "logic.shotCardLayout(%s, 'light', {width: 1080, height: 1440,"
+            " measure: text => text.length * 35}).badge.text"
+            % json.dumps(self._shot(**flagged))
+        )
+        assert no_room == "Possible channeling"
+        for shot in (
+            self._shot(**full),
+            self._shot(possible_channeling=False),
+            self._shot(channeling_at=12.3),
+        ):
+            assert self._layout(shot)["badge"] is None
+
+    def test_the_card_uses_the_page_notice_colours(self):
+        page = (LOGIC.parent / "index.html").read_text(encoding="utf-8")
+        for theme in ("light", "dark"):
+            colors = self._layout(self._shot(), theme)["colors"]
+            assert "--notice: %s;" % colors["notice"] in page
+            assert "--notice-bg: %s;" % colors["noticeBg"] in page
 
 
 class TestCalibrationHint:

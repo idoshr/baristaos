@@ -1722,6 +1722,14 @@
     return bag.archived ? label + " (archived)" : label;
   }
 
+  // A bag a shot names that the list cannot show: it lacks it, or the
+  // number is too large to look up (see shotBagChoices).
+  function unlistedBagLabel(id) {
+    return Number.isSafeInteger(id)
+      ? "Bag " + id + " (not in the list)"
+      : "Bag number too large to show";
+  }
+
   // The shot form's bag choices: no bag, the open bags, then the archived
   // ones, each newest first (the API's order). An archived bag stays a
   // choice, so a shot can go back to the bag it was made with. The bag the
@@ -1740,9 +1748,9 @@
     });
     const known = exact.some(function (bag) { return bag.id === currentId; });
     if (typeof currentId === "number" && !known) {
-      choices.push(Number.isSafeInteger(currentId)
-        ? { value: String(currentId), label: "Bag " + currentId + " (not in the list)" }
-        : { value: String(currentId), label: "Bag number too large to show", disabled: true });
+      const own = { value: String(currentId), label: unlistedBagLabel(currentId) };
+      if (!Number.isSafeInteger(currentId)) own.disabled = true;
+      choices.push(own);
     }
     return choices;
   }
@@ -1762,14 +1770,15 @@
   }
 
   // The bag a saved shot counts against, for its details, as the form's
-  // picker names it: shotBagChoices always has a choice for the shot's own
-  // bag. Empty with no bag, or before the bags have been read.
+  // picker names it. Empty with no bag, or before the bags have been read.
   function shotBagText(shot, bags) {
     const id = shot && typeof shot.bean_bag_id === "number" ? shot.bean_bag_id : null;
     if (id === null || !Array.isArray(bags)) return "";
-    return shotBagChoices(bags, id).find(function (choice) {
-      return choice.value === String(id);
-    }).label;
+    const list = bags.filter(isBag);
+    const bag = Number.isSafeInteger(id)
+      ? list.find(function (item) { return item.id === id; })
+      : null;
+    return bag ? shotBagLabel(bag, list) : unlistedBagLabel(id);
   }
 
   // True when a shot in both lists of saved shots counts against another

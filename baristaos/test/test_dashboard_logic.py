@@ -1856,10 +1856,16 @@ class TestShotCard:
 
     def test_the_card_uses_the_page_notice_colours(self):
         page = (LOGIC.parent / "index.html").read_text(encoding="utf-8")
-        for theme in ("light", "dark"):
+        # The page has dark twice: from the system, and picked in Settings.
+        for theme, selector in (
+            ("light", ":root"),
+            ("dark", ':root:not([data-theme="light"])'),
+            ("dark", ':root[data-theme="dark"]'),
+        ):
+            rule = _css_rule(page, selector)
             colors = self._layout(self._shot(), theme)["colors"]
-            assert "--notice: %s;" % colors["notice"] in page
-            assert "--notice-bg: %s;" % colors["noticeBg"] in page
+            assert "--notice: %s;" % colors["notice"] in rule, selector
+            assert "--notice-bg: %s;" % colors["noticeBg"] in rule, selector
 
 
 class TestCalibrationHint:

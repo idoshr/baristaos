@@ -1691,14 +1691,12 @@
   function bagNames(bags) {
     const names = {};
     (Array.isArray(bags) ? bags : []).forEach(function (bag) {
-      if (bag && Number.isSafeInteger(bag.id) && typeof bag.name === "string") {
+      if (isBag(bag) && Number.isSafeInteger(bag.id)) {
         names[bag.id] = bag.name;
       }
     });
     return names;
   }
-
-  const BAG_TOO_LARGE = "Bag number too large to show";
 
   function isBag(bag) {
     return Boolean(bag) && typeof bag.id === "number" && typeof bag.name === "string";
@@ -1724,6 +1722,14 @@
     return bag.archived ? label + " (archived)" : label;
   }
 
+  // A bag a shot names that the list cannot show: it lacks it, or the
+  // number is too large to look up (see shotBagChoices).
+  function unlistedBagLabel(id) {
+    return Number.isSafeInteger(id)
+      ? "Bag " + id + " (not in the list)"
+      : "Bag number too large to show";
+  }
+
   // The shot form's bag choices: no bag, the open bags, then the archived
   // ones, each newest first (the API's order). An archived bag stays a
   // choice, so a shot can go back to the bag it was made with. The bag the
@@ -1735,18 +1741,16 @@
   function shotBagChoices(bags, currentId) {
     const list = (Array.isArray(bags) ? bags : []).filter(isBag);
     const exact = list.filter(function (bag) { return Number.isSafeInteger(bag.id); });
+    const groups = bagGroups(exact, null);
     const choices = [{ value: "", label: "No bag" }];
-    exact
-      .filter(function (bag) { return !bag.archived; })
-      .concat(exact.filter(function (bag) { return bag.archived; }))
-      .forEach(function (bag) {
-        choices.push({ value: String(bag.id), label: shotBagLabel(bag, list) });
-      });
+    groups.open.concat(groups.archived).forEach(function (bag) {
+      choices.push({ value: String(bag.id), label: shotBagLabel(bag, list) });
+    });
     const known = exact.some(function (bag) { return bag.id === currentId; });
     if (typeof currentId === "number" && !known) {
-      choices.push(Number.isSafeInteger(currentId)
-        ? { value: String(currentId), label: "Bag " + currentId + " (not in the list)" }
-        : { value: String(currentId), label: BAG_TOO_LARGE, disabled: true });
+      const own = { value: String(currentId), label: unlistedBagLabel(currentId) };
+      if (!Number.isSafeInteger(currentId)) own.disabled = true;
+      choices.push(own);
     }
     return choices;
   }
@@ -1765,16 +1769,16 @@
     return picked === current && byHand !== true ? undefined : picked;
   }
 
-  // The bag a saved shot counts against, for its details. Empty with no
-  // bag, or before the bags have been read. A number too large for the
-  // browser to hold exactly is not looked up (see shotBagChoices).
+  // The bag a saved shot counts against, for its details, as the form's
+  // picker names it. Empty with no bag, or before the bags have been read.
   function shotBagText(shot, bags) {
     const id = shot && typeof shot.bean_bag_id === "number" ? shot.bean_bag_id : null;
     if (id === null || !Array.isArray(bags)) return "";
-    if (!Number.isSafeInteger(id)) return BAG_TOO_LARGE;
     const list = bags.filter(isBag);
-    const bag = list.find(function (item) { return item.id === id; });
-    return bag ? shotBagLabel(bag, list) : "Bag " + id + " (not in the list)";
+    const bag = Number.isSafeInteger(id)
+      ? list.find(function (item) { return item.id === id; })
+      : null;
+    return bag ? shotBagLabel(bag, list) : unlistedBagLabel(id);
   }
 
   // True when a shot in both lists of saved shots counts against another

@@ -11,7 +11,6 @@ import sqlite3
 import tempfile
 import unittest
 from datetime import date
-from pathlib import Path
 from unittest import mock
 
 import jsonschema
@@ -20,22 +19,14 @@ from baristaos.bean_bags import BeanBags
 from baristaos.reference_shots import ReferenceShots
 from baristaos.shot_history import BAG_ID_MAX, ShotHistory, clean_bag_id
 from baristaos.storage import JSON, SQLITE, Stores, open_stores
+from baristaos.test.test_bean_bags import SHOT_SCHEMA, _record
 from baristaos.water_tank import WaterTank
 from baristaos.web.status_server import StatusServer
 
-ROOT = Path(__file__).resolve().parents[2]
-SHOT_SCHEMA = json.loads((ROOT / "contracts" / "shot.v1.schema.json").read_text())
 HEADER = {"X-Espresso-Dashboard": "1"}
 TODAY = date(2026, 12, 15)
 DETAILS = {"dose": 18.0, "bean": "Kiambu", "grind": "2.5", "note": "sweet", "rating": 4}
 BAD_BAG_IDS = (0, -1, True, False, "2", 2.0, 1.5, [2], {"id": 2}, BAG_ID_MAX + 1)
-
-
-def _record(history, seconds=27.0, ml=36.0):
-    history.open()
-    history.sample(0.0, 9.0, 1.2, 1.5)
-    history.sample(seconds, 9.0, 1.2, 1.4)
-    return history.commit(seconds, ml)["id"]
 
 
 class TestCleanBagId(unittest.TestCase):

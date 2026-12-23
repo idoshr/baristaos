@@ -3143,8 +3143,8 @@ function renderRecent(block, readAt = ++memoryClock) {
   historyChanges += 1;
   dropStaleFlags(recent);
   // A list read already out may answer with the amounts before the move.
-  // This read can be dropped too, if a write here is still out: the list
-  // stays unread (see loadBeans), so a later poll reads it again.
+  // While a write here is still out this read waits: the list stays unread
+  // (see loadBeans), so a later poll reads it.
   if (bagMoved) {
     beanWriteEpoch += 1;
     loadBeans();
@@ -3745,24 +3745,11 @@ function paintShot(detail, shot, reference) {
   const details = document.createElement('div');
   details.className = 'shot-details';
   DashboardLogic.shotDetailLines(shot).forEach(line => {
-    const row = document.createElement('p');
     const kind = !line.label ? ' ratio'
       : line.label === 'Note' ? ' note'
       : line.label === 'Rating' ? ' rating'
       : '';
-    row.className = 'shot-detail' + kind;
-    if (line.label) {
-      const label = document.createElement('span');
-      label.className = 'shot-detail-label';
-      label.textContent = line.label;
-      row.append(label);
-    }
-    const value = document.createElement('span');
-    value.className = 'shot-detail-value';
-    value.textContent = line.text;
-    if (line.label === 'Note') value.title = line.text;
-    row.append(value);
-    details.append(row);
+    details.append(shotDetailRow(line, kind));
   });
   const bagRow = shotBagRow(shot);
   if (bagRow) details.append(bagRow);
@@ -3788,22 +3775,29 @@ function paintShot(detail, shot, reference) {
   bindShotShare(shot);
 }
 
+function shotDetailRow(line, kind) {
+  const row = document.createElement('p');
+  row.className = 'shot-detail' + kind;
+  if (line.label) {
+    const label = document.createElement('span');
+    label.className = 'shot-detail-label';
+    label.textContent = line.label;
+    row.append(label);
+  }
+  const value = document.createElement('span');
+  value.className = 'shot-detail-value';
+  value.textContent = line.text;
+  if (line.label === 'Note') value.title = line.text;
+  row.append(value);
+  return row;
+}
+
 // The shot's Bag row, once the bags have been read: null before then.
 function shotBagRow(shot) {
   const bagText = typeof DashboardLogic.shotBagText === 'function'
     ? DashboardLogic.shotBagText(shot, beanState ? beanState.bags : null)
     : '';
-  if (!bagText) return null;
-  const row = document.createElement('p');
-  row.className = 'shot-detail shot-bag';
-  const label = document.createElement('span');
-  label.className = 'shot-detail-label';
-  label.textContent = 'Bag';
-  const value = document.createElement('span');
-  value.className = 'shot-detail-value';
-  value.textContent = bagText;
-  row.append(label, value);
-  return row;
+  return bagText ? shotDetailRow({ label: 'Bag', text: bagText }, ' shot-bag') : null;
 }
 
 // The bags were read, or changed: the open shot's details name its bag as
@@ -3873,7 +3867,7 @@ function shotBagField(shot) {
     option.disabled = choice.disabled === true;
     select.append(option);
   });
-  select.value = current === null ? '' : String(current);
+  select.value = shotBagValue(current);
   label.append(span, select);
   return label;
 }
@@ -4047,6 +4041,7 @@ async function saveShotDetails(detail, shot, form) {
   // A move changes two bags' amounts. As for a write to the bags, a bag
   // list read that started before it is not applied after it.
   const moving = 'bean_bag_id' in body;
+  let statusStale = moving;
   try {
     let res;
     if (moving) {
@@ -4078,7 +4073,7 @@ async function saveShotDetails(detail, shot, form) {
       // so is the list, which this save may have changed since. The status
       // brings the remembered dose and bean too: the answer's may be older.
       shotCache.delete(saved.id);
-      if (!moving) refreshStatus().catch(() => {});
+      statusStale = true;
     } else {
       shotCache.set(saved.id, saved);
       const index = historyShots.findIndex(item => item.id === saved.id);
@@ -4098,15 +4093,13 @@ async function saveShotDetails(detail, shot, form) {
         if (typeof saved.dose === 'number') shotMemory.last_dose = saved.dose;
         if (typeof saved.bean === 'string' && saved.bean) shotMemory.last_bean = saved.bean;
         memoryAt = ++memoryClock;
-      } else if (!moving) {
-        refreshStatus().catch(() => {});
+      } else {
+        statusStale = true;
       }
     }
     // The dose moved between bags: read their amounts again.
-    if (moving) {
-      loadBeans();
-      refreshStatus().catch(() => {});
-    }
+    if (moving) loadBeans();
+    if (statusStale) refreshStatus().catch(() => {});
     paintHistoryList();
     if (selectedShotId === saved.id) showShot(saved.id, false);
   } catch (err) {
@@ -5413,9 +5406,9 @@ let lowShots = 3;
 let beanState = null;
 let beanNames = {};
 // The last read of the list was answered and applied. Set only by an
-// answer. Cleared as each read starts, so a read dropped for a write still
-// out, such as a refresh after a move, is read again on later polls until
-// one applies. A read that failed is tried again no more than every 10 s.
+// answer. Cleared as each read is wanted, so one held back or dropped for a
+// write, such as a refresh after a move, is read on later polls until one
+// applies. A read that failed is tried again no more than every 10 s.
 let beansRead = false;
 let beanReads = 0;
 let beanReadFailedAt = 0;
@@ -5468,11 +5461,14 @@ function renderBeans(block, shotRunning) {
 }
 
 async function loadBeans() {
+  // Wanted, and unread until an answer is applied: see beansRead.
+  beansRead = false;
+  // A read that starts while a write is out is always dropped, so none is
+  // sent: a later poll reads the list.
+  if (beanWrites) return;
   const epoch = beanWriteEpoch;
   beanReadSeq += 1;
   const seq = beanReadSeq;
-  // Wanted, and unread until an answer is applied: see beansRead.
-  beansRead = false;
   beanReads += 1;
   try {
     const res = await fetch('/api/beans', { cache: 'no-store' });

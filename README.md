@@ -506,6 +506,10 @@ export BOILER_V_MAX="4.5"
 export PRESSURE_V_MIN="0.5"
 export PRESSURE_V_MAX="4.5"
 
+# Minutes from the machine coming on to "Heat-soaked". 0 turns it off.
+# See "Heat-soak timer" under Web Dashboard.
+export HEAT_SOAK_MINUTES="25"
+
 # Possible channeling. See "Possible channeling" under Shot history.
 export CHANNELING_BREW_BAR="6"         # Extraction starts at this head pressure
 export CHANNELING_SETTLE_SECONDS="2"   # ...this long after it is first reached
@@ -793,8 +797,10 @@ It shows:
   pins to the top edge. Entering the 25–30 s window buzzes once and
   flashes the card (the flash is skipped when the system asks for less
   motion). Holding **Keep screen on** — or long-pressing the state
-  card — switches to glance mode: only that state and, during a shot,
-  the timer.
+  card — switches to glance mode: only that state, the heat-soak line
+  and, during a shot, the timer.
+- **Heat-soak timer**: "Warming up (12 min left)", then "Heat-soaked"
+  (see [Heat-soak timer](#heat-soak-timer))
 - **Today's shots** in the header, so a glance answers how many shots the
   machine has seen today (restored from the shot log after a restart, and
   reset at local midnight)
@@ -883,6 +889,24 @@ while water still flows is not a vent. The dashboard marks the 25–30 s
 window on the shot timer, so you can see a shot running fast or long while
 it happens. Saved rows keep that verdict in words, not only in colour. That
 same shot is appended to the shot history below.
+
+#### Heat-soak timer
+
+The group on an E61 machine keeps warming long after the boiler reads
+"Ready for a shot". The dashboard counts down from when the machine came
+on: "Warming up (12 min left)", then "Heat-soaked" after
+`HEAT_SOAK_MINUTES` (25 by default, `0` hides it). It is an estimate from
+a timer. No sensor reads the group's temperature.
+
+- The count starts when the state leaves `off` for any on state, and clears
+  when the state is `off` again. Shots, flushes and steaming do not
+  restart it.
+- `off` is read from the pressure, so a machine switched off and on again
+  before its boiler has cooled down keeps its count.
+- If BaristaOS starts while the machine is already on, the count starts
+  then: it cannot know how long the machine had been on.
+- It needs the boiler sensor. Without one, off cannot be told from ready,
+  and the line stays hidden.
 
 ### Shot history
 
@@ -1310,6 +1334,8 @@ The page polls `GET /api/status` once per second:
               "last_shot": {"seconds": 27.0, "ml": 38.4},
               "history": [{"seconds": 27.0, "ml": 38.4}],
               "today": {"shots": 5, "ml": 183.4}},
+  "heat_soak": {"target_minutes": 25.0, "elapsed_seconds": 612.4,
+                "remaining_seconds": 887.6, "ready": false},
   "shots": {"count": 42, "recent": [
     {"id": 42, "started_at": "2026-10-25T08:56:12-04:00",
      "seconds": 27.0, "ml": 36.4, "peak_head_bar": 9.1,
@@ -1322,6 +1348,9 @@ The page polls `GET /api/status` once per second:
   "uptime": 412.3
 }
 ```
+
+`heat_soak` is left out when the timer is off, or while the machine is
+`off` or `unknown`.
 
 `POST /api/tank/reset` marks the tank as refilled and returns the new tank
 block. It requires the header `X-Espresso-Dashboard: 1`, which the dashboard
@@ -1382,6 +1411,7 @@ baristaos/
 │   ├── water_flow_sensor.py       # Water flow meter (pulse) sensor
 │   └── dht22_sensor.py            # DHT22 temp/humidity sensor
 ├── machine_state.py               # Machine state classifier + shot timer
+├── heat_soak.py                   # Heat-soak timer target and status block
 ├── shot_history.py                # Shot log and curves (JSON backend)
 ├── sqlite_store.py                # Shots, references and bags in SQLite
 ├── json_export.py                 # SQLite back to JSON, for a rollback

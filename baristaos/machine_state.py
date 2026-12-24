@@ -244,6 +244,9 @@ class MachineStateClassifier:
         self._lock = threading.Lock()
         self.state: str = MachineState.UNKNOWN
         self._state_since: float = monotonic()
+        # When the machine last came on, for the heat-soak timer. None while
+        # it is off, or before a boiler reading has shown it on.
+        self._on_since: Optional[float] = None
         self._candidate: Optional[str] = None
         self._candidate_since: float = 0.0
 
@@ -402,6 +405,8 @@ class MachineStateClassifier:
                 if change is not None:
                     outcome = change
 
+            self._note_power(boiler_bar, now)
+
             # Tracked against the candidate, not the published state: once the
             # pump stops, BREWING is still published while the line drains,
             # and counting through that window would inflate every recorded
@@ -460,6 +465,23 @@ class MachineStateClassifier:
                 elapsed, head, boiler, flow = self._deferred_sample
                 self.shot_history.sample(elapsed, head, boiler, flow)
         return state
+
+    def _note_power(self, boiler_bar: Optional[float], now: float) -> None:
+        """Start the machine-on clock on leaving off, and clear it on off.
+
+        Every other change of state leaves it running: a shot, a flush,
+        steaming, and a sensor gap that reads as unknown. Starting it needs
+        a boiler reading, because without one the state is ready even with
+        the machine switched off.
+        """
+        if self.state == MachineState.OFF:
+            self._on_since = None
+        elif (
+            self._on_since is None
+            and self.state != MachineState.UNKNOWN
+            and boiler_bar is not None
+        ):
+            self._on_since = now
 
     def _restore_today_from_history(self) -> None:
         """Set the daily tally from shots stamped on the current local day."""
@@ -1098,6 +1120,18 @@ class MachineStateClassifier:
         """Seconds the machine has been in the current state."""
         with self._lock:
             return monotonic() - self._state_since
+
+    @property
+    def on_seconds(self) -> Optional[float]:
+        """Seconds since the machine came on, or None when off or unknown.
+
+        A machine already on at start-up counts from its first reading: how
+        long it had been on before that cannot be known.
+        """
+        with self._lock:
+            if self._on_since is None or self.state == MachineState.UNKNOWN:
+                return None
+            return monotonic() - self._on_since
 
     @property
     def boiler_rate(self) -> float:

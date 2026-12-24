@@ -67,6 +67,32 @@ class TestConnectionCopy:
         assert call("logic.sensorCardVisible(true, true)") is True
 
 
+class TestHeatSoakLine:
+    def test_minutes_left_round_up_and_count_down(self):
+        for left, minutes in ((1500, 25), (1440.1, 25), (1440, 24), (61, 2), (0.1, 1)):
+            soak = json.dumps({"remaining_seconds": left, "ready": False})
+            assert (
+                call(f"logic.heatSoakLine({soak})")
+                == f"Warming up ({minutes} min left)"
+            )
+
+    def test_the_target_reads_heat_soaked(self):
+        assert (
+            call("logic.heatSoakLine({remaining_seconds: 0, ready: true})")
+            == "Heat-soaked"
+        )
+
+    def test_no_block_hides_the_line(self):
+        assert call("logic.heatSoakLine(undefined)") == ""
+        assert call("logic.heatSoakLine({ready: false})") == ""
+
+    def test_the_page_paints_it_and_glance_mode_keeps_it(self):
+        page = (LOGIC.parent / "index.html").read_text(encoding="utf-8")
+        assert "paintHeatSoak(data.heat_soak);" in page
+        assert 'id="soak-line" hidden' in page
+        assert not re.search(r"body\.glance[^{]*soak-line", page)
+
+
 class TestOfflineRules:
     def test_banner_appears_only_after_three_misses(self):
         hidden = call("logic.offlineBanner(false, 2, null, 0)")

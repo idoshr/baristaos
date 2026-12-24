@@ -15,6 +15,13 @@ from baristaos.analog_sensor.water_flow_sensor import WaterFlowAnalogSensor
 from baristaos.bean_bags import BagError, BagNotFound, BagSaveError, BeanBags
 from baristaos.machine_profile import MachineProfileStore, ProfileError, global_settings
 from baristaos.machine_state import MachineStateClassifier
+from baristaos.mqtt import (
+    MqttInputError,
+    MqttSaveError,
+    MqttSettings,
+    MqttUnreadableError,
+    config_from_body,
+)
 from baristaos.reference_shots import ReferenceSaveError, ReferenceShots
 from baristaos.shot_history import (
     ShotHistory,
@@ -116,6 +123,7 @@ class StatusServer:
         visualizer: Optional[VisualizerSettings] = None,
         visualizer_client: Optional[VisualizerClient] = None,
         stores: Optional[Stores] = None,
+        mqtt: Optional[MqttSettings] = None,
     ):
         """
         Initialize the status server.
@@ -145,6 +153,8 @@ class StatusServer:
             stores: The shot log, references and bean bags as one
                 interface, as ``storage.open_stores`` opens them. Give it
                 or the three stores above, not both.
+            mqtt: The MQTT broker's settings. Omitted, they are kept in
+                memory only.
         """
         self.host = host
         self.port = port
@@ -180,6 +190,7 @@ class StatusServer:
             if visualizer is not None
             else VisualizerSettings(state_path=None)
         )
+        self.mqtt = mqtt if mqtt is not None else MqttSettings(state_path=None)
         self.visualizer_client = (
             visualizer_client if visualizer_client is not None else VisualizerClient()
         )
@@ -389,6 +400,20 @@ class StatusServer:
             "/api/visualizer",
             "clear_visualizer_settings",
             self._clear_visualizer_settings,
+            methods=["DELETE"],
+        )
+
+        self.app.add_url_rule("/api/mqtt", "mqtt_settings", self._mqtt_settings)
+        self.app.add_url_rule(
+            "/api/mqtt",
+            "save_mqtt_settings",
+            self._save_mqtt_settings,
+            methods=["POST"],
+        )
+        self.app.add_url_rule(
+            "/api/mqtt",
+            "clear_mqtt_settings",
+            self._clear_mqtt_settings,
             methods=["DELETE"],
         )
 
@@ -647,6 +672,46 @@ class StatusServer:
             print(error)
             return jsonify({"error": "Couldn't remove the account from the Pi."}), 503
         return jsonify(self.visualizer.public())
+
+    def _mqtt_settings(self):
+        """The MQTT broker's settings, without the password."""
+        return jsonify(self.mqtt.public())
+
+    def _save_mqtt_settings(self):
+        """Save the MQTT settings, replacing all of any saved ones.
+
+        A password is taken only over a private link, as the Visualizer
+        account is. A saved password is never carried over to new settings:
+        any device may post without one, and could name its own broker.
+        """
+        if request.headers.get("X-Espresso-Dashboard") != "1":
+            return jsonify({"error": "missing dashboard header"}), 403
+        body = request.get_json(silent=True)
+        sends_password = isinstance(body, dict) and body.get("password")
+        if sends_password and not _private_connection():
+            return jsonify({"error": _MQTT_PRIVATE_CONNECTION_NEEDED}), 403
+        try:
+            config = config_from_body(body)
+        except MqttInputError as error:
+            answer = {"error": str(error)}
+            if error.field:
+                answer["field"] = error.field
+            return jsonify(answer), 400
+        try:
+            self.mqtt.save(config)
+        except MqttSaveError as error:
+            return _mqtt_not_changed(error, "Couldn't save the settings on the Pi.")
+        return jsonify(self.mqtt.public())
+
+    def _clear_mqtt_settings(self):
+        """Forget the MQTT settings. Nothing saved is fine."""
+        if request.headers.get("X-Espresso-Dashboard") != "1":
+            return jsonify({"error": "missing dashboard header"}), 403
+        try:
+            self.mqtt.clear()
+        except MqttSaveError as error:
+            return _mqtt_not_changed(error, "Couldn't remove the settings from the Pi.")
+        return jsonify(self.mqtt.public())
 
     def _visualizer_file(self, shot_id):
         """The shot as the file Visualizer reads, to upload by hand.
@@ -1322,6 +1387,21 @@ _PRIVATE_CONNECTION_NEEDED = (
     "only over HTTPS or from the Pi itself, such as through an SSH tunnel. "
     "Nothing was saved."
 )
+
+_MQTT_PRIVATE_CONNECTION_NEEDED = (
+    "To keep the password off the Wi-Fi, the Pi takes an MQTT password only "
+    "over HTTPS or from the Pi itself, such as through an SSH tunnel. "
+    "Nothing was saved."
+)
+
+
+def _mqtt_not_changed(error: MqttSaveError, message: str):
+    """409 for a file left alone because it can't be read, 503 otherwise."""
+    print(error)
+    if isinstance(error, MqttUnreadableError):
+        return jsonify({"error": f"{error} Fix or remove the file on the Pi."}), 409
+    return jsonify({"error": message}), 503
+
 
 _FORWARDED_PROTO = re.compile(r"proto\s*=\s*\"?([^;,\"\s]*)", re.IGNORECASE)
 

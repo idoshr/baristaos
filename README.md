@@ -51,7 +51,7 @@ Built for your home network. Beta, and still a work in progress.
   pressure meters, machine state, recent shots, water tank and room readings
 - Machine profiles: pick your model for its tank size and pressure target,
   or enter your own tank size
-- Home Assistant integration
+- Home Assistant integration, over REST or MQTT with discovery
 - Extensible sensor architecture
 
 ## Hardware
@@ -249,7 +249,7 @@ last 200. Nothing is imported from the files the previous release wrote.
 
 Until the first shot is saved, the dashboard's shot history says the same.
 The JSON backend is kept for one release as a fallback, and it still keeps
-the last 200 shots. `visualizer.json` stays its own file. See
+the last 200 shots. `visualizer.json` and `mqtt.json` stay their own files. See
 [Storage](#storage).
 
 #### Rolling back to the JSON files
@@ -272,11 +272,11 @@ release or to `STORAGE_BACKEND=json`. It only reads the database.
    a hand-copied unit), from `/opt/baristaos`, the unit's working folder,
    so a relative path names the same file as for the service. Use the
    same `SHOT_HISTORY_STATE`, `REFERENCE_SHOTS_STATE`, `BEAN_BAGS_STATE`,
-   `MACHINE_PROFILE_STATE`, `WATER_TANK_STATE`, `VISUALIZER_STATE`,
+   `MACHINE_PROFILE_STATE`, `WATER_TANK_STATE`, `VISUALIZER_STATE`, `MQTT_STATE`,
    `FLOW_CALIBRATION_PATH`, `PRESSURE_OFFSET_DIR`, `ADC_TYPE` and
    `SHOT_HISTORY_MAX` as `/etc/baristaos.env`, if it sets any, as
-   `NAME=value` after `-H`. The machine profile, water tank, Visualizer
-   and calibration settings only keep `--out` off those files. With `pi`
+   `NAME=value` after `-H`. The machine profile, water tank, Visualizer,
+   MQTT and calibration settings only keep `--out` off those files. With `pi`
    as the account:
 
    ```bash
@@ -296,7 +296,7 @@ release or to `STORAGE_BACKEND=json`. It only reads the database.
    gives it. `--out FOLDER` names another new folder instead; it must not
    exist yet, must not take the name of a file the service keeps (the
    three JSON files, the machine profile, the water tank,
-   `visualizer.json` and the calibration files, or a `.bak` of one) or of
+   `visualizer.json`, `mqtt.json` and the calibration files, or a `.bak` of one) or of
    the database's files, or put one of its own files at such a name, must
    not be in an empty `~/.baristaos` while the service would still move
    `~/.smart_espresso` there, and should be in a folder only you can
@@ -483,6 +483,7 @@ export SHOT_HISTORY_MAX="200"      # JSON only: completed shots kept on disk
 export REFERENCE_SHOTS_STATE="~/.baristaos/reference_shots.json"  # JSON only
 export BEAN_BAGS_STATE="~/.baristaos/beans.json"                  # JSON only
 export VISUALIZER_STATE="~/.baristaos/visualizer.json"  # Mode 0600
+export MQTT_STATE="~/.baristaos/mqtt.json"              # Mode 0600
 
 export DHT_ENABLE="True"          # Ambient DHT22/AM2302 sensor (GPIO)
 export DHT_PIN="4"                # BCM pin number for the DHT22
@@ -682,6 +683,72 @@ To integrate with Home Assistant, you need a long-lived access token:
 **Important**: Save the token immediately. It is not shown again.
 See the [authentication docs][ha-auth].
 
+### MQTT with Home Assistant discovery
+
+BaristaOS can also publish to an MQTT broker, and Home Assistant's MQTT
+integration then creates the entities by itself. It is off until you set
+it up. The REST publisher above stays as it is, and both can run.
+
+1. Install the `mqtt` extra (`paho-mqtt`) and restart. With `install.sh`,
+   name every extra the Pi needs, on this and each later update:
+
+   ```bash
+   sudo BARISTAOS_EXTRAS=pi,dht,mqtt ./install.sh
+   ```
+
+   By hand: `pip3 install -e ".[pi,dht,mqtt]"`.
+
+2. Save the broker's settings, on the Pi. Only `host` is required. `port`
+   is 1883 by default, or 8883 with `"tls": true`, which checks the
+   broker's certificate against the system's authorities. `topic_prefix`
+   is `baristaos` by default. This asks for the password without showing
+   it or leaving it in the shell history:
+
+   ```bash
+   read -rsp "MQTT password: " MQTT_PASSWORD && echo
+   printf '%s' "$MQTT_PASSWORD" | python3 -c 'import json, sys
+   print(json.dumps({"host": "192.168.1.100", "username": "baristaos",
+                     "password": sys.stdin.read()}))' |
+     curl -sS -H 'X-Espresso-Dashboard: 1' -H 'Content-Type: application/json' \
+       -d @- http://localhost:8080/api/mqtt
+   unset MQTT_PASSWORD
+   ```
+
+   The publisher takes up the change at once. `GET /api/mqtt` answers the
+   settings without the password, and `DELETE /api/mqtt` (with the same
+   header) turns MQTT off. A save replaces every setting, so send the
+   password again each time. A password is taken only over HTTPS or from
+   the Pi itself, as for [Visualizer](#share-to-visualizer).
+
+A **BaristaOS** device appears in Home Assistant with these sensors:
+
+| Sensor | Value | Attributes |
+| --- | --- | --- |
+| Machine state | `ready`, `brewing`, ... | label, severity |
+| Shot timer | s | ml, active, volume_suspect |
+| Water tank | mL left | used_ml, suspect_adjusted |
+| Water tank level | % | |
+| Shots today | count | |
+| Last shot | s | ml, bean, rating, started_at, volume_suspect, and possible_channeling when flagged |
+
+The tank sensors are unknown until the tank has a size. State topics are
+`<prefix>/<sensor>/state` and `<prefix>/<sensor>/attributes`, and
+`<prefix>/availability` is `online` or `offline`. All are retained, sent
+only when they change, and sent again after a reconnect. Discovery is
+under `homeassistant/sensor/baristaos/`, so one BaristaOS per Home
+Assistant: a simulator on the same broker would take over the entities.
+Stopping BaristaOS or turning MQTT off leaves the entities in place, shown
+as unavailable. Delete the device in Home Assistant to remove them.
+
+The settings are in `MQTT_STATE` (default `~/.baristaos/mqtt.json`,
+`~/.baristaos/sim_mqtt.json` for the simulator), mode 0600. It can't be
+another state file. You can also write it by hand, with the same fields,
+and restart. A file that can't be read is logged and left as it is, and
+MQTT stays off: fix or remove it on the Pi. A broker that is down or
+refuses the login is tried again, from every second up to every minute.
+Neither that nor a missing `paho-mqtt` stops BaristaOS or the dashboard,
+and the log never holds the password.
+
 ## Simulator
 
 No Pi is required. `ADC_TYPE=SIM` builds fake head, boiler, flow, DHT and
@@ -714,8 +781,9 @@ python scripts/hil_checklist.py --sim
 `SIM_SEED` (default 59) only shifts the flow square wave. The demo cycle
 heats, runs a shot, flushes, steams, faults the head for two seconds,
 and repeats. Simulator shots, reference shots and bean bags default to
-`~/.baristaos/sim_baristaos.db`, and its Visualizer account to
-`~/.baristaos/sim_visualizer.json`. With `STORAGE_BACKEND=json`, they go
+`~/.baristaos/sim_baristaos.db`, its Visualizer account to
+`~/.baristaos/sim_visualizer.json`, and its MQTT settings to
+`~/.baristaos/sim_mqtt.json`. With `STORAGE_BACKEND=json`, they go
 to `~/.baristaos/sim_shot_history.json`,
 `~/.baristaos/sim_reference_shots.json` and `~/.baristaos/sim_beans.json`.
 
@@ -1356,6 +1424,8 @@ protect a password already sent: it has crossed the network in clear (see
   A reading under 0.2 V is a disconnected sensor, not a new zero
 - **Display issues**: Check I2C address with `sudo i2cdetect -y 1` (usually 0x3C)
 - **HA errors**: Verify URL includes `http://`, check token validity
+- **No MQTT entities**: `journalctl -u baristaos | grep MQTT` says whether
+  the broker is down, refused the login, or `paho-mqtt` is missing
 - **Dashboard unreachable**: Check the Pi's IP (`hostname -I`), confirm
   port 8080 is not firewalled, and that `WEB_ENABLE` is not `False`
 - **State stuck on `heating` or `overpressure`**: The boiler is outside
@@ -1390,6 +1460,7 @@ baristaos/
 ├── reference_shots.py             # Reference shot per bean, outside the log
 ├── bean_bags.py                   # Bean bags: amount left, roast age
 ├── water_tank.py                  # Tank counter (persisted across reboots)
+├── mqtt.py                        # Optional MQTT publisher and its settings
 ├── web/
 │   ├── status_server.py           # Flask status API + dashboard server
 │   └── static/index.html          # Mobile dashboard page

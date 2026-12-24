@@ -60,6 +60,11 @@ dht = [
 ha = [
   "requests==2.32.5",
 ]
+# Optional MQTT publisher. Pure Python, and imported only when a broker is
+# set up in ~/.baristaos/mqtt.json.
+mqtt = [
+  "paho-mqtt==2.2.0",
+]
 test = [
   "pytest>=7.0",
   "pytest-cov>=4.0",

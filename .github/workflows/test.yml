@@ -47,6 +47,7 @@ jobs:
               "adafruit_ads1x15",
               "board",
               "busio",
+              "paho",
           )
           found = []
           for name in blocked:
@@ -57,8 +58,8 @@ jobs:
               if spec is not None:
                   found.append(name)
           if found:
-              sys.exit("core install includes Pi libraries: " + ", ".join(found))
-          print("core dependencies installed without Pi libraries")
+              sys.exit("core install includes optional libraries: " + ", ".join(found))
+          print("core dependencies installed without optional libraries")
           print(flask.__name__, PIL.__name__, requests.__name__)
           PY
       - name: Install test and device libraries

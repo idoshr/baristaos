@@ -813,11 +813,16 @@ class ShotHistory:
                 return
             self._active.bridge_stall(elapsed, self.sample_interval, self.max_samples)
 
-    def extend_to(self, elapsed: float) -> None:
-        """Hold the last reading out to ``elapsed`` if the curve ends sooner."""
+    def extend_to(self, elapsed: float, water_at: Optional[float] = None) -> None:
+        """Hold the last reading out to ``elapsed`` if the curve ends sooner.
+
+        ``water_at`` is as in :meth:`sample`. Omitted, the last one stands.
+        """
         with self._lock:
             if self._active is None:
                 return
+            if water_at is not None:
+                self._active.last_at = water_at
             self._active.extend_to(elapsed, self.max_samples)
 
     def detach(self):

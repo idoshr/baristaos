@@ -857,6 +857,7 @@ class MachineStateClassifier:
         ):
             return
         sensor = self._flow_sensor
+        end = None
         if sensor is not None:
             # The pump stopped somewhere inside the stall. The last pulse
             # says where; holding the reading out to ``now`` would draw
@@ -868,7 +869,7 @@ class MachineStateClassifier:
         else:
             elapsed = now - self._shot_start
         self.shot_history.bridge_stall(elapsed)
-        self.shot_history.extend_to(elapsed)
+        self.shot_history.extend_to(elapsed, end)
 
     def _bridge_stall(self, now: float) -> None:
         """Fill a hole left when the render loop stalled mid-shot.

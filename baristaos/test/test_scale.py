@@ -616,7 +616,11 @@ class TestSavedShots(Scratch):
         self.assertNotIn("yield_g", shot)
         self.assertNotIn("brew_ratio", shot)
 
-    def test_the_water_stops_at_the_last_pulse(self):
+    def yield_spans(self, stall_at=None):
+        """The spans asked of the scale for a shot whose last pulse is at 120 s.
+
+        With ``stall_at``, no tick runs from then until 122 s.
+        """
         clock = Clock()
         meter = mock.Mock(pulses_per_liter=1000.0, pulses=0)
         meter.last_pulse_at.side_effect = lambda now: min(now, 120.0)
@@ -637,7 +641,14 @@ class TestSavedShots(Scratch):
                 # The head vents after the pulse gate would have closed.
                 head = 9.0 if clock.now <= 121.0 else 0.0
                 classifier.update(head, 1.2, 2.0, 0.0, flow_sensor=meter)
-                clock.now += 0.25
+                clock.now = 122.0 if clock.now == stall_at else clock.now + 0.25
+        return spans
+
+    def test_the_water_stops_at_the_last_pulse(self):
+        self.assertEqual([end for _, end in self.yield_spans()], [120.0])
+
+    def test_a_stall_over_the_end_still_finds_the_last_pulse(self):
+        spans = self.yield_spans(stall_at=117.0)
         self.assertEqual([end for _, end in spans], [120.0])
 
     def test_the_app_without_a_dashboard_uses_the_scale(self):

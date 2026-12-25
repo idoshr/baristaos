@@ -457,8 +457,7 @@ class MachineStateClassifier:
         if self._open_after and self.shot_history is not None:
             self.shot_history.open()
             if self._deferred_sample is not None:
-                elapsed, head, boiler, flow = self._deferred_sample
-                self.shot_history.sample(elapsed, head, boiler, flow)
+                self.shot_history.sample(*self._deferred_sample)
         return state
 
     def _restore_today_from_history(self) -> None:
@@ -1016,10 +1015,15 @@ class MachineStateClassifier:
         if self.shot_history is None or self._shot_start is None:
             return
         elapsed = now - self._shot_start
+        # The pulse gate stays open for a window after the last pulse, so
+        # with a meter that pulse says when the water stopped, not ``now``.
+        sensor = self._flow_sensor
+        water_at = None if sensor is None else sensor.last_pulse_at(now)
+        sample = (elapsed, head_bar, boiler_bar, flow_mls, water_at)
         if self._open_after:
-            self._deferred_sample = (elapsed, head_bar, boiler_bar, flow_mls)
+            self._deferred_sample = sample
             return
-        self.shot_history.sample(elapsed, head_bar, boiler_bar, flow_mls)
+        self.shot_history.sample(*sample)
 
     def _close_recorded_shot(self, outcome: Optional[tuple], opened=None) -> None:
         """Persist or drop the pull that just closed. No-op otherwise.

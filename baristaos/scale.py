@@ -26,6 +26,7 @@ from dataclasses import dataclass
 from typing import Any, Callable, Optional
 
 from baristaos.scale_protocols import ADAPTERS, ScaleAdapter
+from baristaos.shot_history import YIELD_MAX_G
 from baristaos.state_home import expand_state_path
 from baristaos.visualizer import make_private, remove_private, write_private
 
@@ -46,8 +47,6 @@ POUR_MAX_GS = 8.0
 MIN_YIELD_G = 1.0
 # The flow is the change over about this long.
 FLOW_SECONDS = 1.0
-# No scale here weighs this much: the bytes were not a weight.
-MAX_GRAMS = 10_000.0
 
 CONNECT_TIMEOUT = 30.0
 IO_TIMEOUT = 5.0
@@ -187,7 +186,8 @@ class _Link:
         self._on_weight = on_weight
         self._retry = retry
         self._previous = previous
-        self._got_weight = False
+        # True once the current connection has sent a weight.
+        self.got_weight = False
         self._stopping = threading.Event()
         self._loop: Optional[asyncio.AbstractEventLoop] = None
         self._stop: Optional[asyncio.Event] = None
@@ -248,7 +248,7 @@ class _Link:
             return
         delay = self._retry[0]
         while not self._stop.is_set():
-            self._got_weight = False
+            self.got_weight = False
             session = asyncio.ensure_future(self._connect_once())
             stopping = asyncio.ensure_future(self._stop.wait())
             await asyncio.wait({session, stopping}, return_when=asyncio.FIRST_COMPLETED)
@@ -268,7 +268,7 @@ class _Link:
             stopping.cancel()
             if self._stop.is_set():
                 return
-            if self._got_weight:
+            if self.got_weight:
                 delay = self._retry[0]
             try:
                 await asyncio.wait_for(self._stop.wait(), delay)
@@ -303,10 +303,12 @@ class _Link:
 
         def on_data(_sender, data) -> None:
             grams = adapter.feed(bytes(data))
-            if grams is None or not math.isfinite(grams) or abs(grams) > MAX_GRAMS:
+            if grams is None or not math.isfinite(grams) or abs(grams) > YIELD_MAX_G:
+                # No scale here weighs this much: the bytes were not a weight.
                 return
-            self._got_weight = True
+            # Kept first: got_weight says the newest weight is this one's.
             self._on_weight(self, grams)
+            self.got_weight = True
 
         await asyncio.wait_for(client.start_notify(notify, on_data), IO_TIMEOUT)
         await self._write(client, write, adapter.hello())
@@ -378,7 +380,9 @@ class ScaleService:
         self._control = threading.Lock()
         self._config = self.settings.load()
         self._link: Optional[_Link] = None
-        self._running = False
+        # How many apps have started it and not stopped it: dashboards on one
+        # settings file share one service.
+        self._users = 0
         # The weights, oldest first: (time, grams).
         self._lock = threading.Lock()
         self._weights: deque[tuple[float, float]] = deque(maxlen=6000)
@@ -390,13 +394,18 @@ class ScaleService:
     def start(self) -> None:
         """Connect to the saved scale, if there is one."""
         with self._control:
-            if not self._running:
-                self._running = True
+            self._users += 1
+            if self._users == 1:
                 self._replace_link()
 
     def stop(self) -> None:
+        """Undo one :meth:`start`. The last one lets go of the scale."""
         with self._control:
-            self._running = False
+            if self._users == 0:
+                return
+            self._users -= 1
+            if self._users:
+                return
             link = self._link
             self._replace_link()
         if link is not None:
@@ -422,7 +431,7 @@ class ScaleService:
         with self._lock:
             self._link = None
             self._weights.clear()
-            if self._running and self._config is not None:
+            if self._users and self._config is not None:
                 # Made under the lock: its first weight waits for _link.
                 self._link = _Link(
                     self._config, self._client, self._accept, self._retry, previous
@@ -468,7 +477,9 @@ class ScaleService:
             return None
         connected = link is not None and link.connected
         weight = flow = None
-        if link is not None and connected:
+        # The weights outlive a dropped connection, for the shot's yield. They
+        # are not the cup now until the new connection has sent one.
+        if link is not None and connected and link.got_weight:
             now = self._now()
             with self._lock:
                 weights = list(self._weights)
@@ -481,7 +492,8 @@ class ScaleService:
         """The cup's final weight for a shot whose water ran ``start`` to ``end``.
 
         The last steady weight, up to :data:`DRIP_SECONDS` after the water
-        stopped, so lifting the cup before the shot is saved does not count.
+        stopped, so lifting the cup before the shot is saved does not count,
+        and nor does another cup put down in its place.
         None when the scale was not weighing as the water stopped, or the
         cup is empty. Called with the shot log's lock held: it only reads
         memory.
@@ -495,11 +507,18 @@ class ScaleService:
             return None
         kept = None
         for before, item in zip(weights, weights[1:]):
+            stopped = item[0] > end
+            if stopped and (kept is None or kept[0] < end - link.stale_after):
+                # Nothing steady was in the cup as the water stopped.
+                return None
             gap = item[0] - before[0]
             allowed = max(STEADY_GRAMS, POUR_MAX_GS * gap)
             if gap <= link.stale_after and abs(item[1] - before[1]) <= allowed:
                 if item[1] >= MIN_YIELD_G:
                     kept = item
+            elif stopped:
+                # The cup was moved: what comes after may be another one.
+                break
         if kept is None or kept[0] < end - link.stale_after:
             return None
         return round(kept[1], 1)

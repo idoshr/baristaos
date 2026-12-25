@@ -141,6 +141,7 @@ class BaristaOS:
         self.ticks = 0
         self._stop = threading.Event()
         self._shut_down = False
+        self._scale_started = False
         self._previous_signals: dict[int, Any] = {}
         # systemd restarts us if this is quieter than WatchdogSec (30s).
         self._watchdog_interval = 10.0
@@ -160,6 +161,7 @@ class BaristaOS:
                 self._publisher.start()
             if self._scale is not None:
                 self._scale.start()
+                self._scale_started = True
 
             notify_systemd("READY=1")
             notify_systemd("WATCHDOG=1")
@@ -266,6 +268,8 @@ class BaristaOS:
         poll returns as soon as its stop flag is set.
         """
         if self._shut_down:
+            # A second run() connected the scale again.
+            self._stop_scale()
             return
         self._shut_down = True
         self._stop.set()
@@ -289,7 +293,12 @@ class BaristaOS:
         if self._publisher is not None:
             self._publisher.stop()
         # After the open shot was saved with its yield.
-        if self._scale is not None:
+        self._stop_scale()
+
+    def _stop_scale(self) -> None:
+        """Let go of the scale if this app started it. Another may share it."""
+        if self._scale is not None and self._scale_started:
+            self._scale_started = False
             self._quiet("Could not disconnect the scale", self._scale.stop)
 
     def _discount_suspect(self, ml: float) -> float:

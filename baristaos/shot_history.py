@@ -60,6 +60,8 @@ BEAN_LIMIT = 40
 GRIND_LIMIT = 40
 NOTE_LIMIT = 200
 DOSE_MAX_G = 100.0
+# More than any scale here weighs: a yield above it is not a weight.
+YIELD_MAX_G = 10_000.0
 _DETAIL_FIELDS = ("dose", "bean", "grind", "note", "rating")
 # What an edit may set: the details, and the bag the shot counts against.
 _EDIT_FIELDS = _DETAIL_FIELDS + ("bean_bag_id",)
@@ -276,9 +278,9 @@ def clean_edit(fields: dict) -> dict:
 
 
 def _yield_g(value) -> Optional[float]:
-    """The cup's final weight in grams. Anything but 0 or more is no yield."""
+    """The cup's final weight, 0 to ``YIELD_MAX_G`` grams, or None."""
     grams = _finite_float(value)
-    if grams is None or grams < 0:
+    if grams is None or not 0 <= grams <= YIELD_MAX_G:
         return None
     return round(grams, 1)
 
@@ -780,18 +782,21 @@ class ShotHistory:
         head_bar: Optional[float],
         boiler_bar: Optional[float],
         flow_mls: Optional[float],
+        water_at: Optional[float] = None,
     ) -> None:
         """
         Feed one reading of the open pull.
 
         ``elapsed`` is seconds since the pull started (wall time on the
         machine's clock, pauses included). Readings before :meth:`open` are
-        ignored. Nothing is written to disk here.
+        ignored. ``water_at`` is when water last moved, on
+        ``time.monotonic``: a meter's last pulse. Omitted, it is now.
+        Nothing is written to disk here.
         """
         with self._lock:
             if self._active is None:
                 return
-            self._active.last_at = self._monotonic()
+            self._active.last_at = self._monotonic() if water_at is None else water_at
             self._active.note(
                 elapsed,
                 head_bar,

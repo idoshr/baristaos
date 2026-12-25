@@ -19,6 +19,7 @@ from unittest import mock
 from baristaos import sqlite_store
 from baristaos.app import BaristaOS
 from baristaos.json_export import export_json
+from baristaos.machine_state import MachineStateClassifier
 from baristaos.scale import (
     MISSING_BLEAK,
     ScaleConfig,
@@ -298,6 +299,32 @@ class TestService(ServiceCase):
         # One line for the outage, not one for each try.
         self.assertEqual(self.out.getvalue().count("Can't reach the scale"), 1)
 
+    def test_a_weight_from_before_a_drop_is_not_live(self):
+        service = self.connected()
+        self.weigh((100.0, 36.0), (100.2, 36.0))
+        self.scale.drop()
+        wait_for(lambda: self.scale.attempts == 2)
+        wait_for(lambda: service.public()["connected"])
+        self.assertEqual(
+            service.live(), {"connected": True, "weight_g": None, "flow_gs": None}
+        )
+        # Still there for the yield of the shot it belongs to.
+        self.assertEqual(service.yield_between(99.0, 100.2), 36.0)
+        self.weigh((100.4, 37.0))
+        self.assertEqual(service.live()["weight_g"], 37.0)
+
+    def test_two_apps_on_one_service(self):
+        service = self.connected()
+        service.start()
+        service.stop()
+        self.assertTrue(service.public()["connected"])
+        service.stop()
+        self.assertFalse(service.public()["connected"])
+        # One stop too many does not count against the next start.
+        service.stop()
+        service.start()
+        wait_for(lambda: service.public()["connected"])
+
     def test_a_scale_of_another_kind_is_said(self):
         self.scale.uuids = {"something-else"}
         service = self.service()
@@ -385,6 +412,15 @@ class TestYield(ServiceCase):
         self.pour()
         self.weigh((126.0, 200.0), (126.2, 200.0))
         self.assertEqual(self.svc.yield_between(100.0, 120.0), 36.0)
+
+    def test_a_cup_swapped_as_the_last_drops_fall(self):
+        self.pour()
+        self.weigh((121.0, -180.0), (121.2, -180.0), (122.0, 200.0), (122.2, 200.0))
+        self.assertEqual(self.svc.yield_between(100.0, 120.0), 36.0)
+
+    def test_weights_only_after_the_water_stopped_give_no_yield(self):
+        self.weigh((121.0, 36.0), (121.2, 36.0))
+        self.assertIsNone(self.svc.yield_between(100.0, 120.0))
 
     def test_a_scale_that_dropped_out_gives_no_yield(self):
         self.pour(seconds=10)
@@ -570,6 +606,40 @@ class TestSavedShots(Scratch):
             json.dump({"version": 1, "shots": [shot]}, handle)
         self.assertNotIn("yield_g", self.json_history().get(1))
 
+    def test_a_yield_no_scale_could_weigh_is_left_off(self):
+        with open(os.path.join(self.dir, "shot_history.json"), "w") as handle:
+            shot = {"id": 1, "started_at": "2026-12-10T08:00:00+00:00"}
+            shot.update(seconds=27, ml=36, dose=0.1, yield_g=1e308)
+            json.dump({"version": 1, "shots": [shot]}, handle)
+        shot = self.json_history().get(1)
+        self.assertEqual(shot["dose"], 0.1)
+        self.assertNotIn("yield_g", shot)
+        self.assertNotIn("brew_ratio", shot)
+
+    def test_the_water_stops_at_the_last_pulse(self):
+        clock = Clock()
+        meter = mock.Mock(pulses_per_liter=1000.0, pulses=0)
+        meter.last_pulse_at.side_effect = lambda now: min(now, 120.0)
+        meter.pulses_within.side_effect = lambda now, window: (
+            2 if now - window < 120.0 else 0
+        )
+        meter.count_before.return_value = 0
+        meter.flowing_seconds.return_value = 20.0
+        spans = []
+        history = ShotHistory(state_path=None)
+        history.link_scale(lambda *span: spans.append(span))
+        classifier = MachineStateClassifier(shot_history=history)
+        with mock.patch("baristaos.machine_state.monotonic", clock), mock.patch.object(
+            history, "_monotonic", clock
+        ):
+            while clock.now < 125.0:
+                meter.pulses = int((min(clock.now, 120.0) - 100.0) * 2)
+                # The head vents after the pulse gate would have closed.
+                head = 9.0 if clock.now <= 121.0 else 0.0
+                classifier.update(head, 1.2, 2.0, 0.0, flow_sensor=meter)
+                clock.now += 0.25
+        self.assertEqual([end for _, end in spans], [120.0])
+
     def test_the_app_without_a_dashboard_uses_the_scale(self):
         scale = mock.Mock(spec=ScaleService)
         scale.yield_between.return_value = 30.0
@@ -579,6 +649,12 @@ class TestSavedShots(Scratch):
         app.run(max_ticks=1)
         scale.start.assert_called_once_with()
         scale.stop.assert_called_once_with()
+        # Another app may share the scale: only a start is undone.
+        app.shutdown()
+        scale.stop.assert_called_once_with()
+        app.run(max_ticks=1)
+        self.assertEqual(scale.start.call_count, 2)
+        self.assertEqual(scale.stop.call_count, 2)
 
 
 class TestMigration(Scratch):
@@ -742,6 +818,17 @@ for clash, words in (
         assert words in str(error), (clash, error)
     else:
         raise AssertionError(clash)
+
+# Dashboards on one settings file share the service, so none keeps a scale
+# that another has removed.
+_, _, _, second, _ = main.build_from_env(
+    sim=True, environ=folder("d", SCALE_STATE="~/b/scale.json")
+)
+assert second is not serve and second.scale is serve.scale
+_, _, _, third, _ = main.build_from_env(
+    sim=True, environ=folder("e", SCALE_STATE="~/e/scale.json")
+)
+assert third.scale is not serve.scale
 print("scale-files-ok")
 """
         )

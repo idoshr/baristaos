@@ -5788,21 +5788,24 @@ function paintScale(body) {
 async function loadScale() {
   if (!DashboardLogic.scaleSettingsText) return;
   const read = ++scaleRead;
+  // A saved scale can connect or drop while Settings is open. A read that
+  // failed says nothing about it, so the next one is still due.
+  let again = true;
   try {
     const res = await fetch('/api/scale', { cache: 'no-store' });
-    if (!res.ok || read !== scaleRead) return;
-    const body = await res.json();
-    if (read !== scaleRead) return;
-    paintScale(body);
-    // A saved scale can connect or drop while Settings is open.
-    if (body.configured) {
-      setTimeout(() => {
-        if (read === scaleRead && !document.getElementById('settings-screen').hidden) loadScale();
-      }, 3000);
+    if (res.ok) {
+      const body = await res.json();
+      if (read !== scaleRead) return;
+      paintScale(body);
+      again = body.configured;
     }
   } catch (err) {
     // Offline: the section keeps what it showed last.
   }
+  if (!again || read !== scaleRead) return;
+  setTimeout(() => {
+    if (read === scaleRead && !document.getElementById('settings-screen').hidden) loadScale();
+  }, 3000);
 }
 
 // One write. Resolves to the error to show, or an empty string.

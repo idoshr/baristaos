@@ -474,7 +474,9 @@ def build_web_server(sim=False):
     A Visualizer file is not a calibration file of
     this build or an earlier one either. Two dashboards may share a Visualizer file: it is read on
     each use, never cached. The scale settings file follows the Visualizer
-    file's rules, and is never the Visualizer file.
+    file's rules, and is never the Visualizer file. Two dashboards on one
+    scale settings file share one ``ScaleService``: it caches the settings,
+    and a scale talks to one connection at a time.
     Once that server's stores are closed (the app shut down), a call builds a
     new one. With SQLite that waits until its database is closed too: a
     write that outlived the shutdown closes it when it ends, and until then
@@ -630,7 +632,7 @@ def build_web_server(sim=False):
             profiles=profiles,
             stores=stores,
             visualizer=VisualizerSettings(state_path=visualizer_path),
-            scale=ScaleService(ScaleSettings(state_path=scale_path)),
+            scale=_scale_service(scale_path),
         )
         cleanup.pop_all()
     _web_servers[key] = server
@@ -681,6 +683,14 @@ def _check_dashboard_files(own: FrozenSet[str], stores) -> None:
                     f"{_state_file(theirs[attribute])} is the {label} of an "
                     "open dashboard, counting each file's .bak"
                 )
+
+
+def _scale_service(path: str) -> ScaleService:
+    """The service of an open dashboard on this settings file, or a new one."""
+    for other in _web_servers.values():
+        if _state_file(other.scale.state_path) == _state_file(path):
+            return other.scale
+    return ScaleService(ScaleSettings(state_path=path))
 
 
 def _check_visualizer_file(own: FrozenSet[str], path: str) -> None:

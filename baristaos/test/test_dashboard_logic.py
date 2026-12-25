@@ -3760,6 +3760,50 @@ class TestShotBag:
         assert "typeof DashboardLogic.shotBagMoved === 'function'" in moved
         assert moved.index("historyShots = recent;") < moved.index("if (bagMoved) {")
 
+    def test_the_scale_section_reads_again_after_a_failed_read(self):
+        # The page's loadScale, run in node: an HTTP error, no connection,
+        # a scale, then no scale. Closing Settings ends it too.
+        script = (
+            "let scaleRead = 0;\n"
+            + _page_function(self.page, "loadScale")
+            + """
+const DashboardLogic = { scaleSettingsText: () => ({}) };
+const screen = { hidden: false };
+const document = { getElementById: () => screen };
+const painted = [];
+function paintScale(body) { painted.push(body.configured); }
+let due = [];
+function setTimeout(run) { due.push(run); }
+let answers = [];
+async function fetch() {
+  const answer = answers.shift();
+  if (answer === 'offline') throw new Error('offline');
+  return { ok: answer !== 'error', json: async () => ({ configured: answer }) };
+}
+async function readUntilQuiet(list) {
+  answers = list.slice();
+  due = [];
+  const waits = [];
+  await loadScale();
+  while (due.length) {
+    waits.push(due.length);
+    const before = scaleRead;
+    due.shift()();
+    if (scaleRead === before) break;
+    for (let i = 0; i < 10; i++) await null;
+  }
+  return waits;
+}
+(async () => {
+  const open = await readUntilQuiet(['error', 'offline', true, false]);
+  screen.hidden = true;
+  const closed = await readUntilQuiet(['error', true]);
+  process.stdout.write(JSON.stringify([open, painted, closed, answers.length]));
+})();
+"""
+        )
+        assert run_node(script) == [[1, 1, 1], [True, False], [1], 1]
+
     def test_a_list_read_from_before_a_move_is_not_applied_after_it(self):
         # The page's loadBeans and its move refresh, run in node: a list
         # read is out (Settings opened), the shot list shows a move, and the

@@ -5030,16 +5030,16 @@ function armCare(kind, armed) {
   button.setAttribute('aria-label', spec.name);
 }
 
-// The read the card shows. A poll sent before Done answered is older.
-let careAt = 0;
+// The read each reminder shows. A poll sent before Done answered is older.
+const careAt = { backflush: 0, descale: 0 };
 
-function renderCare(maintenance, readAt = ++memoryClock) {
-  if (readAt < careAt) return;
-  careAt = readAt;
+// A reset answers for its own kind only: another reset may have ended since.
+function renderCare(maintenance, readAt = ++memoryClock, kinds = CARE_KINDS) {
   // An older cached script has no formatter: leave the card out.
   if (typeof DashboardLogic.careReminder !== 'function') return;
-  let due = false;
-  CARE_KINDS.forEach(kind => {
+  kinds.forEach(kind => {
+    if (readAt < careAt[kind]) return;
+    careAt[kind] = readAt;
     const view = DashboardLogic.careReminder(
       kind, maintenance && maintenance[kind], Date.now()
     );
@@ -5048,11 +5048,12 @@ function renderCare(maintenance, readAt = ++memoryClock) {
       armCare(kind, false);
       return;
     }
-    due = true;
     setText(`care-${kind}-title`, view.title);
     setText(`care-${kind}-detail`, view.detail);
   });
-  document.getElementById('care-card').hidden = !due;
+  document.getElementById('care-card').hidden = CARE_KINDS.every(
+    kind => document.getElementById(`care-${kind}`).hidden
+  );
 }
 
 // Written only when it changed, so a poll a second is not announced.
@@ -5079,7 +5080,7 @@ async function finishCare(kind) {
     });
     status = res.status;
     if (res.ok) {
-      renderCare((await res.json()).maintenance);
+      renderCare((await res.json()).maintenance, undefined, [kind]);
       return;
     }
   } catch (err) {

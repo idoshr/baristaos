@@ -228,6 +228,7 @@ class TestFile(unittest.TestCase):
         care.update(400.0)
         care.add_shot()
         care.close()
+        care = self._open()
         before = care.snapshot()
         with mock.patch.object(
             module, "atomic_write_json", side_effect=OSError("full")
@@ -243,20 +244,23 @@ class TestFile(unittest.TestCase):
         care = self._open(save_interval=3600)
         care.add_shot()
         care.close()
+        care = self._open(save_interval=3600)
         write = module.atomic_write_json
         calls = []
+        restored = threading.Event()
 
         def fails_late(path, payload, **kwargs):
             write(path, payload, **kwargs)
             calls.append(payload)
             if len(calls) == 1:
                 raise OSError("directory fsync")
+            restored.set()
 
         with mock.patch.object(module, "atomic_write_json", fails_late):
             with self.assertRaises(MaintenanceSaveError):
                 care.reset("backflush")
             # Straight away, with no later reading to ask for it.
-            care._writer.join(5)
+            self.assertTrue(restored.wait(5))
         self.assertEqual(self._disk()["backflush"]["shots"], 1)
         # Nor does the refused reset end up as the backup.
         with open(self.path + ".bak", encoding="utf-8") as handle:
@@ -330,6 +334,18 @@ class TestFile(unittest.TestCase):
         reset.join(5)
         self.assertFalse(care.closing)
 
+    def test_a_reset_after_close_is_refused(self):
+        # A retired dashboard still answers, and a new one may have the file.
+        old = self._open()
+        old.add_shot()
+        old.close()
+        new = self._open()
+        new.reset("descale")
+        with self.assertRaises(MaintenanceSaveError):
+            old.reset("backflush")
+        self.assertEqual(self._disk()["descale"]["shots"], 0)
+        self.assertEqual(self._disk()["backflush"]["shots"], 1)
+
     def test_a_bad_file_is_kept_aside_and_the_backup_used(self):
         good = {"descale": {"shots": 7, "ml": 900.0, "last_reset": None}}
         bad = (
@@ -339,6 +355,10 @@ class TestFile(unittest.TestCase):
             {"descale": {"shots": True}},
             {"descale": {"ml": "lots"}},
             {"descale": {"ml": float("nan")}},
+            {"descale": {"ml": 10**400}},
+            # Another store's file: a calibration, a shot log.
+            {"pulses_per_liter": 1925.0},
+            {"shots": []},
             {"descale": {"last_reset": "yesterday"}},
             {"descale": {"last_reset": 5}},
         )
@@ -560,6 +580,70 @@ class TestMainWiring(unittest.TestCase):
                     "build_web_server()", "_check_dashboard_off_files(False)"
                 )
                 self.assertIn("REFUSED", self._run(off, **env))
+
+    def _refused_beside(self, first, second):
+        """Open a dashboard on ``first``, then check ``second`` both ways."""
+        printed = self._run(
+            "\nimport os\n"
+            f"os.environ.update({first!r})\n"
+            "main.build_web_server()\n"
+            f"os.environ.update({second!r})\n"
+            "for check in (main.build_web_server, "
+            "lambda: main._check_dashboard_off_files(False)):\n"
+            "    try:\n"
+            "        check()\n"
+            '        print("OPENED")\n'
+            "    except ValueError as error:\n"
+            '        print("REFUSED", error)\n',
+        )
+        return printed.count("REFUSED"), printed
+
+    def test_no_open_dashboard_may_share_the_file(self):
+        base = "~/.baristaos/"
+        second = {
+            "MACHINE_PROFILE_STATE": base + "b_profile.json",
+            "WATER_TANK_STATE": base + "b_tank.json",
+            "SHOT_HISTORY_STATE": base + "b_shots.json",
+            "REFERENCE_SHOTS_STATE": base + "b_refs.json",
+            "BEAN_BAGS_STATE": base + "b_beans.json",
+        }
+        count, printed = self._refused_beside({}, second)
+        self.assertEqual(count, 0, printed)
+        taken = base + "b_tank_maintenance.json"
+        for name in ("SHOT_HISTORY_STATE", "MACHINE_PROFILE_STATE", "BEAN_BAGS_STATE"):
+            with self.subTest(theirs=name):
+                count, printed = self._refused_beside({name: taken}, second)
+                self.assertEqual(count, 2, printed)
+        ours = base + "water_tank_maintenance.json"
+        for name in ("SHOT_HISTORY_STATE", "MACHINE_PROFILE_STATE"):
+            with self.subTest(ours=name):
+                count, printed = self._refused_beside({}, {**second, name: ours})
+                self.assertEqual(count, 2, printed)
+
+    def test_a_calibration_file_of_an_earlier_build_is_not_taken(self):
+        import main
+
+        with tempfile.TemporaryDirectory() as folder:
+            tank = os.path.join(folder, "tank.json")
+            claims = main._state_names(maintenance_path(tank))
+            with (
+                mock.patch.dict(os.environ, {"WATER_TANK_STATE": tank}),
+                mock.patch.object(main, "_calibration_names", set(claims)),
+            ):
+                with self.assertRaisesRegex(ValueError, "calibration file"):
+                    main._check_maintenance_file(False)
+
+    def test_calibration_may_not_take_an_open_dashboards_file(self):
+        printed = self._run(
+            "\nimport os\n"
+            "path = main.build_web_server().maintenance.state_path\n"
+            'os.environ["FLOW_CALIBRATION_PATH"] = path\n'
+            "try:\n"
+            "    main._claim_calibration_files()\n"
+            "except ValueError as error:\n"
+            '    print("REFUSED", error)\n'
+        )
+        self.assertIn("the maintenance file of an open dashboard", printed)
 
     def test_the_tank_file_may_not_link_to_it(self):
         import main

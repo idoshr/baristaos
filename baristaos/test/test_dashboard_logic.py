@@ -146,21 +146,44 @@ class TestMaintenanceReminder:
             "name": "Tap to confirm, descale",
         }
 
+    # What renderCare uses of the page. A kind with a block is due.
+    PAGE = (
+        "let memoryClock = 0; const CARE_KINDS = ['backflush', 'descale'];"
+        "const careAt = { backflush: 0, descale: 0 }, rows = {};"
+        "const document = { getElementById: id => rows[id] ||= { hidden: true } };"
+        "const DashboardLogic = { careReminder: (kind, care) => care || null };"
+        "const armCare = () => {}, setText = () => {};"
+        "const BOTH = { backflush: {}, descale: {} };"
+        "const shown = () => ['backflush', 'descale', 'card'].filter("
+        " id => !rows['care-' + id].hidden);"
+        "function renderCare"
+    )
+
     def test_a_poll_sent_before_done_answered_is_ignored(self):
         page = (LOGIC.parent / "index.html").read_text(encoding="utf-8")
-        source = page.split("let careAt = 0;")[1].split("\nfunction ")[1]
+        source = page.split("\nfunction renderCare")[1].split("\n}\n")[0] + "\n}"
         script = (
-            "let careAt = 0, memoryClock = 0; const CARE_KINDS = [];"
-            "const el = {}, painted = [];"
-            "const document = { getElementById: () => el };"
-            "const DashboardLogic = { careReminder() {} };"
-            "Object.defineProperty(el, 'hidden', { set() { painted.push(careAt); } });"
-            "function " + source + "\n"
-            "const poll = ++memoryClock; renderCare({}); renderCare({}, poll);"
-            "renderCare({}, ++memoryClock);"
-            "process.stdout.write(JSON.stringify(painted));"
+            self.PAGE + source + "\n"
+            "const poll = ++memoryClock; renderCare({});"
+            "renderCare(BOTH, poll); const old = shown();"
+            "renderCare(BOTH, ++memoryClock);"
+            "process.stdout.write(JSON.stringify([old, shown()]));"
         )
-        assert run_node(script) == [2, 3]
+        assert run_node(script) == [[], ["backflush", "descale", "card"]]
+
+    def test_an_older_reset_answer_leaves_the_other_reminder_alone(self):
+        page = (LOGIC.parent / "index.html").read_text(encoding="utf-8")
+        source = page.split("\nfunction renderCare")[1].split("\n}\n")[0] + "\n}"
+        script = (
+            self.PAGE + source + "\n"
+            "renderCare(BOTH);"
+            # Backflush was reset first, and its answer comes in last.
+            "renderCare({}, undefined, ['descale']); const one = shown();"
+            "renderCare({ descale: {} }, undefined, ['backflush']);"
+            "process.stdout.write(JSON.stringify([one, shown()]));"
+        )
+        assert run_node(script) == [["backflush", "card"], []]
+        assert "maintenance, undefined, [kind])" in page
 
     def test_a_second_done_waits_for_the_first_answer(self):
         page = (LOGIC.parent / "index.html").read_text(encoding="utf-8")

@@ -423,24 +423,49 @@ def _check_maintenance_file(sim) -> None:
     """Refuse a state or calibration file that is the maintenance file.
 
     The counters' file has no setting of its own: it is named after the
-    tank's. Checked with either backend, before anything is opened.
+    tank's. Checked with either backend, before anything is opened, and
+    against open dashboards both ways. Two dashboards on one tank file share
+    this file's name as they share the tank's.
     """
     profile_path, tank_path, _ = _state_paths(sim)
     path = maintenance_path(tank_path)
     names = _state_names(path)
-    for setting, other in (
+    files = (
         ("MACHINE_PROFILE_STATE", profile_path),
         # Only a link can make the tank's own file the one named after it.
         ("WATER_TANK_STATE", tank_path),
         *_json_files(sim),
         *_calibration_files(),
-    ):
+    )
+    for setting, other in files:
         if names & _state_names(other):
             raise ValueError(
                 f"{setting} {_state_file(other)} is also the maintenance file "
                 f"kept beside WATER_TANK_STATE, {_state_file(path)}, counting "
                 "each file's .bak"
             )
+    if names & _calibration_names:
+        raise ValueError(
+            f"The maintenance file kept beside WATER_TANK_STATE, "
+            f"{_state_file(path)}, is a calibration file of sensors built in "
+            "this process, counting each file's .bak"
+        )
+    for server in _web_servers.values():
+        if _web_server_is_released(server):
+            continue
+        if names & _server_store_names(server):
+            raise ValueError(
+                f"The maintenance file kept beside WATER_TANK_STATE, "
+                f"{_state_file(path)}, is already open by a dashboard on other "
+                "state files, counting each file's .bak"
+            )
+        theirs = _state_names(server.maintenance.state_path)
+        for setting, other in files:
+            if theirs & _state_names(other):
+                raise ValueError(
+                    f"{setting} {_state_file(other)} is the maintenance file of "
+                    "an open dashboard, counting each file's .bak"
+                )
 
 
 def _check_saved_bag_file(sim) -> None:
@@ -828,7 +853,11 @@ def _claim_calibration_files() -> None:
     for other in _web_servers.values():
         if _web_server_is_released(other):
             continue
-        settings_files = _server_settings_names(other)
+        # The maintenance counters are written while the dashboard is open.
+        settings_files = {
+            **_server_settings_names(other),
+            "maintenance file": _state_names(other.maintenance.state_path),
+        }
         database = _server_database_names(other)
         for variable, path in files:
             for label, theirs in settings_files.items():
@@ -884,10 +913,14 @@ def _machine_names(profile_path, tank_path) -> FrozenSet[str]:
 
 def _server_names(server: StatusServer) -> FrozenSet[str]:
     """Every name an open dashboard's stores write, its database included."""
+    return _server_store_names(server) | _state_names(server.maintenance.state_path)
+
+
+def _server_store_names(server: StatusServer) -> FrozenSet[str]:
+    """``_server_names`` without the maintenance counters' file."""
     names = _state_names(
         server.profiles.state_path,
         server.tank.state_path,
-        server.maintenance.state_path,
         server.shot_history.state_path,
         *(getattr(server, attribute).state_path for attribute, _ in _DASHBOARD_STORES),
     )

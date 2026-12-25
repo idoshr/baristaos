@@ -106,18 +106,26 @@ def _count_from_disk(raw) -> _Count:
         raise ValueError(f"shots is not a count: {shots!r}")
     if isinstance(ml, bool) or not isinstance(ml, (int, float)):
         raise ValueError(f"ml is not a number: {ml!r}")
-    if not math.isfinite(ml) or ml < 0:
-        raise ValueError(f"ml is not a volume: {ml!r}")
+    try:
+        volume = float(ml)
+    except OverflowError:
+        # A whole number too big for a float. The loader catches ValueError.
+        volume = math.inf
+    if not math.isfinite(volume) or volume < 0:
+        raise ValueError("ml is not a volume")
     last_reset = raw.get("last_reset")
     if last_reset is not None:
         # A stamp that is not a date raises too.
         datetime.fromisoformat(last_reset)
-    return _Count(shots, float(ml), last_reset)
+    return _Count(shots, volume, last_reset)
 
 
 def _counts_from_disk(payload) -> Dict[str, _Count]:
     if not isinstance(payload, dict):
         raise ValueError(f"expected an object, got {type(payload).__name__}")
+    if not any(kind in payload for kind in KINDS):
+        # Another store's file. Taken as empty counters, it would be replaced.
+        raise ValueError("no maintenance counters in it")
     return {kind: _count_from_disk(payload.get(kind)) for kind in KINDS}
 
 
@@ -213,11 +221,16 @@ class Maintenance:
         """Start ``kind`` again from zero, now. The other counter is kept.
 
         Raises :class:`MaintenanceSaveError`, with the counter unchanged,
-        when the file cannot be written.
+        when the file cannot be written, or after :meth:`close`: another
+        store may have the file by then.
         """
         if kind not in KINDS:
             raise ValueError(f"unknown maintenance {kind!r}")
         with self._lock:
+            if self._stop:
+                raise MaintenanceSaveError(
+                    f"Could not save the {kind} reset: the counters are closed"
+                )
             self._resets += 1
         try:
             self._reset(kind)
@@ -277,7 +290,8 @@ class Maintenance:
         """Write what is not on disk yet and stop the writer.
 
         Raises ``TimeoutError`` when the write does not end in time. A reset
-        after this still writes on its own thread.
+        that started before this still writes on its own thread. A later one
+        is refused.
         """
         with self._lock:
             self._stop = True

@@ -140,6 +140,9 @@ sudo -u keily chmod 0600 /home/keily/.baristaos/visualizer.json
 # The MQTT broker's settings. baristaos/mqtt.py writes them with mode 0600.
 printf 'keep-mqtt-\x11\n' | sudo -u keily tee /home/keily/.baristaos/mqtt.json >/dev/null
 sudo -u keily chmod 0600 /home/keily/.baristaos/mqtt.json
+# The Bluetooth scale. baristaos/scale.py writes it with mode 0600.
+printf 'keep-scale-\x12\n' | sudo -u keily tee /home/keily/.baristaos/scale.json >/dev/null
+sudo -u keily chmod 0600 /home/keily/.baristaos/scale.json
 # The other JSON stores' backups. With SQLite the JSON files and their
 # .bak copies are the rollback source.
 printf 'keep-shots-bak-\x07\n' | sudo -u keily tee /home/keily/.baristaos/shot_history.json.bak >/dev/null
@@ -194,6 +197,8 @@ expect_stat 'before the reinstall' /home/keily/.baristaos/visualizer.json mode 6
 expect_stat 'before the reinstall' /home/keily/.baristaos/visualizer.json owner keily
 expect_stat 'before the reinstall' /home/keily/.baristaos/mqtt.json mode 600
 expect_stat 'before the reinstall' /home/keily/.baristaos/mqtt.json owner keily
+expect_stat 'before the reinstall' /home/keily/.baristaos/scale.json mode 600
+expect_stat 'before the reinstall' /home/keily/.baristaos/scale.json owner keily
 
 # A missing file is listed, not a sha256sum error, so the diff below names it.
 hash_files() {
@@ -207,6 +212,7 @@ hash_files() {
     /home/keily/.baristaos/beans.json.bak \
     /home/keily/.baristaos/visualizer.json \
     /home/keily/.baristaos/mqtt.json \
+    /home/keily/.baristaos/scale.json \
     /home/keily/.baristaos/shot_history.json.bak \
     /home/keily/.baristaos/reference_shots.json.bak \
     /home/keily/.baristaos/baristaos.db \
@@ -261,6 +267,9 @@ expect_stat "${after_reinstall}" /home/keily/.baristaos/visualizer.json owner ke
 expect_content "${after_reinstall}" /home/keily/.baristaos/mqtt.json 'keep-mqtt-\x11\n'
 expect_stat "${after_reinstall}" /home/keily/.baristaos/mqtt.json mode 600
 expect_stat "${after_reinstall}" /home/keily/.baristaos/mqtt.json owner keily
+expect_content "${after_reinstall}" /home/keily/.baristaos/scale.json 'keep-scale-\x12\n'
+expect_stat "${after_reinstall}" /home/keily/.baristaos/scale.json mode 600
+expect_stat "${after_reinstall}" /home/keily/.baristaos/scale.json owner keily
 expect_content "${after_reinstall}" /home/keily/.baristaos/shot_history.json.bak 'keep-shots-bak-\x07\n'
 expect_content "${after_reinstall}" /home/keily/.baristaos/reference_shots.json.bak 'keep-refs-bak-\x08\n'
 expect_content "${after_reinstall}" /home/keily/.baristaos/baristaos.db 'SQLite format 3\x00keep-db-\x09\n'

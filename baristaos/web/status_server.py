@@ -5,6 +5,7 @@ import mimetypes
 import os
 import re
 import threading
+from datetime import date
 from time import localtime, monotonic
 from typing import Optional
 
@@ -25,12 +26,20 @@ from baristaos.mqtt import (
     config_from_body,
 )
 from baristaos.reference_shots import ReferenceSaveError, ReferenceShots
+from baristaos.scale import (
+    ScaleInputError,
+    ScaleSaveError,
+    ScaleService,
+    ScaleUnavailable,
+)
+from baristaos.scale import config_from_body as scale_from_body
 from baristaos.shot_history import (
     ShotHistory,
     ShotPendingError,
     ShotReadError,
     ShotSaveError,
 )
+from baristaos.shot_stats import shots_csv, usage_stats
 from baristaos.storage import Stores
 from baristaos.visualizer import (
     MIN_POINTS,
@@ -126,6 +135,7 @@ class StatusServer:
         visualizer_client: Optional[VisualizerClient] = None,
         stores: Optional[Stores] = None,
         mqtt: Optional[MqttSettings] = None,
+        scale: Optional[ScaleService] = None,
         heat_soak_minutes: float = DEFAULT_HEAT_SOAK_MINUTES,
     ):
         """
@@ -158,6 +168,8 @@ class StatusServer:
                 or the three stores above, not both.
             mqtt: The MQTT broker's settings. Omitted, they are kept in
                 memory only.
+            scale: The Bluetooth scale. Omitted, its settings are kept in
+                memory only. Each saved shot takes its yield from it.
             heat_soak_minutes: Target of the heat-soak timer. 0 turns it off.
         """
         self.host = host
@@ -190,6 +202,8 @@ class StatusServer:
         # New shots go to the active bag, and after a failed load they take
         # no id a kept reference names. See ``Stores.link``.
         self.stores.link()
+        self.scale = scale if scale is not None else ScaleService()
+        self.shot_history.link_scale(self.scale.yield_between)
         self.visualizer = (
             visualizer
             if visualizer is not None
@@ -329,6 +343,9 @@ class StatusServer:
                 return jsonify({"error": "shot not found"}), 404
             return jsonify(shot)
 
+        self.app.add_url_rule("/api/shots/stats", "shot_stats", self._shot_stats)
+        self.app.add_url_rule("/api/shots.csv", "shots_csv", self._shots_csv)
+
         self.app.add_url_rule(
             "/api/shots/<int:shot_id>",
             "update_shot",
@@ -422,6 +439,17 @@ class StatusServer:
             methods=["DELETE"],
         )
 
+        self.app.add_url_rule("/api/scale", "scale_settings", self._scale_settings)
+        self.app.add_url_rule(
+            "/api/scale", "save_scale", self._save_scale, methods=["POST"]
+        )
+        self.app.add_url_rule(
+            "/api/scale", "clear_scale", self._clear_scale, methods=["DELETE"]
+        )
+        self.app.add_url_rule(
+            "/api/scale/tare", "tare_scale", self._tare_scale, methods=["POST"]
+        )
+
         self.app.add_url_rule(
             "/api/tank/reset", "reset_tank", self._reset_tank, methods=["POST"]
         )
@@ -449,6 +477,24 @@ class StatusServer:
             "confirm_machine_refill",
             self._confirm_machine_refill,
             methods=["POST"],
+        )
+
+    def _shot_stats(self):
+        """Shots per day and week, water used and averages. Read only."""
+        shots = self.shot_history.list_payload()["shots"]
+        return jsonify(usage_stats(shots, date(*localtime()[:3])))
+
+    def _shots_csv(self):
+        """Every saved shot's summary as a CSV download, oldest first."""
+        shots = self.shot_history.list_payload()["shots"]
+        filename = f"baristaos-shots-{date(*localtime()[:3]).isoformat()}.csv"
+        return Response(
+            shots_csv(reversed(shots)),
+            mimetype="text/csv",
+            headers={
+                "Content-Disposition": f'attachment; filename="{filename}"',
+                "Cache-Control": "no-store",
+            },
         )
 
     def _update_shot(self, shot_id):
@@ -717,6 +763,47 @@ class StatusServer:
         except MqttSaveError as error:
             return _mqtt_not_changed(error, "Couldn't remove the settings from the Pi.")
         return jsonify(self.mqtt.public())
+
+    def _scale_settings(self):
+        """The saved scale, whether it is connected, and the kinds there are."""
+        return jsonify(self.scale.public())
+
+    def _save_scale(self):
+        """Save ``{"protocol", "address"}`` and connect to that scale."""
+        if request.headers.get("X-Espresso-Dashboard") != "1":
+            return jsonify({"error": "missing dashboard header"}), 403
+        try:
+            self.scale.save(scale_from_body(request.get_json(silent=True)))
+        except ScaleInputError as error:
+            answer = {"error": str(error)}
+            if error.field:
+                answer["field"] = error.field
+            return jsonify(answer), 400
+        except ScaleSaveError as error:
+            print(error)
+            return jsonify({"error": "Couldn't save the scale on the Pi."}), 503
+        return jsonify(self.scale.public())
+
+    def _clear_scale(self):
+        """Disconnect and forget the scale. Nothing saved is fine."""
+        if request.headers.get("X-Espresso-Dashboard") != "1":
+            return jsonify({"error": "missing dashboard header"}), 403
+        try:
+            self.scale.clear()
+        except ScaleSaveError as error:
+            print(error)
+            return jsonify({"error": "Couldn't remove the scale from the Pi."}), 503
+        return jsonify(self.scale.public())
+
+    def _tare_scale(self):
+        """Zero the scale, with the empty cup on it."""
+        if request.headers.get("X-Espresso-Dashboard") != "1":
+            return jsonify({"error": "missing dashboard header"}), 403
+        try:
+            self.scale.tare()
+        except ScaleUnavailable as error:
+            return jsonify({"error": str(error)}), 409
+        return jsonify(self.scale.public())
 
     def _visualizer_file(self, shot_id):
         """The shot as the file Visualizer reads, to upload by hand.
@@ -1063,6 +1150,11 @@ class StatusServer:
         # The active bag only: the whole list stays on GET /api/beans so a
         # long run of archived bags does not grow the one-second poll.
         snapshot["beans"] = self.active_bean_payload()
+        # Only while a shot runs, and only with a scale saved.
+        if snapshot["machine"].get("shot") is not None:
+            scale = self.scale.live()
+            if scale is not None:
+                snapshot["scale"] = scale
         return snapshot
 
     def _window_stats(

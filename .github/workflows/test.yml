@@ -48,6 +48,7 @@ jobs:
               "board",
               "busio",
               "paho",
+              "bleak",
           )
           found = []
           for name in blocked:

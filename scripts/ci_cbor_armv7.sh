@@ -2,7 +2,7 @@
 # Real arm/v7 userspace. Builds cbor2 from source with the C extension
 # forced off, in a clean venv, with the Pi extras installed. Then checks
 # that the venv's uv Python 3.13 imports sqlite3, which the shot store
-# needs and nothing installs.
+# needs and nothing installs, and that the scale extra installs from wheels.
 set -euo pipefail
 
 if [[ "$(uname -m)" != "armv7l" ]]; then
@@ -44,6 +44,17 @@ print("CBOR2_NO_C_EXTENSION")
 PY
 
 printf 'ci_cbor_armv7: cbor2 installed from the Pi extras without the C extension\n'
+
+# The Bluetooth scale extra must need no compiler: wheels only.
+uv pip install --python /tmp/v/bin/python \
+  --only-binary bleak --only-binary dbus-fast --only-binary async-timeout \
+  -e ".[scale]"
+/tmp/v/bin/python - <<'PY'
+from bleak import BleakClient
+
+BleakClient("AA:BB:CC:DD:EE:FF")  # Loads the BlueZ backend and dbus-fast.
+print("BLEAK_IMPORT_OK")
+PY
 
 # baristaos/sqlite_store.py uses the standard library sqlite3 only, so the
 # uv build of CPython must ship _sqlite3 for armv7. No package adds it.

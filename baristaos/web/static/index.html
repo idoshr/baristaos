@@ -400,6 +400,39 @@
     font-weight: 600;
     color: var(--mute);
   }
+  .stats-figures {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 14px 12px;
+    margin: 0;
+    padding: 14px 16px;
+  }
+  .stats-figures dt { font-size: 13px; font-weight: 600; color: var(--mute); }
+  .stats-figures dd {
+    margin: 2px 0 0;
+    font-size: 22px;
+    font-weight: 700;
+    font-variant-numeric: tabular-nums;
+  }
+  .stats-note { margin: 0; padding: 0 16px 14px; font-size: 13px; font-weight: 600; color: var(--mute); }
+  #stats-status { padding-top: 14px; }
+  .stats-chart { padding: 0 16px 14px; }
+  .stats-chart h3 { margin: 0 0 8px; font-size: 13px; font-weight: 600; color: var(--mute); }
+  .stats-bars { display: flex; gap: 6px; margin: 0; padding: 0; list-style: none; }
+  .stats-bars li {
+    display: flex;
+    flex: 1 1 0;
+    flex-direction: column;
+    align-items: center;
+    min-width: 0;
+    text-align: center;
+  }
+  .stats-bars b { font-size: 12px; font-weight: 700; font-variant-numeric: tabular-nums; }
+  .stats-bars .stats-track { display: flex; align-items: flex-end; width: 100%; max-width: 36px; height: 56px; }
+  .stats-bars i { width: 100%; min-height: 2px; border-radius: 4px 4px 0 0; background: var(--ink); }
+  .stats-bars small { margin-top: 4px; font-size: 11px; font-weight: 600; color: var(--mute); }
+  .stats-download { flex: 0 0 auto; margin: 0; min-height: 36px; }
+  #stats-body + #stats-status + .settings-row { border-top: 1px solid var(--bg); }
   .spec-link { color: var(--acc); text-decoration: underline; font-weight: 650; }
   .model-line {
     position: relative;
@@ -1899,6 +1932,8 @@
     cursor: pointer;
   }
 
+  /* The cup's weight from a Bluetooth scale, under the shot timer. */
+  .shot-scale { margin: 10px 0 0; font-size: 18px; font-weight: 750; font-variant-numeric: tabular-nums; }
   /* Share to Visualizer: what happened, under the shot's details. */
   .visualizer-status {
     margin: 10px 2px 0;
@@ -2517,6 +2552,7 @@
         </div>
         <div class="shot-track"><i id="shot-progress"></i><u id="shot-window"></u></div>
         <div class="tl"><span>0 s</span><span class="wl">25–30 s</span><span>40 s</span></div>
+        <p class="shot-scale" id="shot-scale" hidden></p>
       </div>
       <div class="hero-curve" id="hero-curve" hidden>
         <div class="cvh">
@@ -2657,6 +2693,23 @@
       <div class="settings-row"><span class="grow"><b>Cup size</b></span><span class="shot-value" id="cup-size-value">36 ml</span></div>
       <div class="settings-row"><span class="grow"><b id="live-ref-label">Reference during a shot</b><small>A dashed line behind the live curve</small></span><button type="button" class="switch" id="live-ref-switch" role="switch" aria-checked="true" aria-labelledby="live-ref-label">On</button></div>
     </div>
+    <div class="settings-label" id="stats-label">Shot stats</div>
+    <div class="settings-card" id="stats-card" role="group" aria-labelledby="stats-label">
+      <div id="stats-body" hidden>
+        <dl class="stats-figures" id="stats-figures"></dl>
+        <p class="stats-note" id="stats-note" hidden></p>
+        <div class="stats-chart" id="stats-days" hidden>
+          <h3 id="stats-days-title">Shots per day</h3>
+          <ol class="stats-bars" id="stats-days-bars" aria-labelledby="stats-days-title"></ol>
+        </div>
+        <div class="stats-chart" id="stats-weeks" hidden>
+          <h3 id="stats-weeks-title">Shots per week, from Monday</h3>
+          <ol class="stats-bars" id="stats-weeks-bars" aria-labelledby="stats-weeks-title"></ol>
+        </div>
+      </div>
+      <p class="stats-note" id="stats-status" role="status">Loading…</p>
+      <div class="settings-row"><span class="grow"><b>Shot history file</b><small>Every saved shot, without the curves</small></span><a class="shot-edit stats-download" id="stats-download" href="/api/shots.csv" download>Download CSV</a></div>
+    </div>
     <div class="settings-label" id="beans-label">Beans</div>
     <div class="settings-card" id="beans-card" role="group" aria-labelledby="beans-label">
       <div id="bean-list"></div>
@@ -2666,6 +2719,22 @@
     </div>
     <button type="button" class="bean-archived-toggle" id="bean-archived-toggle" aria-expanded="false" aria-controls="bean-archived" hidden></button>
     <div class="settings-card bean-archived-list" id="bean-archived" hidden></div>
+    <div class="settings-label" id="scale-label" hidden>Scale</div>
+    <div class="settings-card" id="scale-card" role="group" aria-labelledby="scale-label" hidden>
+      <div class="settings-row"><span class="grow"><b id="scale-title">Not set up</b><small id="scale-detail" aria-live="polite"></small></span></div>
+      <div class="settings-row bean-add-row" id="scale-buttons" hidden>
+        <button type="button" class="shot-edit" id="scale-tare">Tare</button>
+        <button type="button" class="shot-edit" id="scale-remove">Remove</button>
+      </div>
+      <form class="bean-form visualizer-form" id="scale-form" novalidate>
+        <label class="shot-field"><span>Scale</span><select class="bean-select" name="protocol"></select></label>
+        <label class="shot-field"><span>Bluetooth address</span><input name="address" type="text" autocomplete="off" autocapitalize="characters" maxlength="17" placeholder="AA:BB:CC:DD:EE:FF" spellcheck="false"></label>
+        <p class="bean-error" id="scale-error" role="alert" hidden></p>
+        <div class="shot-form-actions">
+          <button type="submit" class="shot-edit bean-primary" id="scale-save">Save scale</button>
+        </div>
+      </form>
+    </div>
     <div class="settings-label" id="visualizer-label">Visualizer</div>
     <div class="settings-card" id="visualizer-card" role="group" aria-labelledby="visualizer-label">
       <div class="settings-row"><span class="grow"><b id="visualizer-title">Not set up</b><small id="visualizer-detail">Add your visualizer.coffee account to upload shots from the history.</small></span></div>
@@ -2814,6 +2883,14 @@ function applyPill(card, label) {
 function setStateLabel(text) {
   const el = document.getElementById('state-label-text');
   if (el.textContent !== text) el.textContent = text;
+}
+
+function renderScale(scale) {
+  // The page can run with the previous dashboard_logic.js from the cache.
+  const text = DashboardLogic.scaleLine ? DashboardLogic.scaleLine(scale) : '';
+  const line = document.getElementById('shot-scale');
+  line.textContent = text;
+  line.hidden = !text;
 }
 
 function renderState(machine, pressure, recent) {
@@ -4716,6 +4793,7 @@ function render(data, readAt) {
   machineState = data.machine;
   applyMachineChrome(data.machine_profile, data.globals);
   renderState(data.machine, data.pressure, data.shots && data.shots.recent);
+  renderScale(data.scale);
   paintHeatSoak(data.heat_soak);
   renderBeans(data.beans, !document.getElementById('shot').hidden);
   renderMeters(data.pressure);
@@ -4998,10 +5076,12 @@ function openSettings() {
   document.querySelector('#settings-screen h2').textContent = 'Settings';
   if (!wasOpen) document.getElementById('settings-back').focus();
   loadCatalog();
+  loadShotStats();
   if (!wasOpen) closeBagForm();
   loadBeans();
   if (!wasOpen) resetVisualizerForm(false);
   loadVisualizer();
+  loadScale();
 }
 
 function closeSettings() {
@@ -5759,6 +5839,95 @@ function bagField(form, labelText, name, type, value, attrs) {
   return field;
 }
 
+// ---- Settings: Scale --------------------------------------------------------
+let scaleRead = 0;
+
+function paintScale(body) {
+  document.getElementById('scale-label').hidden = false;
+  document.getElementById('scale-card').hidden = false;
+  const text = DashboardLogic.scaleSettingsText(body);
+  document.getElementById('scale-title').textContent = text.title;
+  document.getElementById('scale-detail').textContent = text.detail;
+  document.getElementById('scale-buttons').hidden = !body.configured;
+  document.getElementById('scale-tare').hidden = !body.connected;
+  const form = document.getElementById('scale-form');
+  form.hidden = body.configured;
+  const select = form.elements.protocol;
+  if (!select.options.length) {
+    body.protocols.forEach(item => select.add(new Option(item.label, item.id)));
+  }
+}
+
+async function loadScale() {
+  if (!DashboardLogic.scaleSettingsText) return;
+  const read = ++scaleRead;
+  // A saved scale can connect or drop while Settings is open. A read that
+  // failed says nothing about it, so the next one is still due.
+  let again = true;
+  try {
+    const res = await fetch('/api/scale', { cache: 'no-store' });
+    if (res.ok) {
+      const body = await res.json();
+      if (read !== scaleRead) return;
+      paintScale(body);
+      again = body.configured;
+    }
+  } catch (err) {
+    // Offline: the section keeps what it showed last.
+  }
+  if (!again || read !== scaleRead) return;
+  setTimeout(() => {
+    if (read === scaleRead && !document.getElementById('settings-screen').hidden) loadScale();
+  }, 3000);
+}
+
+// One write. Resolves to the error to show, or an empty string.
+async function writeScale(path, method, body) {
+  const headers = { 'X-Espresso-Dashboard': '1' };
+  if (body) headers['Content-Type'] = 'application/json';
+  try {
+    const res = await fetch(path, {
+      method: method,
+      headers: headers,
+      body: body ? JSON.stringify(body) : undefined,
+    });
+    let answer = null;
+    try { answer = await res.json(); } catch (err) { answer = null; }
+    if (!res.ok) {
+      return answer && typeof answer.error === 'string'
+        ? answer.error
+        : 'The scale setting was not changed. Try again.';
+    }
+    paintScale(answer);
+    loadScale();
+    return '';
+  } catch (err) {
+    return "Can't reach the machine. Try again.";
+  }
+}
+
+document.getElementById('scale-form').addEventListener('submit', async event => {
+  event.preventDefault();
+  const form = event.currentTarget;
+  const save = document.getElementById('scale-save');
+  save.disabled = true;
+  const problem = await writeScale('/api/scale', 'POST', {
+    protocol: form.elements.protocol.value,
+    address: form.elements.address.value,
+  });
+  save.disabled = false;
+  const error = document.getElementById('scale-error');
+  error.textContent = problem;
+  error.hidden = !problem;
+  if (!problem) document.getElementById('scale-remove').focus();
+});
+document.getElementById('scale-tare').addEventListener('click', async () => {
+  showToast(await writeScale('/api/scale/tare', 'POST') || 'Scale tared.');
+});
+document.getElementById('scale-remove').addEventListener('click', async () => {
+  showToast(await writeScale('/api/scale', 'DELETE') || 'Scale removed.');
+});
+
 // ---- Settings: Visualizer --------------------------------------------------
 // The account goes to the Pi and never comes back: GET /api/visualizer only
 // says whether one is saved. Fields are emptied once it is sent.
@@ -5923,6 +6092,75 @@ async function removeVisualizerAccount() {
     showToast("Can't reach the machine. Try again.");
   } finally {
     remove.disabled = false;
+  }
+}
+
+// ---- shot stats ----------------------------------------------------------
+
+let statsRead = 0;
+
+function paintStatBars(id, bars) {
+  document.getElementById(id).hidden = !bars.length;
+  document.getElementById(`${id}-bars`).replaceChildren(...bars.map(bar => {
+    const item = document.createElement('li');
+    const shots = document.createElement('b');
+    shots.textContent = bar.shots;
+    const track = document.createElement('span');
+    track.className = 'stats-track';
+    track.setAttribute('aria-hidden', 'true');
+    const fill = document.createElement('i');
+    fill.style.height = `${bar.height}%`;
+    track.append(fill);
+    const label = document.createElement('small');
+    label.textContent = bar.label;
+    item.append(shots, track, label);
+    return item;
+  }));
+}
+
+function paintShotStats(view) {
+  document.getElementById('stats-figures').replaceChildren(...view.figures.map(figure => {
+    const pair = document.createElement('div');
+    const label = document.createElement('dt');
+    label.textContent = figure.label;
+    const value = document.createElement('dd');
+    value.textContent = figure.value;
+    pair.append(label, value);
+    return pair;
+  }));
+  const note = document.getElementById('stats-note');
+  note.textContent = view.note;
+  note.hidden = !view.note;
+  paintStatBars('stats-days', view.days);
+  paintStatBars('stats-weeks', view.weeks);
+  document.getElementById('stats-body').hidden = false;
+}
+
+// Read each time Settings opens. The section stays out of sight while the
+// page runs with a cached dashboard_logic.js from before it existed.
+async function loadShotStats() {
+  const ready = typeof DashboardLogic.shotStatsView === 'function';
+  document.getElementById('stats-label').hidden = !ready;
+  document.getElementById('stats-card').hidden = !ready;
+  if (!ready) return;
+  const status = document.getElementById('stats-status');
+  const read = ++statsRead;
+  // An earlier error shouldn't stay up while this read runs.
+  status.textContent = 'Loading…';
+  try {
+    const res = await fetch('/api/shots/stats', { cache: 'no-store' });
+    if (!res.ok) throw new Error(`stats ${res.status}`);
+    const view = DashboardLogic.shotStatsView(await res.json());
+    if (read !== statsRead) return;
+    if (!view) throw new Error('stats unreadable');
+    paintShotStats(view);
+    status.hidden = true;
+  } catch (err) {
+    if (read !== statsRead) return;
+    // Older figures would pass for current ones.
+    document.getElementById('stats-body').hidden = true;
+    status.textContent = "Couldn't read the stats. Close Settings and open it again.";
+    status.hidden = false;
   }
 }
 

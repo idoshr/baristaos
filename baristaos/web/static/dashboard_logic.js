@@ -1128,6 +1128,47 @@
     return doseText + " g in : " + volumeText + " ml out";
   }
 
+  function wholeOrTenth(value) {
+    return typeof value === "number" && isFinite(value) ? value.toFixed(1) : "";
+  }
+
+  // The live shot's line from the Bluetooth scale. Empty without one: the
+  // status has a scale block only while a shot runs with a scale set up.
+  function scaleLine(scale) {
+    if (!scale) return "";
+    if (!scale.connected) return "Scale not connected";
+    const weight = wholeOrTenth(scale.weight_g);
+    if (!weight) return "Scale: no reading";
+    const flow = wholeOrTenth(scale.flow_gs);
+    return "Cup " + weight + " g" + (flow ? " · " + flow + " g/s" : "");
+  }
+
+  // The Scale section of Settings, from GET /api/scale.
+  function scaleSettingsText(body) {
+    const scale = body || {};
+    if (!scale.configured) {
+      return {
+        title: "Not set up",
+        detail: "Add a Bluetooth scale to see the cup's weight during a shot.",
+      };
+    }
+    const match = (scale.protocols || []).filter(function (item) {
+      return item.id === scale.protocol;
+    })[0];
+    let detail = "Connecting…";
+    if (scale.connected) detail = "Connected. Tare it with the empty cup on it before a shot.";
+    else if (scale.problem) detail = scale.problem;
+    return { title: match ? match.label : "Scale", detail: detail };
+  }
+
+  // The cup's weight from the scale, with the ratio when the dose is known.
+  function shotYield(shot) {
+    const grams = shotAmount(shot.yield_g);
+    if (!grams) return "";
+    const ratio = wholeOrTenth(shot.brew_ratio);
+    return grams + " g" + (ratio ? " (1:" + ratio + ")" : "");
+  }
+
   function shotDetailLines(shot) {
     const body = shot || {};
     const lines = [];
@@ -1137,6 +1178,8 @@
       const doseText = shotAmount(body.dose);
       if (doseText) lines.push({ label: "Dose (g)", text: doseText });
     }
+    const yieldText = shotYield(body);
+    if (yieldText) lines.push({ label: "Yield", text: yieldText });
     [
       ["bean", "Bean"],
       ["grind", "Grind"],
@@ -1769,6 +1812,51 @@
     return date.toLocaleDateString([], options);
   }
 
+  // Bars as a share of the tallest. Every bar carries its count in words.
+  function statBars(rows, label) {
+    const list = Array.isArray(rows) ? rows : [];
+    const top = Math.max(1, ...list.map(row => Number(row.shots) || 0));
+    return list.map(row => {
+      const shots = Number(row.shots) || 0;
+      return { label: label(row), shots: shots, height: Math.round((shots / top) * 100) };
+    });
+  }
+
+  // The Shot stats section, from GET /api/shots/stats. With no saved shots
+  // the figures read zero and there are no charts, only a line saying so.
+  // When every saved volume is suspect there is no average, not a zero one.
+  function shotStatsView(stats, now) {
+    if (!stats || typeof stats.count !== "number") return null;
+    const suspect = Number(stats.suspect_shots) || 0;
+    const weekday = row => {
+      const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(row.date || "");
+      if (!match) return "";
+      return new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3]))
+        .toLocaleDateString([], { weekday: "short" });
+    };
+    const noAverageMl = stats.count > 0 && stats.average_ml == null;
+    let note = "";
+    if (!stats.count) note = "No saved shots yet.";
+    else if (suspect) {
+      note = plural(suspect, "shot", "shots") +
+        " with an unreliable volume left out of the water and the average volume.";
+    }
+    return {
+      figures: [
+        { label: "Saved shots", value: stats.count.toLocaleString("en-US") },
+        { label: "Water used", value: todayVolume(stats.water_ml) },
+        { label: "Average time", value: (Number(stats.average_seconds) || 0).toFixed(1) + " s" },
+        {
+          label: "Average volume",
+          value: noAverageMl ? "—" : (Number(stats.average_ml) || 0).toFixed(1) + " ml",
+        },
+      ],
+      note: note,
+      days: stats.count ? statBars(stats.days, weekday) : [],
+      weeks: stats.count ? statBars(stats.weeks, row => bagDateText(row.start, now)) : [],
+    };
+  }
+
   // The Beans section row: name, then who roasted it and when, then grams.
   // An archived bag is done with: its roast date, not its age, and no
   // estimate of shots left.
@@ -2215,6 +2303,8 @@
     clipShotSamples: clipShotSamples,
     shotRatio: shotRatio,
     shotDetailLines: shotDetailLines,
+    scaleLine: scaleLine,
+    scaleSettingsText: scaleSettingsText,
     shotFormDefaults: shotFormDefaults,
     roastAgeText: roastAgeText,
     bagAmountText: bagAmountText,
@@ -2223,6 +2313,7 @@
     beanNotice: beanNotice,
     bagDateText: bagDateText,
     bagRowLines: bagRowLines,
+    shotStatsView: shotStatsView,
     bagGroups: bagGroups,
     bagNames: bagNames,
     shotBagChoices: shotBagChoices,

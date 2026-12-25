@@ -469,7 +469,7 @@ class TestLeavesEverythingElseAlone(Folder):
 
         def then_a_newer_release_crashed(source):
             check(source)
-            self.crash_after_writing("PRAGMA user_version = 2")
+            self.crash_after_writing(f"PRAGMA user_version = {SCHEMA_VERSION + 1}")
             crashed.update(self.database_files())
 
         with mock.patch.object(
@@ -731,7 +731,7 @@ class TestLeavesEverythingElseAlone(Folder):
         self.stores().close()
         check = DatabaseFile.check_before_open
         for pragma, message in (
-            ("user_version = 2", "from a newer release"),
+            (f"user_version = {SCHEMA_VERSION + 1}", "from a newer release"),
             ("application_id = 1234", "not a BaristaOS database"),
         ):
             with self.subTest(pragma):
@@ -993,10 +993,12 @@ class TestCommand(unittest.TestCase):
             ((), "WATER_TANK_STATE", "water_tank.json.bak"),
             ((), "VISUALIZER_STATE", "visualizer.json"),
             ((), "MQTT_STATE", "mqtt.json"),
+            ((), "SCALE_STATE", "scale.json"),
             (("--sim",), "MACHINE_PROFILE_STATE", "sim_machine_profile.json"),
             (("--sim",), "WATER_TANK_STATE", "sim_water_tank.json"),
             (("--sim",), "VISUALIZER_STATE", "sim_visualizer.json"),
             (("--sim",), "MQTT_STATE", "sim_mqtt.json"),
+            (("--sim",), "SCALE_STATE", "sim_scale.json"),
             ((), "FLOW_CALIBRATION_PATH", "flow.json"),
             ((), "PRESSURE_OFFSET_DIR", "pressure_head.json"),
             (("--sim",), "PRESSURE_OFFSET_DIR", "pressure_boiler.json.bak"),

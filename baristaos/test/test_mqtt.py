@@ -783,6 +783,10 @@ for web in ("true", "false"):
             refused(dict(base, MQTT_STATE=HOME + name), "MQTT_STATE")
     refused({"WEB_ENABLE": web, "MQTT_STATE": HOME + "sim_visualizer.json"},
             "also the Visualizer file")
+    refused({"WEB_ENABLE": web, "SCALE_STATE": HOME + "sim_visualizer.json"},
+            "also the Visualizer file")
+    refused({"WEB_ENABLE": web, "SCALE_STATE": HOME + "sim_mqtt.json"},
+            "also the MQTT settings file")
 assert not os.path.exists(os.path.expanduser(HOME + "sim_baristaos.db"))
 
 os.environ["WEB_ENABLE"] = "true"
@@ -806,6 +810,9 @@ words = "MQTT settings file of an open dashboard"
 refused(folder(WATER_TANK_STATE=mine, MQTT_STATE=other), words)
 refused(folder(BEAN_BAGS_STATE=mine, MQTT_STATE=other), "MQTT settings file")
 refused(folder(VISUALIZER_STATE=mine, MQTT_STATE=other), words)
+refused(folder(SCALE_STATE=mine, MQTT_STATE=other), words)
+refused(folder(MQTT_STATE=HOME + "sim_scale.json", SCALE_STATE="~/two/s.json"),
+        "scale settings file of an open dashboard")
 refused(folder(MQTT_STATE=HOME + "sim_visualizer.json",
                VISUALIZER_STATE="~/two/v.json"),
         "Visualizer file of an open dashboard")

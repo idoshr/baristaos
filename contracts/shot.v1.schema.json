@@ -48,6 +48,16 @@
       "minimum": 1,
       "description": "Optional. The bean bag the shot counts against (see GET /api/beans): the one that was active when the shot started, unless POST /api/shots/{id} moved it since. Its dose counts against that bag. A shot saved before bags existed, or unlinked since, has no such key."
     },
+    "yield_g": {
+      "type": "number",
+      "minimum": 0,
+      "description": "Optional. The cup's final weight in grams, from a Bluetooth scale. A shot saved without scale readings has no such key."
+    },
+    "brew_ratio": {
+      "type": "number",
+      "minimum": 0,
+      "description": "Derived when the shot is served, and present only with a yield_g and a dose above 0: yield_g divided by dose. Not stored on the record."
+    },
     "samples": {
       "type": "array",
       "items": {

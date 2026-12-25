@@ -4,8 +4,8 @@ info:
   version: "1"
   description: >
     The status and shot endpoints the dashboard already polls, the
-    reference shot routes, the bean bag routes, the Visualizer routes and
-    the MQTT settings routes.
+    reference shot routes, the bean bag routes, the Visualizer routes,
+    the MQTT settings routes and the scale routes.
     BaristaOS Lite will serve the same paths. This file is checked against the Pi server's
     responses in baristaos/test/test_contracts.py.
 paths:
@@ -35,6 +35,42 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ShotList"
+  /api/shots/stats:
+    get:
+      summary: Usage stats worked out from the saved shots.
+      description: >-
+        Days are the Pi's local days and weeks start on Monday. A volume
+        that is not plausible for an espresso is left out of water_ml and
+        average_ml.
+      responses:
+        "200":
+          description: The stats. With no saved shots, zeros and null averages.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ShotStats"
+        "503":
+          description: The saved shots could not be read.
+  /api/shots.csv:
+    get:
+      summary: Every saved shot as a CSV download, oldest first, without curves.
+      description: >-
+        A header row, then one row per shot. UTF-8 with a byte order mark.
+        Text that a spreadsheet would run as a formula starts with an
+        apostrophe.
+      responses:
+        "200":
+          description: The file, sent as an attachment named baristaos-shots-<date>.csv.
+          headers:
+            Content-Disposition:
+              schema:
+                type: string
+          content:
+            text/csv:
+              schema:
+                type: string
+        "503":
+          description: The saved shots could not be read.
   /api/shots/{id}:
     get:
       summary: One saved shot, including its curve.
@@ -509,6 +545,80 @@ paths:
           $ref: "#/components/responses/MqttUnreadable"
         "503":
           $ref: "#/components/responses/MqttNotSaved"
+  /api/scale:
+    get:
+      summary: The Bluetooth scale saved on the Pi, and whether it is connected.
+      responses:
+        "200":
+          description: The scale. Only configured and protocols when none is saved.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ScaleStatus"
+    post:
+      summary: Save a scale, replacing any saved one, and connect to it.
+      description: >-
+        Answers before the scale has connected. GET says when it has.
+      parameters:
+        - $ref: "#/components/parameters/DashboardHeader"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ScaleSettings"
+      responses:
+        "200":
+          description: Saved.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ScaleStatus"
+        "400":
+          description: A field is missing or not valid. Nothing was changed.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BeanError"
+        "403":
+          $ref: "#/components/responses/MissingHeader"
+        "503":
+          $ref: "#/components/responses/ScaleNotSaved"
+    delete:
+      summary: Disconnect and forget the scale. Nothing saved is fine.
+      parameters:
+        - $ref: "#/components/parameters/DashboardHeader"
+      responses:
+        "200":
+          description: Removed.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ScaleStatus"
+        "403":
+          $ref: "#/components/responses/MissingHeader"
+        "503":
+          $ref: "#/components/responses/ScaleNotSaved"
+  /api/scale/tare:
+    post:
+      summary: Zero the scale, with the empty cup on it.
+      parameters:
+        - $ref: "#/components/parameters/DashboardHeader"
+      responses:
+        "200":
+          description: The scale took the command.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ScaleStatus"
+        "403":
+          $ref: "#/components/responses/MissingHeader"
+        "409":
+          description: The scale isn't connected, or didn't take the command.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BeanError"
 components:
   parameters:
     DashboardHeader:
@@ -599,6 +709,14 @@ components:
         application/json:
           schema:
             $ref: "#/components/schemas/BeanError"
+    ScaleNotSaved:
+      description: >-
+        The scale's settings could not be written or removed, and the
+        previous ones are still in use.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/BeanError"
     BadBag:
       description: A field is missing or not valid. Nothing was changed.
       content:
@@ -678,6 +796,18 @@ components:
             active when the shot started, unless POST /api/shots/{id} moved it
             since. Its dose counts against that bag. Shots saved before bags
             existed, or unlinked since, have no such key.
+        yield_g:
+          type: number
+          minimum: 0
+          description: >-
+            Optional. The cup's final weight in grams, from a Bluetooth
+            scale. A shot saved without scale readings has no such key.
+        brew_ratio:
+          type: number
+          minimum: 0
+          description: >-
+            Derived when served, and present only with a yield_g and a dose
+            above 0: yield_g divided by dose. Not stored on the record.
     Shot:
       allOf:
         - $ref: "#/components/schemas/ShotSummary"
@@ -699,6 +829,53 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/ShotSummary"
+    ShotStats:
+      type: object
+      additionalProperties: false
+      required: [count, water_ml, suspect_shots, average_seconds, average_ml, days, weeks]
+      properties:
+        count:
+          type: integer
+          minimum: 0
+        water_ml:
+          type: number
+          minimum: 0
+        suspect_shots:
+          type: integer
+          minimum: 0
+          description: Shots whose volume is left out of water_ml and average_ml.
+        average_seconds:
+          type: number
+          nullable: true
+        average_ml:
+          type: number
+          nullable: true
+        days:
+          type: array
+          description: The last 7 local days, oldest first, today included.
+          items:
+            type: object
+            additionalProperties: false
+            required: [date, shots]
+            properties:
+              date:
+                type: string
+              shots:
+                type: integer
+                minimum: 0
+        weeks:
+          type: array
+          description: The last 8 weeks from Monday, oldest first, this week included.
+          items:
+            type: object
+            additionalProperties: false
+            required: [start, shots]
+            properties:
+              start:
+                type: string
+              shots:
+                type: integer
+                minimum: 0
     StatusShots:
       type: object
       description: The short list embedded in GET /api/status. Curves stay on GET /api/shots/{id}.
@@ -943,6 +1120,63 @@ components:
           minLength: 1
           maxLength: 128
           default: baristaos
+    ScaleStatus:
+      type: object
+      additionalProperties: false
+      description: Every field but configured and protocols is left out when none is saved.
+      required: [configured, protocols]
+      properties:
+        configured:
+          type: boolean
+        protocols:
+          type: array
+          description: The kinds of scale to pick from.
+          items:
+            type: object
+            additionalProperties: false
+            required: [id, label]
+            properties:
+              id:
+                type: string
+              label:
+                type: string
+        protocol:
+          type: string
+        address:
+          type: string
+        connected:
+          type: boolean
+        problem:
+          type: string
+          nullable: true
+          description: Why the scale last failed to connect. Null once it has.
+    ScaleSettings:
+      type: object
+      additionalProperties: false
+      required: [protocol, address]
+      properties:
+        protocol:
+          type: string
+          enum: [acaia, bookoo, decent, felicita]
+        address:
+          type: string
+          description: The scale's Bluetooth address, like AA:BB:CC:DD:EE:FF.
+    StatusScale:
+      type: object
+      additionalProperties: false
+      required: [connected, weight_g, flow_gs]
+      properties:
+        connected:
+          type: boolean
+        weight_g:
+          type: number
+          nullable: true
+          description: The weight on the scale in grams. Null without a recent reading.
+        flow_gs:
+          type: number
+          minimum: 0
+          nullable: true
+          description: Grams a second over about the last second. Null when it can't be told.
     VisualizerStatus:
       type: object
       additionalProperties: false
@@ -1170,3 +1404,7 @@ components:
           $ref: "#/components/schemas/StatusShots"
         beans:
           $ref: "#/components/schemas/StatusBeans"
+        scale:
+          description: Only while a shot runs, and only with a scale saved.
+          allOf:
+            - $ref: "#/components/schemas/StatusScale"

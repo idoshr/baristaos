@@ -441,7 +441,7 @@ def _sync_directory(fd: int, directory: str, done: str) -> None:
         os.close(fd)
 
 
-def write_private(path: str, text: str) -> None:
+def write_private(path: str, text: str, temp_prefix: str = ".tmp-visualizer-") -> None:
     """Replace ``path`` with ``text``, readable and writable by its owner only.
 
     The temp file is created 0600 and fsynced before it replaces ``path``,
@@ -459,7 +459,7 @@ def write_private(path: str, text: str) -> None:
     directory_fd = _open_directory(directory)
     replaced = False
     try:
-        handle, temp_path = tempfile.mkstemp(dir=directory, prefix=".tmp-visualizer-")
+        handle, temp_path = tempfile.mkstemp(dir=directory, prefix=temp_prefix)
         try:
             with os.fdopen(handle, "w", encoding="utf-8") as file:
                 os.fchmod(file.fileno(), 0o600)
@@ -479,6 +479,39 @@ def write_private(path: str, text: str) -> None:
         if not replaced:
             os.close(directory_fd)
     _sync_directory(directory_fd, directory, f"Saved {path}")
+
+
+def remove_private(path: str) -> None:
+    """Delete ``path``. A missing file is fine.
+
+    Raises only while the file is still there. The directory is synced after,
+    so a power cut can't bring a removed file back.
+    """
+    directory = os.path.dirname(path) or "."
+    try:
+        directory_fd = _open_directory(directory)
+    except FileNotFoundError:
+        return
+    try:
+        os.remove(path)
+    except FileNotFoundError:
+        os.close(directory_fd)
+        return
+    except OSError:
+        os.close(directory_fd)
+        raise
+    _sync_directory(directory_fd, directory, f"Removed {path}")
+
+
+def make_private(path: str, mode: int) -> None:
+    """Put right a file someone else could read. ``mode`` is its current mode."""
+    if not mode & 0o077:
+        return
+    try:
+        os.chmod(path, 0o600)
+        print(f"Made {path} readable by its owner only")
+    except OSError as error:
+        print(f"Could not make {path} private ({type(error).__name__})")
 
 
 class VisualizerSettings:
@@ -535,27 +568,12 @@ class VisualizerSettings:
             self._memory = None
             if self.state_path is None:
                 return
-            directory = os.path.dirname(self.state_path) or "."
             try:
-                directory_fd = _open_directory(directory)
-            except FileNotFoundError:
-                return
+                remove_private(self.state_path)
             except OSError as error:
                 raise VisualizerSaveError(
                     f"Could not remove {self.state_path} ({type(error).__name__})"
                 ) from None
-            try:
-                os.remove(self.state_path)
-            except FileNotFoundError:
-                os.close(directory_fd)
-                return
-            except OSError as error:
-                os.close(directory_fd)
-                raise VisualizerSaveError(
-                    f"Could not remove {self.state_path} ({type(error).__name__})"
-                ) from None
-            # Synced, so a power cut can't bring a removed account back.
-            _sync_directory(directory_fd, directory, f"Removed {self.state_path}")
 
     def _load(self) -> Optional[VisualizerCredentials]:
         path = self.state_path
@@ -567,13 +585,8 @@ class VisualizerSettings:
         except OSError as error:
             print(f"Could not read {path} ({type(error).__name__})")
             return None
-        if mode & 0o077:
-            # Put right a file someone else could read, before reading it.
-            try:
-                os.chmod(path, 0o600)
-                print(f"Made {path} readable by its owner only")
-            except OSError as error:
-                print(f"Could not make {path} private ({type(error).__name__})")
+        # Before reading it.
+        make_private(path, mode)
         try:
             with open(path, encoding="utf-8") as handle:
                 payload = json.load(handle)

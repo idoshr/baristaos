@@ -545,6 +545,7 @@ class TestMainWiring(unittest.TestCase):
         path = "~/.baristaos/water_tank_maintenance.json"
         for env in (
             {"VISUALIZER_STATE": path},
+            {"SCALE_STATE": path},
             {"BEAN_BAGS_STATE": path},
             {"BEAN_BAGS_STATE": path, "STORAGE_BACKEND": "json"},
             {"SHOT_HISTORY_STATE": path, "STORAGE_BACKEND": "json"},

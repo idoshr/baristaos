@@ -53,13 +53,15 @@ from baristaos.volume_guard import shot_volume_suspect
 DEFAULT_STATE_PATH = "~/.baristaos/shot_history.json"
 
 # One file shape. Bump only when a reader would misread an older file.
-# Dose, bean, grind, note, rating and bean_bag_id are optional keys. An
-# older file has none of them, and a file that adds them still loads here.
+# Dose, bean, grind, note, rating, bean_bag_id and yield_g are optional keys.
+# An older file has none of them, and a file that adds them still loads here.
 FILE_VERSION = 1
 BEAN_LIMIT = 40
 GRIND_LIMIT = 40
 NOTE_LIMIT = 200
 DOSE_MAX_G = 100.0
+# More than any scale here weighs: a yield above it is not a weight.
+YIELD_MAX_G = 10_000.0
 _DETAIL_FIELDS = ("dose", "bean", "grind", "note", "rating")
 # What an edit may set: the details, and the bag the shot counts against.
 _EDIT_FIELDS = _DETAIL_FIELDS + ("bean_bag_id",)
@@ -275,6 +277,14 @@ def clean_edit(fields: dict) -> dict:
     return cleaned
 
 
+def _yield_g(value) -> Optional[float]:
+    """The cup's final weight, 0 to ``YIELD_MAX_G`` grams, or None."""
+    grams = _finite_float(value)
+    if grams is None or not 0 <= grams <= YIELD_MAX_G:
+        return None
+    return round(grams, 1)
+
+
 def _empty_usage() -> dict:
     return {"dosed_g": 0.0, "dosed_shots": 0, "undosed_shots": 0, "recent_doses": []}
 
@@ -370,6 +380,9 @@ class _OpenShot:
         self.started_at = started_at
         self.clock_synced = clock_synced
         self.bean_bag_id = bean_bag_id
+        # When it opened and when water last ran, on the monotonic clock.
+        self.opened_at: Optional[float] = None
+        self.last_at: Optional[float] = None
         self.samples: list[dict] = []
         self.latest: Optional[dict] = None
         self.peak_head: Optional[float] = None
@@ -675,6 +688,8 @@ class ShotHistory:
         self._retired: dict[int, dict] = {}
         # Returns the active bean bag's id when a shot opens. See link_bags.
         self._bag_source: Optional[Callable[[], Optional[int]]] = None
+        # Returns the cup's final weight for a shot. See link_scale.
+        self._yield_source: Optional[Callable[[float, float], Optional[float]]] = None
         self._active: Optional[_OpenShot] = None
         # shot id -> that record as JSON text. A missing entry is re-encoded
         # on the next snapshot, so every change to a saved shot drops its key.
@@ -730,11 +745,36 @@ class ShotHistory:
             print(f"Could not read the active bean bag: {error}")
             return None
 
+    def link_scale(
+        self, source: Optional[Callable[[float, float], Optional[float]]]
+    ) -> None:
+        """Save each shot with the cup weight ``source(start, end)`` gives.
+
+        ``start`` and ``end`` are when water began and stopped, on
+        ``time.monotonic``. ``source`` runs with this log's lock held, so it
+        must not block. None, or a source that returns None, saves the shot
+        without a ``yield_g``.
+        """
+        self._yield_source = source
+
+    def _yield_for(self, active: _OpenShot) -> Optional[float]:
+        source = self._yield_source
+        if source is None or active.opened_at is None:
+            return None
+        end = active.last_at if active.last_at is not None else active.opened_at
+        try:
+            return _yield_g(source(active.opened_at, end))
+        except Exception as error:
+            # Never lose a shot over its scale.
+            print(f"Could not read the scale for this shot: {error}")
+            return None
+
     def open(self) -> None:
         """Start a new pull. Replaces any pull that was left open."""
         bag_id = self._bag_for_new_shot()
         with self._lock:
             self._active = _OpenShot(self._stamp(), self._clock_synced, bag_id)
+            self._active.opened_at = self._monotonic()
 
     def sample(
         self,
@@ -742,17 +782,21 @@ class ShotHistory:
         head_bar: Optional[float],
         boiler_bar: Optional[float],
         flow_mls: Optional[float],
+        water_at: Optional[float] = None,
     ) -> None:
         """
         Feed one reading of the open pull.
 
         ``elapsed`` is seconds since the pull started (wall time on the
         machine's clock, pauses included). Readings before :meth:`open` are
-        ignored. Nothing is written to disk here.
+        ignored. ``water_at`` is when water last moved, on
+        ``time.monotonic``: a meter's last pulse. Omitted, it is now.
+        Nothing is written to disk here.
         """
         with self._lock:
             if self._active is None:
                 return
+            self._active.last_at = self._monotonic() if water_at is None else water_at
             self._active.note(
                 elapsed,
                 head_bar,
@@ -769,11 +813,16 @@ class ShotHistory:
                 return
             self._active.bridge_stall(elapsed, self.sample_interval, self.max_samples)
 
-    def extend_to(self, elapsed: float) -> None:
-        """Hold the last reading out to ``elapsed`` if the curve ends sooner."""
+    def extend_to(self, elapsed: float, water_at: Optional[float] = None) -> None:
+        """Hold the last reading out to ``elapsed`` if the curve ends sooner.
+
+        ``water_at`` is as in :meth:`sample`. Omitted, the last one stands.
+        """
         with self._lock:
             if self._active is None:
                 return
+            if water_at is not None:
+                self._active.last_at = water_at
             self._active.extend_to(elapsed, self.max_samples)
 
     def detach(self):
@@ -843,6 +892,9 @@ class ShotHistory:
             return None
         shot = active.finish(self._next_id, seconds_value, ml_value, self.max_samples)
         shot["simulated"] = self.simulated
+        yield_g = self._yield_for(active)
+        if yield_g is not None:
+            shot["yield_g"] = yield_g
         self._next_id += 1
         return shot
 
@@ -1426,6 +1478,9 @@ def _shot_from_disk(raw) -> dict:
     bag_id = _bag_id(raw.get("bean_bag_id"))
     if bag_id is not None:
         shot["bean_bag_id"] = bag_id
+    yield_g = _yield_g(raw.get("yield_g"))
+    if yield_g is not None:
+        shot["yield_g"] = yield_g
     return shot
 
 
@@ -1491,6 +1546,11 @@ def _public_shot(
             summary[key] = shot[key]
     if "bean_bag_id" in shot:
         summary["bean_bag_id"] = shot["bean_bag_id"]
+    if "yield_g" in shot:
+        summary["yield_g"] = shot["yield_g"]
+        # Derived, not stored, so it follows an edit of the dose.
+        if shot.get("dose"):
+            summary["brew_ratio"] = round(shot["yield_g"] / shot["dose"], 2)
     if with_samples:
         summary["samples"] = [dict(point) for point in shot["samples"]]
     return summary

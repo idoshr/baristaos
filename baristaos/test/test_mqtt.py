@@ -529,6 +529,19 @@ class TestPublisher(unittest.TestCase):
             time.sleep(0.05)
             self.assertEqual(len(self.clients), 1)
 
+    def test_a_thread_that_cannot_start_is_logged_and_tried_again(self):
+        publisher = self.publisher()
+        publisher.start()
+        failing = mock.patch.object(
+            threading.Thread, "start", side_effect=RuntimeError("can't start")
+        )
+        with failing:
+            self.settings.save(MqttConfig("broker.local"))
+        self.assertIn("MQTT could not start: can't start", self.output.getvalue())
+        publisher.stop()  # Nothing to join.
+        publisher.start()
+        self.online()
+
     def test_failures_back_off_and_never_log_the_password(self):
         self.queue = [
             FakeClient(connect_error=OSError(f"refused {PASSWORD}")),
@@ -800,6 +813,55 @@ print("free-ok")
             with self.subTest(backend=backend):
                 printed = self.run_script(script, STORAGE_BACKEND=backend)
                 self.assertIn("free-ok", printed)
+
+    def test_a_tank_write_that_outlives_its_dashboard_keeps_the_file(self):
+        script = """
+import threading
+import main
+from baristaos import water_tank
+
+entered, release = threading.Event(), threading.Event()
+write = water_tank.atomic_write_json
+
+def slow(path, payload):
+    entered.set()
+    assert release.wait(20)
+    write(path, payload)
+
+headless = {
+    "WEB_ENABLE": "false",
+    "MQTT_STATE": "~/.baristaos/sim_water_tank.json",
+    "WATER_TANK_STATE": "~/two/tank.json",
+}
+_, _, _, serve, _ = main.build_from_env(sim=True)
+serve.tank.flush()
+water_tank.atomic_write_json = slow
+serve.tank.update(0.0)
+serve.tank.update(5.0)
+serve.stores.close()
+try:
+    serve.tank.close(timeout=0.2)
+except TimeoutError:
+    pass
+else:
+    raise AssertionError("the write finished")
+assert entered.is_set()
+for environ, words in ((headless, "already open"), ({}, "water tank file")):
+    try:
+        main.build_from_env(sim=True, environ=environ)
+    except ValueError as error:
+        assert words in str(error), error
+    else:
+        raise AssertionError("accepted a file still being written")
+release.set()
+serve.tank._writer.join(10)
+main.build_from_env(sim=True, environ=headless)
+print("held-ok")
+"""
+        for backend in ("sqlite", "json"):
+            with self.subTest(backend=backend):
+                printed = self.run_script(script, STORAGE_BACKEND=backend)
+                self.assertIn("held-ok", printed)
 
     def test_the_paths(self):
         import main

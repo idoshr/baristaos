@@ -534,8 +534,13 @@ def build_web_server(sim=False):
     if cached is not None and _web_server_is_closed(cached):
         raise ValueError(
             "the dashboard on these state files shut down, but a write that "
-            "outlived it still has the database "
-            f"{_state_file(cached.shot_history.state_path)} open"
+            "outlived it still has "
+            + (
+                f"the water tank file {_state_file(cached.tank.state_path)}"
+                if cached.tank.writing
+                else f"the database {_state_file(cached.shot_history.state_path)}"
+            )
+            + " open"
         )
     if cached is not None:
         # The shot log caches each shot's channeling flag, so other
@@ -860,9 +865,12 @@ def _web_server_is_released(server: StatusServer) -> bool:
 
     A SQLite writer still in a transaction when ``close()`` timed out keeps
     the database open and closes it when it stops. Until then the dashboard
-    keeps its claims, so no other store opens its database.
+    keeps its claims, so no other store opens its database. The same goes
+    for a tank writer that outlived its ``close()``.
     """
     if not _web_server_is_closed(server):
+        return False
+    if server.tank.closed and server.tank.writing:
         return False
     history = server.shot_history
     return not isinstance(history, SqliteShotHistory) or history.database.closed

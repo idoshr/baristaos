@@ -496,6 +496,12 @@ class WaterTank:
         with self._cv:
             return self._stop
 
+    @property
+    def writing(self) -> bool:
+        """True while the writer runs, also when it outlived :meth:`close`."""
+        with self._cv:
+            return self._writer is not None and not self._writer_done
+
     def close(self, timeout: float = 5.0) -> None:
         """
         Save the counter and stop the writer, all within ``timeout``.

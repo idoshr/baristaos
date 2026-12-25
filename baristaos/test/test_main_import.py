@@ -1809,6 +1809,7 @@ class TestCalibrationClaims(unittest.TestCase):
 
         server = self._open_dashboard(self.dir / "flow.json")
         server.tank.closed = True
+        server.tank.writing = False
         with contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(
                 main.build_analog_devices(adc_type="ADS1115", adc_builder=self._no_adc),

@@ -555,10 +555,16 @@ class MqttPublisher:
             if self._config is None or self._thread is not None:
                 return
             self._stop.clear()
-            self._thread = threading.Thread(
+            thread = threading.Thread(
                 target=self._run, name="mqtt-publisher", daemon=True
             )
-            self._thread.start()
+            try:
+                thread.start()
+            except RuntimeError as error:
+                # Out of threads. Left unset, so the next change tries again.
+                self._log(f"MQTT could not start: {error}")
+                return
+            self._thread = thread
 
     def stop(self) -> None:
         """Say "offline" and disconnect. Discovery stays on the broker."""

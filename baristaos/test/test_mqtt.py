@@ -231,12 +231,14 @@ class TestSettings(unittest.TestCase):
     def test_defaults_and_refused_values(self):
         self.assertEqual(config_from_body({"host": " h "}), MqttConfig("h"))
         self.assertEqual(config_from_body({"host": "h", "tls": True}).port, 8883)
+        self.assertEqual(config_from_body({"host": "fe80::1"}).host, "fe80::1")
         for body, field in (
             (None, None),
             ({"host": "h", "extra": 1}, None),
             ({}, "host"),
             ({"host": "mqtt://h"}, "host"),
             ({"host": "a b"}, "host"),
+            ({"host": "h:1883"}, "host"),
             ({"host": "h", "port": 0}, "port"),
             ({"host": "h", "port": True}, "port"),
             ({"host": "h", "port": "1883"}, "port"),

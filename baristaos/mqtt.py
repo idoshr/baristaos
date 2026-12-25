@@ -18,6 +18,7 @@ Topics, all retained, under the topic prefix (``baristaos`` by default)::
 """
 
 import hashlib
+import ipaddress
 import json
 import math
 import os
@@ -104,6 +105,15 @@ def _clean_host(value) -> str:
         raise MqttInputError(
             "Enter the broker's host name or IP address, without mqtt://.", "host"
         )
+    if ":" in host:
+        # Only an IPv6 address has colons. "broker:1883" would be looked up
+        # as a name and never be found.
+        try:
+            ipaddress.IPv6Address(host)
+        except ValueError:
+            raise MqttInputError(
+                "Enter the host without the port, and the port on its own.", "host"
+            ) from None
     return host
 
 

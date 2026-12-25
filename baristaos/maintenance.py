@@ -305,12 +305,12 @@ class Maintenance:
                 raise TimeoutError("maintenance write did not finish")
 
     @property
-    def closing(self) -> bool:
-        """True while a write that outlived :meth:`close` may still land."""
+    def released(self) -> bool:
+        """True once closed, with no write left that may still land."""
         with self._lock:
             writer = self._writer
             writing = writer is not None and writer.is_alive()
-            return self._stop and (writing or self._resets > 0)
+            return self._stop and not writing and self._resets == 0
 
     def _change_locked(self, shots: int = 0, ml: float = 0.0) -> None:
         for kind, count in self._counts.items():

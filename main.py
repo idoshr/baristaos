@@ -942,11 +942,12 @@ def _web_server_is_released(server: StatusServer) -> bool:
     A SQLite writer still in a transaction when ``close()`` timed out keeps
     the database open and closes it when it stops. Until then the dashboard
     keeps its claims, so no other store opens its database. The same goes
-    for a maintenance write: it would replace a newer file.
+    for the maintenance counters, which close after the tank: until then a
+    reset or a write would replace a newer file.
     """
     if not _web_server_is_closed(server):
         return False
-    if server.maintenance.closing:
+    if not server.maintenance.released:
         return False
     history = server.shot_history
     return not isinstance(history, SqliteShotHistory) or history.database.closed

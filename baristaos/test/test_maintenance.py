@@ -218,10 +218,10 @@ class TestFile(unittest.TestCase):
             self.assertEqual(care.snapshot()["backflush"]["shots"], 2)
             with self.assertRaises(TimeoutError):
                 care.close(timeout=0.05)
-            self.assertTrue(care.closing)
+            self.assertFalse(care.released)
             release.set()
             care.close()
-            self.assertFalse(care.closing)
+            self.assertTrue(care.released)
 
     def test_a_failed_reset_keeps_the_counter_and_the_file(self):
         care = self._open()
@@ -328,11 +328,11 @@ class TestFile(unittest.TestCase):
                 if care._resets:
                     break
                 sleep(0.01)
-            self.assertFalse(care.closing)
+            self.assertFalse(care.released)
             care.close()
-            self.assertTrue(care.closing)
+            self.assertFalse(care.released)
         reset.join(5)
-        self.assertFalse(care.closing)
+        self.assertTrue(care.released)
 
     def test_a_reset_after_close_is_refused(self):
         # A retired dashboard still answers, and a new one may have the file.
@@ -656,14 +656,30 @@ class TestMainWiring(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "WATER_TANK_STATE"):
                     main._check_maintenance_file(False)
 
+    def test_the_files_stay_claimed_until_maintenance_is_closed(self):
+        printed = self._run(
+            "\nserver = main.build_web_server()\n"
+            "server.shot_history.close()\n"
+            "server.tank.close()\n"
+            # The middle of a shutdown: Done still works here.
+            "try:\n"
+            "    main.build_web_server()\n"
+            "except ValueError as error:\n"
+            '    print("REFUSED", error)\n'
+            "server.maintenance.close()\n"
+            'print("NEW", main.build_web_server() is not server)\n'
+        )
+        self.assertIn("REFUSED", printed)
+        self.assertIn("NEW True", printed)
+
     def test_a_write_that_outlived_the_shutdown_keeps_the_files(self):
         import main
 
         server = mock.Mock()
         server.tank.closed = True
-        server.maintenance.closing = True
+        server.maintenance.released = False
         self.assertFalse(main._web_server_is_released(server))
-        server.maintenance.closing = False
+        server.maintenance.released = True
         self.assertTrue(main._web_server_is_released(server))
 
 

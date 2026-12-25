@@ -840,6 +840,8 @@ It shows:
   the duration, the volume, and the verdict in words (short, on target,
   long). Tap one to chart its head pressure and flow (and the boiler,
   when that sensor is fitted)
+- **Shot stats**, in Settings: shots per day and per week, total water used,
+  the average shot time and volume, and a CSV download of the shot history
 - **Water tank level**: how much of the 2 L tank is left, roughly how many
   shots that is, and an _I refilled the tank_ button to reset the count after a refill
 - **Water used in the last 2 minutes**, in millilitres, with a per-3-second
@@ -1056,6 +1058,38 @@ a Visualizer download or upload of that shot.
   ]
 }
 ```
+
+#### Stats and CSV export
+
+Settings has a **Shot stats** section, worked out from the saved shots each
+time Settings opens: how many there are, the water they used, the average
+shot time and volume, and the shots per day (the last 7 days) and per week
+(the last 8 weeks, from Monday). Days are local days on the Pi. A shot whose
+volume isn't plausible for an espresso counts as a shot, but its volume is
+left out of the water and the average volume, as in today's total. With
+`STORAGE_BACKEND=json` the stats cover the shots the log still keeps.
+
+`GET /api/shots/stats` returns the same figures:
+
+```json
+{
+  "count": 42,
+  "water_ml": 1533.0,
+  "suspect_shots": 0,
+  "average_seconds": 27.4,
+  "average_ml": 36.5,
+  "days": [{"date": "2026-10-25", "shots": 3}],
+  "weeks": [{"start": "2026-10-19", "shots": 14}]
+}
+```
+
+**Download CSV** in the same section saves every shot, oldest first, from
+`GET /api/shots.csv`: a header row, then one row per shot with the fields of
+`GET /api/shots` and no curves. The file is UTF-8 with a byte order mark, so
+Excel reads accented and non-Latin bean names; in Python, open it with
+`encoding="utf-8-sig"`. Text starting with `=`, `+`, `-` or `@` that isn't a
+number gets a leading apostrophe, so a spreadsheet doesn't run it as a
+formula. Without saved shots the file has only the header row.
 
 ### Reference shot
 
@@ -1500,6 +1534,7 @@ baristaos/
 ├── sqlite_store.py                # Shots, references and bags in SQLite
 ├── json_export.py                 # SQLite back to JSON, for a rollback
 ├── storage.py                     # Storage interface; STORAGE_BACKEND
+├── shot_stats.py                  # Usage stats and the CSV export
 ├── channeling_guard.py            # Possible channeling, derived when served
 ├── reference_shots.py             # Reference shot per bean, outside the log
 ├── bean_bags.py                   # Bean bags: amount left, roast age

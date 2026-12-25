@@ -5,6 +5,7 @@ import mimetypes
 import os
 import re
 import threading
+from datetime import date
 from time import localtime, monotonic
 from typing import Optional
 
@@ -31,6 +32,7 @@ from baristaos.shot_history import (
     ShotReadError,
     ShotSaveError,
 )
+from baristaos.shot_stats import shots_csv, usage_stats
 from baristaos.storage import Stores
 from baristaos.visualizer import (
     MIN_POINTS,
@@ -330,6 +332,9 @@ class StatusServer:
                 return jsonify({"error": "shot not found"}), 404
             return jsonify(shot)
 
+        self.app.add_url_rule("/api/shots/stats", "shot_stats", self._shot_stats)
+        self.app.add_url_rule("/api/shots.csv", "shots_csv", self._shots_csv)
+
         self.app.add_url_rule(
             "/api/shots/<int:shot_id>",
             "update_shot",
@@ -447,6 +452,24 @@ class StatusServer:
             "confirm_machine_refill",
             self._confirm_machine_refill,
             methods=["POST"],
+        )
+
+    def _shot_stats(self):
+        """Shots per day and week, water used and averages. Read only."""
+        shots = self.shot_history.list_payload()["shots"]
+        return jsonify(usage_stats(shots, date(*localtime()[:3])))
+
+    def _shots_csv(self):
+        """Every saved shot's summary as a CSV download, oldest first."""
+        shots = self.shot_history.list_payload()["shots"]
+        filename = f"baristaos-shots-{date(*localtime()[:3]).isoformat()}.csv"
+        return Response(
+            shots_csv(reversed(shots)),
+            mimetype="text/csv",
+            headers={
+                "Content-Disposition": f'attachment; filename="{filename}"',
+                "Cache-Control": "no-store",
+            },
         )
 
     def _update_shot(self, shot_id):

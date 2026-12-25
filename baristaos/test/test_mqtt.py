@@ -511,6 +511,24 @@ class TestPublisher(unittest.TestCase):
         time.sleep(0.05)
         self.assertEqual(len(self.clients), 2)
 
+    def test_a_change_from_another_dashboard_on_the_file_reaches_it(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            path = os.path.join(scratch, "mqtt.json")
+            self.settings = MqttSettings(state_path=path)
+            self.publisher().start()
+            unrelated = MqttSettings(state_path=os.path.join(scratch, "other.json"))
+            unrelated.on_change = mock.Mock()
+            sharing = MqttSettings(state_path=path)
+            sharing.save(MqttConfig("broker.local"))
+            client = self.online()
+            sharing.clear()
+            wait_for(lambda: client.disconnected)
+            unrelated.on_change.assert_not_called()
+            unrelated.save(MqttConfig("elsewhere"))
+            unrelated.on_change.assert_called_once_with()
+            time.sleep(0.05)
+            self.assertEqual(len(self.clients), 1)
+
     def test_failures_back_off_and_never_log_the_password(self):
         self.queue = [
             FakeClient(connect_error=OSError(f"refused {PASSWORD}")),
@@ -754,6 +772,34 @@ else:
 print("clash-ok")
 """
         self.assertIn("clash-ok", self.run_script(script))
+
+    def test_a_closed_dashboards_old_file_is_free_without_the_dashboard(self):
+        script = """
+import os
+import main
+
+old = "~/.baristaos/sim_water_tank.json"
+headless = {
+    "WEB_ENABLE": "false",
+    "MQTT_STATE": old,
+    "WATER_TANK_STATE": "~/two/tank.json",
+}
+_, _, _, serve, _ = main.build_from_env(sim=True)
+try:
+    main.build_from_env(sim=True, environ=headless)
+except ValueError as error:
+    assert "already open" in str(error), error
+else:
+    raise AssertionError("accepted an open dashboard's tank file")
+serve.tank.close()
+serve.stores.close()
+main.build_from_env(sim=True, environ=headless)
+print("free-ok")
+"""
+        for backend in ("sqlite", "json"):
+            with self.subTest(backend=backend):
+                printed = self.run_script(script, STORAGE_BACKEND=backend)
+                self.assertIn("free-ok", printed)
 
     def test_the_paths(self):
         import main

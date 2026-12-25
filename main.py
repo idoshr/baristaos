@@ -727,6 +727,8 @@ def _check_settings_file(own: FrozenSet[str], path: str, kind: str) -> None:
             "sensors built in this process, counting each file's .bak"
         )
     for other in _web_servers.values():
+        if _web_server_is_released(other):
+            continue
         taken = _server_names(other)
         if names & taken:
             raise ValueError(

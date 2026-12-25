@@ -25,6 +25,7 @@ import os
 import re
 import socket
 import threading
+import weakref
 from dataclasses import asdict, dataclass, field
 from time import monotonic
 from typing import Any, Callable, Dict, NamedTuple, Optional
@@ -193,12 +194,19 @@ def _from_file(payload) -> MqttConfig:
     )
 
 
+# Every live MqttSettings kept in a file. Dashboards may share one, and a
+# change made through either has to reach each one's publisher.
+_open_settings: "weakref.WeakSet[MqttSettings]" = weakref.WeakSet()
+_open_settings_lock = threading.Lock()
+
+
 class MqttSettings:
     """The broker's settings, or none.
 
     ``state_path`` None keeps them in memory, for the tests and a dashboard
     built without a store. ``on_change`` is called after a save or a clear,
-    so a running publisher follows without a restart.
+    here or through another instance on the same file, so a running publisher
+    follows without a restart.
     """
 
     def __init__(self, state_path: Optional[str] = DEFAULT_STATE_PATH):
@@ -209,6 +217,8 @@ class MqttSettings:
         self.on_change: Optional[Callable[[], None]] = None
         self._lock = threading.Lock()
         self._memory: Optional[MqttConfig] = None
+        with _open_settings_lock:
+            _open_settings.add(self)
 
     def config(self) -> Optional[MqttConfig]:
         """The saved settings. An unreadable file is logged and counts as none."""
@@ -262,8 +272,17 @@ class MqttSettings:
         self._changed()
 
     def _changed(self) -> None:
-        if self.on_change is not None:
-            self.on_change()
+        sharing = [self]
+        if self.state_path is not None:
+            with _open_settings_lock:
+                sharing = [
+                    settings
+                    for settings in _open_settings
+                    if settings.state_path == self.state_path
+                ]
+        for settings in sharing:
+            if settings.on_change is not None:
+                settings.on_change()
 
     def _load(self) -> Optional[MqttConfig]:
         path = self.state_path

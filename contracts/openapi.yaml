@@ -1064,6 +1064,27 @@ components:
               type: boolean
         volume_suspect:
           type: boolean
+    HeatSoak:
+      type: object
+      additionalProperties: false
+      description: >-
+        Time since the machine came on, against the HEAT_SOAK_MINUTES target.
+        An estimate from a timer: no sensor reads the group. Left out when
+        the timer is off, or the machine is off or unknown.
+      required: [target_minutes, elapsed_seconds, remaining_seconds, ready]
+      properties:
+        target_minutes:
+          type: number
+          minimum: 0
+        elapsed_seconds:
+          type: number
+          minimum: 0
+        remaining_seconds:
+          type: number
+          minimum: 0
+        ready:
+          type: boolean
+          description: True once the target is reached.
     Status:
       type: object
       required: [pressure, flow, machine, shots]
@@ -1084,6 +1105,8 @@ components:
           type: number
         machine:
           $ref: "#/components/schemas/Machine"
+        heat_soak:
+          $ref: "#/components/schemas/HeatSoak"
         tank:
           type: object
         machine_profile:

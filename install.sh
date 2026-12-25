@@ -451,6 +451,8 @@ write_env_file() {
 # HA_ENABLE=True
 # HA_URL=http://127.0.0.1:8123
 # HA_TOKEN=
+# Minutes until the group counts as heat-soaked. 0 turns the timer off.
+# HEAT_SOAK_MINUTES=25
 EOF
   chmod 0600 "${ENV_PATH}"
   log "Wrote ${ENV_PATH} (mode 0600). An existing file is never replaced."

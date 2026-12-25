@@ -220,6 +220,10 @@ class Maintenance:
             try:
                 self._write(target)
             except Exception as error:
+                # It may have failed after the file was replaced. Put the
+                # kept counter back now, so a restart does not load the reset.
+                with self._lock:
+                    self._request_save_locked()
                 raise MaintenanceSaveError(
                     f"Could not save the {kind} reset to {self.state_path}: {error}"
                 ) from error
@@ -271,6 +275,13 @@ class Maintenance:
             writer.join(timeout)
             if writer.is_alive():
                 raise TimeoutError("maintenance write did not finish")
+
+    @property
+    def closing(self) -> bool:
+        """True while a write that outlived :meth:`close` may still land."""
+        with self._lock:
+            writer = self._writer
+            return self._stop and writer is not None and writer.is_alive()
 
     def _change_locked(self, shots: int = 0, ml: float = 0.0) -> None:
         for kind, count in self._counts.items():

@@ -12,6 +12,7 @@ from unittest import mock
 import jsonschema
 
 from baristaos import maintenance as module
+from baristaos.analog_sensor.water_flow_sensor import WaterFlowAnalogSensor
 from baristaos.app import BaristaOS
 from baristaos.machine_state import MachineStateClassifier
 from baristaos.maintenance import (
@@ -213,8 +214,10 @@ class TestFile(unittest.TestCase):
             self.assertEqual(care.snapshot()["backflush"]["shots"], 2)
             with self.assertRaises(TimeoutError):
                 care.close(timeout=0.05)
+            self.assertTrue(care.closing)
             release.set()
             care.close()
+            self.assertFalse(care.closing)
 
     def test_a_failed_reset_keeps_the_counter_and_the_file(self):
         care = self._open()
@@ -231,6 +234,26 @@ class TestFile(unittest.TestCase):
         self.assertEqual(self._disk()["backflush"]["shots"], 1)
         care.reset("backflush")
         self.assertEqual(self._disk()["backflush"]["shots"], 0)
+
+    def test_a_reset_that_failed_after_the_replace_is_written_back(self):
+        care = self._open(save_interval=3600)
+        care.add_shot()
+        care.close()
+        write = module.atomic_write_json
+        calls = []
+
+        def fails_late(path, payload):
+            write(path, payload)
+            calls.append(payload)
+            if len(calls) == 1:
+                raise OSError("directory fsync")
+
+        with mock.patch.object(module, "atomic_write_json", fails_late):
+            with self.assertRaises(MaintenanceSaveError):
+                care.reset("backflush")
+            # Straight away, with no later reading to ask for it.
+            care._writer.join(5)
+        self.assertEqual(self._disk()["backflush"]["shots"], 1)
 
     def test_what_comes_in_during_a_reset_is_kept(self):
         care = self._open(save_interval=3600)
@@ -358,6 +381,66 @@ class TestMachineFeed(unittest.TestCase):
         self.assertGreater(block["ml"], sum(s["ml"] for s in saved["shots"]) + 5)
         self.assertAlmostEqual(block["ml"], app.tank.used_ml, delta=1)
 
+    def _flow_server(self):
+        """A server that has counted 200 ml, on a meter now at 205 ml."""
+        meter = mock.Mock(spec=WaterFlowAnalogSensor)
+        meter.liter = 0.2
+        server = StatusServer(
+            tank=WaterTank(state_path=None),
+            shot_history=ShotHistory(state_path=None),
+            maintenance=Maintenance(limits=ALWAYS),
+        )
+        reading = dict.fromkeys(("head_bar", "boiler_bar", "flow_mls", "total_ml"))
+        reading.update(flow_sensor=None, pressure=[], flow=[], other=[], flow_points=[])
+
+        def collect(sensors, health):
+            return {**reading, "tank_ml": health and sensors[0].liter * 1000}
+
+        patcher = mock.patch(
+            "baristaos.web.status_server.collect_sensor_readings", collect
+        )
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        server.update([meter], True)
+        meter.liter = 0.205
+        return server, meter
+
+    def _ml(self, server):
+        return server.maintenance.snapshot()["descale"]["ml"]
+
+    def test_a_suspect_shot_closing_on_a_failed_read_leaves_no_water(self):
+        server, meter = self._flow_server()
+        server.update([meter], None)
+        # As the tick that closes the pull leaves it.
+        server.classifier._meter_total_ml = 205.0
+        server.classifier.on_suspect_shot(205.0)
+        server.update([meter], True)
+        self.assertEqual(self._ml(server), 0.0)
+
+    def test_a_tick_waiting_on_a_refill_reads_the_meter_after_it(self):
+        server, meter = self._flow_server()
+        lock = server._feed_lock
+
+        class RefillFirst:
+            def __enter__(self):
+                lock.acquire()
+                server.classifier.on_suspect_shot(205.0)
+
+            def __exit__(self, *exc):
+                lock.release()
+
+        meter.liter = 0.2
+        advance = server.maintenance.discount_at_total
+
+        def pour(ml, _total):
+            meter.liter = 0.205
+            advance(ml, 205.0)
+
+        server.maintenance.discount_at_total = pour
+        server._feed_lock = RefillFirst()
+        server.update([meter], True)
+        self.assertEqual(self._ml(server), 0.0)
+
     def _headless(self, **kwargs):
         return BaristaOS(analog_devices=[], digital_sensors=[], **kwargs)
 
@@ -419,9 +502,28 @@ class TestMainWiring(unittest.TestCase):
             {"VISUALIZER_STATE": path},
             {"BEAN_BAGS_STATE": path},
             {"BEAN_BAGS_STATE": path, "STORAGE_BACKEND": "json"},
+            {"SHOT_HISTORY_STATE": path, "STORAGE_BACKEND": "json"},
+            {"MACHINE_PROFILE_STATE": path},
         ):
             with self.subTest(env=env):
                 self.assertIn("REFUSED", self._run(script, **env))
+            if "VISUALIZER_STATE" in env:
+                continue  # Only the dashboard opens that one.
+            with self.subTest(env=env, dashboard="off"):
+                off = script.replace(
+                    "build_web_server()", "_check_dashboard_off_files(False)"
+                )
+                self.assertIn("REFUSED", self._run(off, **env))
+
+    def test_a_write_that_outlived_the_shutdown_keeps_the_files(self):
+        import main
+
+        server = mock.Mock()
+        server.tank.closed = True
+        server.maintenance.closing = True
+        self.assertFalse(main._web_server_is_released(server))
+        server.maintenance.closing = False
+        self.assertTrue(main._web_server_is_released(server))
 
 
 if __name__ == "__main__":

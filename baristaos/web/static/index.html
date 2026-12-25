@@ -4770,7 +4770,7 @@ function render(data, readAt) {
   const tankCard = document.getElementById('tank-card');
   tankCard.hidden = !DashboardLogic.sensorCardVisible(true, !!data.tank);
   if (data.tank) renderTank(data.tank);
-  renderCare(data.maintenance);
+  renderCare(data.maintenance, readAt);
 
   renderRoom(data.other || []);
 
@@ -4950,7 +4950,12 @@ function armCare(kind, armed) {
   button.setAttribute('aria-label', spec.name);
 }
 
-function renderCare(maintenance) {
+// The read the card shows. A poll sent before Done answered is older.
+let careAt = 0;
+
+function renderCare(maintenance, readAt = ++memoryClock) {
+  if (readAt < careAt) return;
+  careAt = readAt;
   // An older cached script has no formatter: leave the card out.
   if (typeof DashboardLogic.careReminder !== 'function') return;
   let due = false;

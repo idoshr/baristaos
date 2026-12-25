@@ -146,6 +146,22 @@ class TestMaintenanceReminder:
             "name": "Tap to confirm, descale",
         }
 
+    def test_a_poll_sent_before_done_answered_is_ignored(self):
+        page = (LOGIC.parent / "index.html").read_text(encoding="utf-8")
+        source = page.split("let careAt = 0;")[1].split("\nfunction ")[1]
+        script = (
+            "let careAt = 0, memoryClock = 0; const CARE_KINDS = [];"
+            "const el = {}, painted = [];"
+            "const document = { getElementById: () => el };"
+            "const DashboardLogic = { careReminder() {} };"
+            "Object.defineProperty(el, 'hidden', { set() { painted.push(careAt); } });"
+            "function " + source + "\n"
+            "const poll = ++memoryClock; renderCare({}); renderCare({}, poll);"
+            "renderCare({}, ++memoryClock);"
+            "process.stdout.write(JSON.stringify(painted));"
+        )
+        assert run_node(script) == [2, 3]
+
     def test_the_failure_toast_blames_the_right_thing(self):
         assert "Wi-Fi" in call("logic.careFailureToast(null)")
         assert "Wi-Fi" not in call("logic.careFailureToast(503)")

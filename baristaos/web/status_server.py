@@ -824,6 +824,10 @@ class StatusServer:
         first, so the discount is not clamped to an older figure.
         """
         total_ml = flow_total_ml(self._flow_sensors)
+        if total_ml is None:
+            # The flow read failed on this tick, but the classifier measured
+            # the closing pull from the meter it kept.
+            total_ml = self.classifier.meter_total_ml
         self.maintenance.discount_at_total(ml, total_ml)
         return self.tank.discount_at_total(ml, total_ml)
 
@@ -940,8 +944,11 @@ class StatusServer:
         instead of the previous sample.
         """
         now = monotonic()
-        readings = collect_sensor_readings(sensors, health)
         with self._feed_lock:
+            # Read under the lock: a refill closing a suspect pull feeds the
+            # live meter total, and an older one after it would look like a
+            # meter that started over.
+            readings = collect_sensor_readings(sensors, health)
             # The tank first: a shot the classifier closes as suspect is
             # discounted from usage that already includes its water.
             if readings["tank_ml"] is not None:

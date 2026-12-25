@@ -320,6 +320,7 @@ def _check_dashboard_off_files(sim) -> None:
     Also refuses a bad ``STORAGE_BACKEND``.
     """
     profile_path, tank_path, shot_path = _state_paths(sim)
+    _check_maintenance_file(sim)
     if storage_backend() == SQLITE:
         own = _machine_names(profile_path, tank_path) | _calibration_claims()
         _check_json_files(own, _database_path(sim), _json_files(sim))
@@ -369,6 +370,28 @@ def _check_off_the_database(path: str, files) -> None:
                 f"{setting} {_state_file(file_path)} is the database "
                 f"{_state_file(path)} or its -wal or -shm, counting each "
                 "file's .bak: it is kept for STORAGE_BACKEND=sqlite"
+            )
+
+
+def _check_maintenance_file(sim) -> None:
+    """Refuse a store or calibration file that is the maintenance file.
+
+    The counters' file has no setting of its own: it is named after the
+    tank's. Checked with either backend, before anything is opened.
+    """
+    profile_path, tank_path, _ = _state_paths(sim)
+    path = maintenance_path(tank_path)
+    names = _state_names(path)
+    for setting, other in (
+        ("MACHINE_PROFILE_STATE", profile_path),
+        *_json_files(sim),
+        *_calibration_files(),
+    ):
+        if names & _state_names(other):
+            raise ValueError(
+                f"{setting} {_state_file(other)} is also the maintenance file "
+                f"kept beside WATER_TANK_STATE, {_state_file(path)}, counting "
+                "each file's .bak"
             )
 
 
@@ -489,7 +512,8 @@ def build_web_server(sim=False):
         raise ValueError(
             "the dashboard on these state files shut down, but a write that "
             "outlived it still has the database "
-            f"{_state_file(cached.shot_history.state_path)} open"
+            f"{_state_file(cached.shot_history.state_path)} or the maintenance "
+            "file open"
         )
     if cached is not None:
         # The shot log caches each shot's channeling flag, so other
@@ -527,6 +551,7 @@ def build_web_server(sim=False):
                 f"DESCALE_AFTER_* = {held}, not {wanted}"
             )
         return cached
+    _check_maintenance_file(sim)
     if db_path is not None:
         # The shot log, references and bags are one database. No profile,
         # tank or calibration file here, or in another open dashboard, may
@@ -798,9 +823,12 @@ def _web_server_is_released(server: StatusServer) -> bool:
 
     A SQLite writer still in a transaction when ``close()`` timed out keeps
     the database open and closes it when it stops. Until then the dashboard
-    keeps its claims, so no other store opens its database.
+    keeps its claims, so no other store opens its database. The same goes
+    for a maintenance write: it would replace a newer file.
     """
     if not _web_server_is_closed(server):
+        return False
+    if server.maintenance.closing:
         return False
     history = server.shot_history
     return not isinstance(history, SqliteShotHistory) or history.database.closed

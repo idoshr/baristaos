@@ -1789,6 +1789,7 @@ class TestCalibrationClaims(unittest.TestCase):
             visualizer=SimpleNamespace(state_path=str(account)),
             tank=SimpleNamespace(closed=False),
             shot_history=SimpleNamespace(closed=False),
+            maintenance=SimpleNamespace(closing=False),
         )
         main._web_servers[("p", "t", str(account))] = server
         return server

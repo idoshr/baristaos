@@ -13,6 +13,8 @@ from flask import Flask, Response, jsonify, request, send_from_directory
 from baristaos.analog_sensor.pressure_analog_sensor import PressureAnalogSensor
 from baristaos.analog_sensor.water_flow_sensor import WaterFlowAnalogSensor
 from baristaos.bean_bags import BagError, BagNotFound, BagSaveError, BeanBags
+from baristaos.heat_soak import DEFAULT_MINUTES as DEFAULT_HEAT_SOAK_MINUTES
+from baristaos.heat_soak import heat_soak_block
 from baristaos.machine_profile import MachineProfileStore, ProfileError, global_settings
 from baristaos.machine_state import MachineStateClassifier
 from baristaos.reference_shots import ReferenceSaveError, ReferenceShots
@@ -116,6 +118,7 @@ class StatusServer:
         visualizer: Optional[VisualizerSettings] = None,
         visualizer_client: Optional[VisualizerClient] = None,
         stores: Optional[Stores] = None,
+        heat_soak_minutes: float = DEFAULT_HEAT_SOAK_MINUTES,
     ):
         """
         Initialize the status server.
@@ -145,10 +148,12 @@ class StatusServer:
             stores: The shot log, references and bean bags as one
                 interface, as ``storage.open_stores`` opens them. Give it
                 or the three stores above, not both.
+            heat_soak_minutes: Target of the heat-soak timer. 0 turns it off.
         """
         self.host = host
         self.port = port
         self.window_seconds = window_seconds
+        self.heat_soak_minutes = heat_soak_minutes
         self.profiles = (
             profiles if profiles is not None else MachineProfileStore(state_path=None)
         )
@@ -975,7 +980,10 @@ class StatusServer:
         # Read these live rather than from the cached snapshot: the state's
         # elapsed time keeps counting between render ticks, and a tank reset
         # must show up in the very next response.
-        snapshot["machine"] = self.classifier.snapshot()
+        snapshot["machine"], on_seconds = self.classifier.snapshot_with_on_seconds()
+        heat_soak = heat_soak_block(self.heat_soak_minutes, on_seconds)
+        if heat_soak is not None:
+            snapshot["heat_soak"] = heat_soak
         snapshot["tank"] = mark_unreliable_volume(
             self.tank.snapshot(), snapshot["machine"].get("today")
         )

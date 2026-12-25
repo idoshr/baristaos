@@ -91,6 +91,11 @@ class TestShotsCsv(unittest.TestCase):
             texts[:2] + ["'=1+1", "'@cmd", "-2", "'+x", "two\nlines"],
         )
 
+    def test_a_lone_surrogate_still_makes_a_file(self):
+        rows = _rows(shots_csv([{"id": 1, "bean": "קפה 😀", "note": "Syrupy \ud800"}]))
+        row = dict(zip(rows[0], rows[1]))
+        self.assertEqual((row["bean"], row["note"]), ("קפה 😀", "Syrupy \ufffd"))
+
 
 class TestRoutes(unittest.TestCase):
     def _client(self, backend):
@@ -217,6 +222,16 @@ class TestStatsSection(unittest.TestCase):
         )
         self.assertEqual(view["note"], "No saved shots yet.")
         self.assertEqual((view["days"], view["weeks"]), ([], []))
+
+    def test_only_suspect_volumes_show_no_average_volume(self):
+        view = call(
+            "logic.shotStatsView({count: 1, water_ml: 0, suspect_shots: 1,"
+            " average_seconds: 30, average_ml: null, days: [], weeks: []})"
+        )
+        self.assertEqual(
+            [figure["value"] for figure in view["figures"]],
+            ["1", "0 ml", "30.0 s", "—"],
+        )
 
     def test_an_unreadable_answer_has_no_view(self):
         self.assertIsNone(call("logic.shotStatsView({})"))

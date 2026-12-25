@@ -6,6 +6,7 @@ the same on SQLite and on the JSON log, and neither one stores anything.
 
 import csv
 import io
+import re
 from datetime import date, timedelta
 from typing import Iterable, Optional
 
@@ -39,6 +40,8 @@ CSV_COLUMNS = (
 
 # A cell starting with one of these is run as a formula by a spreadsheet.
 _FORMULA_STARTS = ("=", "+", "-", "@")
+# Half of a character. JSON can carry one, UTF-8 can't encode it.
+_SURROGATE = re.compile("[\ud800-\udfff]")
 
 
 def _average(total: float, count: int) -> Optional[float]:
@@ -109,11 +112,12 @@ def shots_csv(shots: Iterable[dict]) -> bytes:
     """A header row, then one row per summary, in the order given.
 
     UTF-8 with a byte order mark: without it Excel misreads a bean name
-    that isn't plain ASCII.
+    that isn't plain ASCII. A lone surrogate in saved text becomes U+FFFD,
+    so one bad note doesn't stop the download.
     """
     out = io.StringIO(newline="")
     writer = csv.writer(out)
     writer.writerow(CSV_COLUMNS)
     for shot in shots:
         writer.writerow([_cell(shot.get(name)) for name in CSV_COLUMNS])
-    return out.getvalue().encode("utf-8-sig")
+    return _SURROGATE.sub("\ufffd", out.getvalue()).encode("utf-8-sig")

@@ -6005,6 +6005,8 @@ async function loadShotStats() {
   if (!ready) return;
   const status = document.getElementById('stats-status');
   const read = ++statsRead;
+  // An earlier error shouldn't stay up while this read runs.
+  status.textContent = 'Loading…';
   try {
     const res = await fetch('/api/shots/stats', { cache: 'no-store' });
     if (!res.ok) throw new Error(`stats ${res.status}`);

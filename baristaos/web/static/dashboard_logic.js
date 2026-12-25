@@ -1771,6 +1771,7 @@
 
   // The Shot stats section, from GET /api/shots/stats. With no saved shots
   // the figures read zero and there are no charts, only a line saying so.
+  // When every saved volume is suspect there is no average, not a zero one.
   function shotStatsView(stats, now) {
     if (!stats || typeof stats.count !== "number") return null;
     const suspect = Number(stats.suspect_shots) || 0;
@@ -1780,6 +1781,7 @@
       return new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3]))
         .toLocaleDateString([], { weekday: "short" });
     };
+    const noAverageMl = stats.count > 0 && stats.average_ml == null;
     let note = "";
     if (!stats.count) note = "No saved shots yet.";
     else if (suspect) {
@@ -1791,7 +1793,10 @@
         { label: "Saved shots", value: stats.count.toLocaleString("en-US") },
         { label: "Water used", value: todayVolume(stats.water_ml) },
         { label: "Average time", value: (Number(stats.average_seconds) || 0).toFixed(1) + " s" },
-        { label: "Average volume", value: (Number(stats.average_ml) || 0).toFixed(1) + " ml" },
+        {
+          label: "Average volume",
+          value: noAverageMl ? "—" : (Number(stats.average_ml) || 0).toFixed(1) + " ml",
+        },
       ],
       note: note,
       days: stats.count ? statBars(stats.days, weekday) : [],

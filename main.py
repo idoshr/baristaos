@@ -16,6 +16,7 @@ from baristaos.channeling_guard import thresholds_from_env as channeling_from_en
 from baristaos.flow_calibration import ENV_PATH as FLOW_CALIBRATION_ENV
 from baristaos.flow_calibration import FILENAME as FLOW_CALIBRATION_FILE
 from baristaos.flow_calibration import calibration_path, load_pulses_per_liter
+from baristaos.heat_soak import minutes_from_env as heat_soak_from_env
 from baristaos.json_export import ExportError
 from baristaos.json_export import default_folder as default_export_folder
 from baristaos.json_export import export_json
@@ -458,9 +459,9 @@ def build_web_server(sim=False):
     so two tank or shot-history writers never share a file. A second call
     with a different STORAGE_BACKEND, WEB_HOST, WEB_PORT, SHOT_HISTORY_MAX
     (read with JSON only), REFERENCE_SHOTS_STATE, BEAN_BAGS_STATE,
-    VISUALIZER_STATE, SCALE_STATE or CHANNELING_* threshold raises ``ValueError`` rather
-    than quietly returning a server without them. So does a reference, bean
-    bags or Visualizer file that shares a name with a state file, this
+    VISUALIZER_STATE, SCALE_STATE, CHANNELING_* threshold or HEAT_SOAK_MINUTES
+    raises ``ValueError`` rather than quietly returning a server without
+    them. So does a reference, bean bags or Visualizer file that shares a name with a state file, this
     server's or another open one's, counting the ``.bak`` each store keeps
     beside its file: a write to one would replace the other. With SQLite,
     the database and its ``-wal`` and ``-shm`` count as state files, and so
@@ -489,6 +490,7 @@ def build_web_server(sim=False):
     port = int(os.environ.get("WEB_PORT", 8080))
     max_shots = _shot_history_max(backend)
     channeling = channeling_from_env()
+    heat_soak_minutes = heat_soak_from_env()
     profile_path, tank_path, shot_path = _state_paths(sim)
     reference_path = _reference_path(sim)
     beans_path = _beans_path(sim)
@@ -546,6 +548,7 @@ def build_web_server(sim=False):
             visualizer_file,
             scale_file,
             channeling,
+            heat_soak_minutes,
         )
         held = (
             _server_backend(cached),
@@ -557,13 +560,14 @@ def build_web_server(sim=False):
             _state_file(cached.visualizer.state_path),
             _state_file(cached.scale.state_path),
             cached.shot_history.channeling,
+            cached.heat_soak_minutes,
         )
         if wanted != held:
             raise ValueError(
                 "a dashboard on these state files is already open with "
                 "STORAGE_BACKEND, WEB_HOST, WEB_PORT, SHOT_HISTORY_MAX, "
                 "REFERENCE_SHOTS_STATE, BEAN_BAGS_STATE, VISUALIZER_STATE, "
-                f"SCALE_STATE, CHANNELING_* = {held}, not {wanted}"
+                f"SCALE_STATE, CHANNELING_*, HEAT_SOAK_MINUTES = {held}, not {wanted}"
             )
         return cached
     if db_path is not None:
@@ -633,6 +637,7 @@ def build_web_server(sim=False):
             stores=stores,
             visualizer=VisualizerSettings(state_path=visualizer_path),
             scale=_scale_service(scale_path),
+            heat_soak_minutes=heat_soak_minutes,
         )
         cleanup.pop_all()
     _web_servers[key] = server

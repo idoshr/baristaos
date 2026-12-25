@@ -533,7 +533,9 @@ class TestScaleContracts(unittest.TestCase):
             ],
         )
         with unittest.mock.patch.object(
-            server.classifier, "snapshot", return_value={"shot": {}, "today": {}}
+            server.classifier,
+            "snapshot_with_on_seconds",
+            return_value=({"shot": {}, "today": {}}, None),
         ):
             block = server.status_payload()["scale"]
         jsonschema.validate(block, _component("StatusScale"))

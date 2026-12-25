@@ -545,7 +545,9 @@ class TestRoutes(ServiceCase):
     def test_the_status_block_is_there_only_for_a_shot_with_a_scale(self):
         running = {"shot": {"seconds": 5.0, "ml": 6.0}, "today": {}}
         self.assertNotIn("scale", self.server.status_payload())
-        with mock.patch.object(self.server.classifier, "snapshot", lambda: running):
+        with mock.patch.object(
+            self.server.classifier, "snapshot_with_on_seconds", lambda: (running, None)
+        ):
             self.assertNotIn("scale", self.server.status_payload())
             self.svc.save(DECENT)
             self.assertEqual(

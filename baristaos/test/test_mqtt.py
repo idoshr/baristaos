@@ -542,6 +542,34 @@ class TestPublisher(unittest.TestCase):
         publisher.start()
         self.online()
 
+    def test_a_thread_that_outlives_its_stop_never_connects_again(self):
+        connecting, answer = threading.Event(), threading.Event()
+        self.addCleanup(answer.set)
+        slow = FakeClient()
+
+        def connect(host, port, keepalive):
+            connecting.set()
+            answer.wait(5)
+
+        slow.connect = connect
+        self.queue = [slow]
+        self.settings.save(MqttConfig("broker.local"))
+        publisher = self.publisher()
+        publisher.start()
+        self.assertTrue(connecting.wait(5))
+        old = publisher._thread
+        with mock.patch.object(threading.Thread, "join"):  # It timed out.
+            publisher.stop()
+        publisher.start()
+        self.online(1)
+        answer.set()
+        old.join(5)
+        self.assertFalse(old.is_alive())
+        self.assertTrue(slow.disconnected)
+        self.assertEqual(slow.published, [])
+        self.assertEqual(len(self.clients), 2)
+        self.assertTrue(publisher._thread.is_alive())
+
     def test_failures_back_off_and_never_log_the_password(self):
         self.queue = [
             FakeClient(connect_error=OSError(f"refused {PASSWORD}")),
@@ -550,13 +578,19 @@ class TestPublisher(unittest.TestCase):
         ]
         waits = []
         publisher = self.publisher(min_backoff=0.01, max_backoff=0.02)
-        wait = publisher._wake.wait
+        run = publisher._run
 
-        def recorded(timeout=None):
-            waits.append(timeout)
-            return wait(timeout)
+        def recorded_run(stop, wake):
+            wait = wake.wait
 
-        publisher._wake.wait = recorded
+            def recorded(timeout=None):
+                waits.append(timeout)
+                return wait(timeout)
+
+            wake.wait = recorded
+            run(stop, wake)
+
+        publisher._run = recorded_run
         self.settings.save(config_from_body(BODY))
         publisher.start()
         self.online(3)

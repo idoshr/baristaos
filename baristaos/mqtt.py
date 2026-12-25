@@ -533,6 +533,8 @@ class MqttPublisher:
         # Goes up with each change, so the thread drops an old connection.
         self._generation = 0
         self._running = False
+        # Each thread gets its own pair. One that outlives ``stop()`` in a
+        # slow connect stays stopped when a new thread is started.
         self._wake = threading.Event()
         self._stop = threading.Event()
         self._thread: Optional[threading.Thread] = None
@@ -554,9 +556,12 @@ class MqttPublisher:
             self._wake.set()
             if self._config is None or self._thread is not None:
                 return
-            self._stop.clear()
+            self._wake, self._stop = threading.Event(), threading.Event()
             thread = threading.Thread(
-                target=self._run, name="mqtt-publisher", daemon=True
+                target=self._run,
+                args=(self._stop, self._wake),
+                name="mqtt-publisher",
+                daemon=True,
             )
             try:
                 thread.start()
@@ -571,8 +576,8 @@ class MqttPublisher:
         with self._lock:
             self._running = False
             thread, self._thread = self._thread, None
-        self._stop.set()
-        self._wake.set()
+            self._stop.set()
+            self._wake.set()
         if thread is not None:
             thread.join(timeout=2.0)
 
@@ -580,43 +585,45 @@ class MqttPublisher:
         with self._lock:
             return self._config, self._generation
 
-    def _interrupted(self, generation: int) -> bool:
-        return self._stop.is_set() or self._current()[1] != generation
+    def _interrupted(self, stop: threading.Event, generation: int) -> bool:
+        return stop.is_set() or self._current()[1] != generation
 
-    def _run(self) -> None:
+    def _run(self, stop: threading.Event, wake: threading.Event) -> None:
         backoff = self._min_backoff
         seen = None
         while True:
             # Cleared before the state is read, so no change is missed.
-            self._wake.clear()
-            if self._stop.is_set():
+            wake.clear()
+            if stop.is_set():
                 return
             config, generation = self._current()
             if generation != seen:
                 seen = generation
                 backoff = self._min_backoff
             if config is None:
-                self._wake.wait()
+                wake.wait()
                 continue
             started = monotonic()
             try:
-                self._session(config, generation)
+                self._session(config, generation, stop)
                 continue
             except MqttLibraryMissing:
                 print(
                     "MQTT is configured, but paho-mqtt is not installed. "
                     "Install the mqtt extra and restart BaristaOS."
                 )
-                self._wake.wait()
+                wake.wait()
                 continue
             except Exception as error:
                 self._log_failure(config, error)
             if monotonic() - started >= self.STABLE_SECONDS:
                 backoff = self._min_backoff
-            self._wake.wait(backoff)
+            wake.wait(backoff)
             backoff = min(backoff * 2.0, self._max_backoff)
 
-    def _session(self, config: MqttConfig, generation: int) -> None:
+    def _session(
+        self, config: MqttConfig, generation: int, stop: threading.Event
+    ) -> None:
         """One connection, until a stop or a change. Raises when it is lost."""
         client = self._client_factory(config)
         available = availability_topic(config.topic_prefix)
@@ -631,7 +638,7 @@ class MqttPublisher:
             client.connect(config.host, config.port, keepalive=self.KEEPALIVE)
             deadline = monotonic() + self.CONNACK_TIMEOUT
             while not answers:
-                if self._interrupted(generation):
+                if self._interrupted(stop, generation):
                     client.disconnect()
                     return
                 if monotonic() >= deadline:
@@ -643,7 +650,7 @@ class MqttPublisher:
                 raise MqttError(f"the broker refused the login: {answers[0]}")
             print(f"Connected to the MQTT broker at {config.host}:{config.port}")
             self._logged.clear()
-            self._publish_until_interrupted(client, config, generation)
+            self._publish_until_interrupted(client, config, generation, stop)
             _check(client.publish(available, OFFLINE, qos=0, retain=True).rc)
             client.disconnect()
             self._drain(client)
@@ -652,20 +659,20 @@ class MqttPublisher:
             # still sends the last will.
             _close(client)
 
-    def _publish_until_interrupted(self, client, config, generation) -> None:
+    def _publish_until_interrupted(self, client, config, generation, stop) -> None:
         sent: Dict[str, str] = {}
         prefix = config.topic_prefix
         self._send(client, discovery_messages(prefix, software_version()), sent)
         while True:
             # Read first: a stop still sends the newest values once.
-            last = self._interrupted(generation)
+            last = self._interrupted(stop, generation)
             self._send(client, self._states(prefix), sent)
             # After the first states, so nothing shows without a value.
             self._send(client, {availability_topic(prefix): ONLINE}, sent)
             if last:
                 return
             due = monotonic() + self._interval
-            while monotonic() < due and not self._interrupted(generation):
+            while monotonic() < due and not self._interrupted(stop, generation):
                 _check(client.loop(min(self.LOOP_SECONDS, self._interval)))
 
     def _states(self, prefix: str) -> Dict[str, str]:

@@ -265,6 +265,8 @@ class BaristaOS:
         poll returns as soon as its stop flag is set.
         """
         if self._shut_down:
+            # Another run() started it again.
+            self._stop_mqtt()
             return
         self._shut_down = True
         self._stop.set()
@@ -287,6 +289,9 @@ class BaristaOS:
                 self._quiet("Could not save the water tank", save)
         if self._publisher is not None:
             self._publisher.stop()
+        self._stop_mqtt()
+
+    def _stop_mqtt(self) -> None:
         if self._mqtt is not None:
             self._quiet("Could not stop the MQTT publisher", self._mqtt.stop)
 

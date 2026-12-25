@@ -617,6 +617,17 @@ class TestApp(unittest.TestCase):
         names = [thread.name for thread in threading.enumerate()]
         self.assertNotIn("mqtt-publisher", names)
 
+    def test_every_run_stops_the_publisher_it_started(self):
+        mqtt = mock.Mock(spec=MqttPublisher)
+        sensor = mock.Mock(spec=["name", "read", "message", "stop"], message="x")
+        sensor.name = "Room"
+        app = BaristaOS(digital_sensors=[sensor], render_interval=0.005, mqtt=mqtt)
+        for _ in range(2):
+            mqtt.reset_mock()
+            with contextlib.redirect_stdout(io.StringIO()):
+                app.run(max_ticks=1)
+            self.assertEqual(mqtt.method_calls, [mock.call.start(), mock.call.stop()])
+
 
 class TestStartup(unittest.TestCase):
     """``main.py`` in its own interpreter, with its own home."""
@@ -705,8 +716,8 @@ for web in ("true", "false"):
             "pressure_head.json",
         ):
             refused(dict(base, MQTT_STATE=HOME + name), "MQTT_STATE")
-refused({"WEB_ENABLE": "true", "MQTT_STATE": HOME + "sim_visualizer.json"},
-        "also the Visualizer file")
+    refused({"WEB_ENABLE": web, "MQTT_STATE": HOME + "sim_visualizer.json"},
+            "also the Visualizer file")
 assert not os.path.exists(os.path.expanduser(HOME + "sim_baristaos.db"))
 
 os.environ["WEB_ENABLE"] = "true"

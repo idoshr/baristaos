@@ -382,6 +382,7 @@ def _check_dashboard_off_files(sim) -> None:
         *(path for _, path in _calibration_files()),
     ) | _database_names(_database_path(sim))
     _check_settings_file(own, _mqtt_path(sim), "mqtt")
+    _check_mqtt_is_not_visualizer(_mqtt_path(sim), _visualizer_path(sim))
 
 
 def _json_files(sim) -> Tuple[Tuple[str, str], ...]:
@@ -597,11 +598,7 @@ def build_web_server(sim=False):
     own |= _state_names(*(path for _, path in _calibration_files()))
     _check_visualizer_file(own, visualizer_path)
     _check_settings_file(own, mqtt_path, "mqtt")
-    if _state_names(mqtt_path) & _state_names(visualizer_path):
-        raise ValueError(
-            f"MQTT_STATE {mqtt_file} is also the Visualizer file, counting each "
-            "file's .bak"
-        )
+    _check_mqtt_is_not_visualizer(mqtt_path, visualizer_path)
     profiles = MachineProfileStore(
         state_path=profile_path,
         read_env=True,
@@ -688,6 +685,15 @@ def _check_dashboard_files(own: FrozenSet[str], stores) -> None:
 def _check_visualizer_file(own: FrozenSet[str], path: str) -> None:
     """Refuse a Visualizer file that is a state file. See ``_check_settings_file``."""
     _check_settings_file(own, path, "visualizer")
+
+
+def _check_mqtt_is_not_visualizer(mqtt_path: str, visualizer_path: str) -> None:
+    """Refuse one file for both settings, with the dashboard on or off."""
+    if _state_names(mqtt_path) & _state_names(visualizer_path):
+        raise ValueError(
+            f"MQTT_STATE {_state_file(mqtt_path)} is also the Visualizer file, "
+            "counting each file's .bak"
+        )
 
 
 def _check_settings_file(own: FrozenSet[str], path: str, kind: str) -> None:

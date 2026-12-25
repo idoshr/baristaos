@@ -20,6 +20,8 @@ DESCALE = "descale"
 KINDS = (BACKFLUSH, DESCALE)
 # Off. A reminder is shown only once a limit is set.
 DEFAULT_LIMIT = 0.0
+# Shortest wait before a failed write is tried again.
+MIN_RETRY_SECONDS = 1.0
 
 
 class Limit(NamedTuple):
@@ -40,12 +42,13 @@ class MaintenanceSaveError(RuntimeError):
 def maintenance_path(tank_path: Optional[str]) -> Optional[str]:
     """The counters' file, beside the tank's and named after it.
 
-    ``water_tank.json`` gives ``water_tank_maintenance.json``, so two
-    machines with their own tank files never share one. None stays None.
+    ``water_tank.json`` gives ``water_tank_maintenance.json``. The ending is
+    kept, so two different tank files never share one. None stays None.
     """
     if not tank_path:
         return None
-    return os.path.splitext(tank_path)[0] + "_maintenance.json"
+    root, ending = os.path.splitext(tank_path)
+    return f"{root}_maintenance{ending}"
 
 
 def _limit_from_env(env: Mapping[str, str], name: str, whole: bool) -> float:
@@ -159,6 +162,8 @@ class Maintenance:
         self._last_save = monotonic()
         self._wake = threading.Event()
         self._stop = False
+        # Resets that may still write on their caller's thread.
+        self._resets = 0
         self._writer: Optional[threading.Thread] = None
         # What is on disk, so an idle machine writes nothing.
         self._saved: Optional[Dict[str, _Count]] = dict(self._counts)
@@ -212,6 +217,15 @@ class Maintenance:
         """
         if kind not in KINDS:
             raise ValueError(f"unknown maintenance {kind!r}")
+        with self._lock:
+            self._resets += 1
+        try:
+            self._reset(kind)
+        finally:
+            with self._lock:
+                self._resets -= 1
+
+    def _reset(self, kind: str) -> None:
         with self._io_lock:
             with self._lock:
                 before = self._counts[kind]
@@ -281,7 +295,8 @@ class Maintenance:
         """True while a write that outlived :meth:`close` may still land."""
         with self._lock:
             writer = self._writer
-            return self._stop and writer is not None and writer.is_alive()
+            writing = writer is not None and writer.is_alive()
+            return self._stop and (writing or self._resets > 0)
 
     def _change_locked(self, shots: int = 0, ml: float = 0.0) -> None:
         for kind, count in self._counts.items():
@@ -303,7 +318,12 @@ class Maintenance:
 
     def _write_loop(self) -> None:
         while True:
-            self._wake.wait()
+            # After a failed write the file may hold a refused reset, so it is
+            # tried again without waiting for a shot or water.
+            owed = self._saved is None
+            self._wake.wait(
+                max(self.save_interval, MIN_RETRY_SECONDS) if owed else None
+            )
             self._wake.clear()
             # Read before the counts: once it is set, they are the last ones.
             stopping = self._stop
@@ -314,7 +334,7 @@ class Maintenance:
                     if counts != self._saved:
                         self._write(counts)
             except Exception as error:
-                # _saved is not these counts, so update() asks again.
+                # _saved is None now, so the loop tries again.
                 print(f"Could not save maintenance to {self.state_path}: {error}")
             if stopping:
                 return

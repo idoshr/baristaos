@@ -374,7 +374,7 @@ def _check_off_the_database(path: str, files) -> None:
 
 
 def _check_maintenance_file(sim) -> None:
-    """Refuse a store or calibration file that is the maintenance file.
+    """Refuse a state or calibration file that is the maintenance file.
 
     The counters' file has no setting of its own: it is named after the
     tank's. Checked with either backend, before anything is opened.
@@ -384,6 +384,8 @@ def _check_maintenance_file(sim) -> None:
     names = _state_names(path)
     for setting, other in (
         ("MACHINE_PROFILE_STATE", profile_path),
+        # Only a link can make the tank's own file the one named after it.
+        ("WATER_TANK_STATE", tank_path),
         *_json_files(sim),
         *_calibration_files(),
     ):

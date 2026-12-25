@@ -4934,6 +4934,8 @@ function disarmReset() {
 
 const CARE_KINDS = ['backflush', 'descale'];
 const careTimers = {};
+// Kinds with a reset on its way. A second one would wipe what came since.
+const carePending = new Set();
 
 function careDone(kind) {
   return document.getElementById(`care-${kind}-done`);
@@ -4983,12 +4985,14 @@ function setText(id, text) {
 
 async function finishCare(kind) {
   if (!DashboardLogic.tankPostAllowed(connected)) return;
+  if (carePending.has(kind)) return;
   if (!careDone(kind).classList.contains('armed')) {
     armCare(kind, true);
     if (navigator.vibrate) navigator.vibrate(10);
     return;
   }
   armCare(kind, false);
+  carePending.add(kind);
   let status = null;
   try {
     const res = await fetch(`/api/maintenance/${kind}/reset`, {
@@ -5002,6 +5006,8 @@ async function finishCare(kind) {
     }
   } catch (err) {
     // The toast says so.
+  } finally {
+    carePending.delete(kind);
   }
   showToast(DashboardLogic.careFailureToast(status));
 }

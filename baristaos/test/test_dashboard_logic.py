@@ -162,6 +162,30 @@ class TestMaintenanceReminder:
         )
         assert run_node(script) == [2, 3]
 
+    def test_a_second_done_waits_for_the_first_answer(self):
+        page = (LOGIC.parent / "index.html").read_text(encoding="utf-8")
+        source = page.split("async function finishCare")[1].split("\nCARE_KINDS")[0]
+        script = (
+            "const carePending = new Set(), connected = true, sent = [];"
+            "let armed = false, answer;"
+            "const navigator = {}, showToast = () => {}, renderCare = () => {};"
+            "const DashboardLogic = { tankPostAllowed: () => true,"
+            " careFailureToast() {} };"
+            "const careDone = () => ({ classList: { contains: () => armed } });"
+            "const armCare = (kind, on) => { armed = on; };"
+            "const fetch = url => { sent.push(url);"
+            " return new Promise(done => { answer = done; }); };"
+            "async function finishCare" + source + "\n"
+            "const tap = () => finishCare('descale');"
+            "(async () => {"
+            " tap(); const first = tap(); tap(); tap(); const during = sent.length;"
+            " answer({ ok: false, status: 503 }); await first;"
+            " tap(); tap();"
+            " process.stdout.write(JSON.stringify([during, sent.length]));"
+            "})();"
+        )
+        assert run_node(script) == [1, 2]
+
     def test_the_failure_toast_blames_the_right_thing(self):
         assert "Wi-Fi" in call("logic.careFailureToast(null)")
         assert "Wi-Fi" not in call("logic.careFailureToast(503)")

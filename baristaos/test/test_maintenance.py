@@ -7,6 +7,7 @@ import tempfile
 import threading
 import unittest
 from contextlib import redirect_stdout
+from time import sleep
 from unittest import mock
 
 import jsonschema
@@ -165,6 +166,9 @@ class TestFile(unittest.TestCase):
             "~/.baristaos/water_tank_maintenance.json",
         )
         self.assertIsNone(maintenance_path(None))
+        # Tank files that differ only in their ending keep their own counters.
+        tanks = ("/data/tank.json", "/data/tank.state", "/data/tank")
+        self.assertEqual(len({maintenance_path(tank) for tank in tanks}), 3)
 
     def test_counts_and_reset_time_survive_a_restart(self):
         care = self._open()
@@ -287,6 +291,44 @@ class TestFile(unittest.TestCase):
         care.update(0.0)
         care.close()
         self.assertEqual(self._disk()["backflush"]["shots"], 1)
+
+    def test_a_failed_write_is_tried_again_with_no_new_reading(self):
+        care = self._open(save_interval=0)
+        write = module.atomic_write_json
+        calls = []
+        landed = threading.Event()
+
+        def fails_twice(path, payload, **kwargs):
+            calls.append(payload)
+            if len(calls) <= 2:
+                raise OSError("full")
+            write(path, payload, **kwargs)
+            landed.set()
+
+        with (
+            redirect_stdout(io.StringIO()),
+            mock.patch.object(module, "MIN_RETRY_SECONDS", 0.01),
+            mock.patch.object(module, "atomic_write_json", fails_twice),
+        ):
+            care.add_shot()
+            self.assertTrue(landed.wait(5))
+        self.assertEqual(self._disk()["backflush"]["shots"], 1)
+
+    def test_a_reset_still_running_after_close_keeps_the_file(self):
+        care = self._open()
+        reset = threading.Thread(target=care.reset, args=("descale",), daemon=True)
+        # Held on the way in, before the write itself.
+        with care._io_lock:
+            reset.start()
+            for _ in range(500):
+                if care._resets:
+                    break
+                sleep(0.01)
+            self.assertFalse(care.closing)
+            care.close()
+            self.assertTrue(care.closing)
+        reset.join(5)
+        self.assertFalse(care.closing)
 
     def test_a_bad_file_is_kept_aside_and_the_backup_used(self):
         good = {"descale": {"shots": 7, "ml": 900.0, "last_reset": None}}
@@ -517,6 +559,17 @@ class TestMainWiring(unittest.TestCase):
                     "build_web_server()", "_check_dashboard_off_files(False)"
                 )
                 self.assertIn("REFUSED", self._run(off, **env))
+
+    def test_the_tank_file_may_not_link_to_it(self):
+        import main
+
+        with tempfile.TemporaryDirectory() as folder:
+            tank = os.path.join(folder, "tank.json")
+            with mock.patch.dict(os.environ, {"WATER_TANK_STATE": tank}):
+                main._check_maintenance_file(False)
+                os.symlink(maintenance_path(tank), tank)
+                with self.assertRaisesRegex(ValueError, "WATER_TANK_STATE"):
+                    main._check_maintenance_file(False)
 
     def test_a_write_that_outlived_the_shutdown_keeps_the_files(self):
         import main

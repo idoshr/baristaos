@@ -176,6 +176,16 @@
     return "about " + minutes + " min";
   }
 
+  // The heat-soak line under the state. A timer since the machine came on,
+  // not the boiler bar and not a temperature. "" hides it.
+  function heatSoakLine(soak) {
+    if (!soak) return "";
+    if (soak.ready === true) return "Heat-soaked";
+    const left = soak.remaining_seconds;
+    if (typeof left !== "number" || !isFinite(left)) return "";
+    return "Warming up (" + Math.max(1, Math.ceil(left / 60)) + " min left)";
+  }
+
   function formatSpokenDuration(seconds) {
     const whole = Math.max(0, Math.floor(Number(seconds) || 0));
     const hours = Math.floor(whole / 3600);
@@ -2142,6 +2152,7 @@
     boilerReading: boilerReading,
     warmingProgress: warmingProgress,
     warmingEtaSeconds: warmingEtaSeconds,
+    heatSoakLine: heatSoakLine,
     formatEta: formatEta,
     heroDetail: heroDetail,
     liveVerdict: liveVerdict,

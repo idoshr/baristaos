@@ -1094,6 +1094,15 @@
     white-space: nowrap;
   }
 
+  .soak-line {
+    margin: 8px 0 0;
+    font-size: 12.5px;
+    font-weight: 500;
+    line-height: 1.35;
+    color: var(--mute, var(--ink-faint));
+    font-variant-numeric: tabular-nums;
+  }
+
   .lamp {
     width: 8px;
     height: 8px;
@@ -2487,6 +2496,7 @@
         <div class="warm-track" aria-hidden="true"><i id="warm-fill"></i></div>
         <span class="warm-eta" id="warm-eta" hidden></span>
       </div>
+      <p class="soak-line" id="soak-line" hidden></p>
       <p class="last-shot-line" id="last-shot-line" hidden></p>
       <div class="bean-now" id="bean-now" hidden>
         <p class="bean-line" id="bean-line"></p>
@@ -2972,6 +2982,16 @@ function paintWarm(machine, boilerBar) {
   const progress = DashboardLogic.warmingProgress(boilerBar);
   document.getElementById('warm-fill').style.width = `${Math.round(progress * 100)}%`;
   document.getElementById('warm-eta').textContent = '';
+}
+
+function paintHeatSoak(soak) {
+  const line = document.getElementById('soak-line');
+  // An older cached script has no formatter: leave the line out.
+  const text = typeof DashboardLogic.heatSoakLine === 'function'
+    ? DashboardLogic.heatSoakLine(soak)
+    : '';
+  line.hidden = !text;
+  line.textContent = text;
 }
 
 // ---- sticky brew bar -----------------------------------------------------
@@ -4696,6 +4716,7 @@ function render(data, readAt) {
   machineState = data.machine;
   applyMachineChrome(data.machine_profile, data.globals);
   renderState(data.machine, data.pressure, data.shots && data.shots.recent);
+  paintHeatSoak(data.heat_soak);
   renderBeans(data.beans, !document.getElementById('shot').hidden);
   renderMeters(data.pressure);
   renderRecent(data.shots, readAt);
@@ -4773,6 +4794,7 @@ function paintOfflineChrome() {
     detailEl.hidden = false;
     document.getElementById('shot').hidden = true;
     document.getElementById('warm').hidden = true;
+    document.getElementById('soak-line').hidden = true;
     document.getElementById('calibration-hint').hidden = true;
     document.getElementById('brewbar').classList.remove('show');
   }

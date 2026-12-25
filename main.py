@@ -23,6 +23,7 @@ from baristaos.json_export import export_json
 from baristaos.machine_profile import DEFAULT_STATE_PATH as DEFAULT_MACHINE_PROFILE_PATH
 from baristaos.machine_profile import MachineProfileStore
 from baristaos.machine_state import MachineStateClassifier
+from baristaos.maintenance import Maintenance, limits_from_env, maintenance_path
 from baristaos.reference_shots import DEFAULT_STATE_PATH as DEFAULT_REFERENCE_PATH
 from baristaos.shot_history import DEFAULT_STATE_PATH as DEFAULT_SHOT_HISTORY_PATH
 from baristaos.shot_history import ShotHistory
@@ -320,7 +321,7 @@ def _check_dashboard_off_files(sim) -> None:
     """
     profile_path, tank_path, shot_path = _state_paths(sim)
     if storage_backend() == SQLITE:
-        own = _state_names(profile_path, tank_path) | _calibration_claims()
+        own = _machine_names(profile_path, tank_path) | _calibration_claims()
         _check_json_files(own, _database_path(sim), _json_files(sim))
         _check_database_file(own, _database_path(sim))
     else:
@@ -329,13 +330,15 @@ def _check_dashboard_off_files(sim) -> None:
             (
                 ("MACHINE_PROFILE_STATE", profile_path),
                 ("WATER_TANK_STATE", tank_path),
+                ("WATER_TANK_STATE", maintenance_path(tank_path)),
                 *_json_files(sim),
                 *_calibration_files(),
             ),
         )
         _check_saved_bag_file(sim)
         _check_open_databases(
-            _state_names(profile_path, tank_path, shot_path, _beans_path(sim))
+            _machine_names(profile_path, tank_path)
+            | _state_names(shot_path, _beans_path(sim))
         )
 
 
@@ -415,8 +418,9 @@ def build_web_server(sim=False):
     so two tank or shot-history writers never share a file. A second call
     with a different STORAGE_BACKEND, WEB_HOST, WEB_PORT, SHOT_HISTORY_MAX
     (read with JSON only), REFERENCE_SHOTS_STATE, BEAN_BAGS_STATE,
-    VISUALIZER_STATE, CHANNELING_* threshold or HEAT_SOAK_MINUTES raises ``ValueError`` rather
-    than quietly returning a server without them. So does a reference, bean
+    VISUALIZER_STATE, CHANNELING_* threshold, HEAT_SOAK_MINUTES,
+    BACKFLUSH_AFTER_* or DESCALE_AFTER_* raises ``ValueError`` rather than
+    quietly returning a server without them. So does a reference, bean
     bags or Visualizer file that shares a name with a state file, this
     server's or another open one's, counting the ``.bak`` each store keeps
     beside its file: a write to one would replace the other. With SQLite,
@@ -444,6 +448,7 @@ def build_web_server(sim=False):
     max_shots = _shot_history_max(backend)
     channeling = channeling_from_env()
     heat_soak_minutes = heat_soak_from_env()
+    limits = limits_from_env()
     profile_path, tank_path, shot_path = _state_paths(sim)
     reference_path = _reference_path(sim)
     beans_path = _beans_path(sim)
@@ -466,6 +471,7 @@ def build_web_server(sim=False):
             (
                 ("MACHINE_PROFILE_STATE", profile_path),
                 ("WATER_TANK_STATE", tank_path),
+                ("WATER_TANK_STATE", maintenance_path(tank_path)),
                 *_json_files(sim),
                 ("VISUALIZER_STATE", visualizer_path),
                 *_calibration_files(),
@@ -498,6 +504,7 @@ def build_web_server(sim=False):
             visualizer_file,
             channeling,
             heat_soak_minutes,
+            limits,
         )
         held = (
             _server_backend(cached),
@@ -509,39 +516,43 @@ def build_web_server(sim=False):
             _state_file(cached.visualizer.state_path),
             cached.shot_history.channeling,
             cached.heat_soak_minutes,
+            cached.maintenance.limits,
         )
         if wanted != held:
             raise ValueError(
                 "a dashboard on these state files is already open with "
                 "STORAGE_BACKEND, WEB_HOST, WEB_PORT, SHOT_HISTORY_MAX, "
                 "REFERENCE_SHOTS_STATE, BEAN_BAGS_STATE, VISUALIZER_STATE, "
-                f"CHANNELING_*, HEAT_SOAK_MINUTES = {held}, not {wanted}"
+                "CHANNELING_*, HEAT_SOAK_MINUTES, BACKFLUSH_AFTER_*, "
+                f"DESCALE_AFTER_* = {held}, not {wanted}"
             )
         return cached
     if db_path is not None:
         # The shot log, references and bags are one database. No profile,
         # tank or calibration file here, or in another open dashboard, may
         # be it, and none of them or the database may be a JSON file.
-        machine = _state_names(profile_path, tank_path) | _calibration_claims()
+        machine = _machine_names(profile_path, tank_path) | _calibration_claims()
         _check_json_files(machine, db_path, _json_files(sim))
         _check_database_file(machine, db_path)
         # The JSON files stay reserved: they are the way back.
-        own = _state_names(
-            profile_path, tank_path, shot_path, reference_path, beans_path
-        ) | _database_names(db_path)
+        own = (
+            _machine_names(profile_path, tank_path)
+            | _state_names(shot_path, reference_path, beans_path)
+            | _database_names(db_path)
+        )
     else:
         # One writer per file: no name the reference or bean bags store
         # writes is a name another store writes, here or in another open
         # dashboard.
         _check_dashboard_files(
-            _state_names(profile_path, tank_path, shot_path),
+            _machine_names(profile_path, tank_path) | _state_names(shot_path),
             (
                 ("REFERENCE_SHOTS_STATE", reference_path),
                 ("BEAN_BAGS_STATE", beans_path),
             ),
         )
-        own = _state_names(
-            profile_path, tank_path, shot_path, reference_path, beans_path
+        own = _machine_names(profile_path, tank_path) | _state_names(
+            shot_path, reference_path, beans_path
         )
         _check_open_databases(own)
     # Remove deletes the Visualizer file, so it is never a store's file or
@@ -573,6 +584,8 @@ def build_web_server(sim=False):
             state_path=tank_path,
         )
         cleanup.callback(tank.close)
+        maintenance = Maintenance(maintenance_path(tank_path), limits)
+        cleanup.callback(maintenance.close)
         server = StatusServer(
             host=host,
             port=port,
@@ -581,6 +594,7 @@ def build_web_server(sim=False):
             stores=stores,
             visualizer=VisualizerSettings(state_path=visualizer_path),
             heat_soak_minutes=heat_soak_minutes,
+            maintenance=maintenance,
         )
         cleanup.pop_all()
     _web_servers[key] = server
@@ -753,11 +767,17 @@ def _state_names(*paths: Optional[str]) -> FrozenSet[str]:
     return frozenset(names)
 
 
+def _machine_names(profile_path, tank_path) -> FrozenSet[str]:
+    """Every name the profile, the tank and the maintenance counters write."""
+    return _state_names(profile_path, tank_path, maintenance_path(tank_path))
+
+
 def _server_names(server: StatusServer) -> FrozenSet[str]:
     """Every name an open dashboard's stores write, its database included."""
     names = _state_names(
         server.profiles.state_path,
         server.tank.state_path,
+        server.maintenance.state_path,
         server.shot_history.state_path,
         *(getattr(server, attribute).state_path for attribute, _ in _DASHBOARD_STORES),
     )
@@ -1071,6 +1091,7 @@ def export_json_files(sim, out=None) -> int:
             others=(
                 ("MACHINE_PROFILE_STATE", _state_paths(sim)[0]),
                 ("WATER_TANK_STATE", _state_paths(sim)[1]),
+                ("WATER_TANK_STATE", maintenance_path(_state_paths(sim)[1]) or ""),
                 ("VISUALIZER_STATE", _visualizer_path(sim)),
                 # As the settings name them: calibration_path() would move
                 # a legacy folder.
@@ -1194,6 +1215,8 @@ def main(argv=None):
                     state_path=tank_path,
                 )
                 cleanup.callback(tank.close)
+                maintenance = Maintenance(maintenance_path(tank_path))
+                cleanup.callback(maintenance.close)
                 backend = storage_backend()
                 # Linked to the saved bag, with the references only read.
                 history = open_headless_log(
@@ -1210,6 +1233,7 @@ def main(argv=None):
                 profiles.apply(tank)
             else:
                 tank = serve.tank
+                maintenance = serve.maintenance
                 history = serve.shot_history
                 classifier = serve.classifier
             se = BaristaOS(
@@ -1221,6 +1245,7 @@ def main(argv=None):
                 tank=tank,
                 shot_history=history,
                 classifier=classifier,
+                maintenance=maintenance,
             )
             cleanup.pop_all()
         se.run()

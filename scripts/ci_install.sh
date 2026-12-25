@@ -134,6 +134,8 @@ printf 'keep-note-\x02\n' | sudo -u keily tee /home/keily/.baristaos/shots/note.
 printf 'keep-refs-\x03\n' | sudo -u keily tee /home/keily/.baristaos/reference_shots.json >/dev/null
 printf 'keep-beans-\x04\n' | sudo -u keily tee /home/keily/.baristaos/beans.json >/dev/null
 printf 'keep-beans-bak-\x05\n' | sudo -u keily tee /home/keily/.baristaos/beans.json.bak >/dev/null
+# Shots and water since the last backflush and descale.
+printf 'keep-maintenance-\x11\n' | sudo -u keily tee /home/keily/.baristaos/water_tank_maintenance.json >/dev/null
 # The Visualizer account. baristaos/visualizer.py writes it with mode 0600.
 printf 'keep-visualizer-\x06\n' | sudo -u keily tee /home/keily/.baristaos/visualizer.json >/dev/null
 sudo -u keily chmod 0600 /home/keily/.baristaos/visualizer.json
@@ -201,6 +203,7 @@ hash_files() {
     /home/keily/.baristaos/beans.json \
     /home/keily/.baristaos/beans.json.bak \
     /home/keily/.baristaos/visualizer.json \
+    /home/keily/.baristaos/water_tank_maintenance.json \
     /home/keily/.baristaos/shot_history.json.bak \
     /home/keily/.baristaos/reference_shots.json.bak \
     /home/keily/.baristaos/baristaos.db \
@@ -251,6 +254,7 @@ expect_content "${after_reinstall}" /home/keily/.baristaos/beans.json 'keep-bean
 expect_content "${after_reinstall}" /home/keily/.baristaos/beans.json.bak 'keep-beans-bak-\x05\n'
 expect_content "${after_reinstall}" /home/keily/.baristaos/visualizer.json 'keep-visualizer-\x06\n'
 expect_stat "${after_reinstall}" /home/keily/.baristaos/visualizer.json mode 600
+expect_content "${after_reinstall}" /home/keily/.baristaos/water_tank_maintenance.json 'keep-maintenance-\x11\n'
 expect_stat "${after_reinstall}" /home/keily/.baristaos/visualizer.json owner keily
 expect_content "${after_reinstall}" /home/keily/.baristaos/shot_history.json.bak 'keep-shots-bak-\x07\n'
 expect_content "${after_reinstall}" /home/keily/.baristaos/reference_shots.json.bak 'keep-refs-bak-\x08\n'

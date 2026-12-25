@@ -749,6 +749,7 @@
       flex-direction: column;
       min-height: 0;
     }
+    #care-card { flex: 0 0 auto; }
     #tank-room { display: flex; flex-direction: column; gap: 8px; flex: 0 0 auto; }
     #pulls-card {
       flex: 1 1 auto;
@@ -1438,6 +1439,26 @@
 
   button.reset.armed { background: var(--ink); color: var(--card); }
   button.reset:focus-visible { outline: 2px solid var(--ink-soft); outline-offset: 2px; }
+
+  /* Maintenance reminders. In the page only while one is due. */
+  .care-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    margin-top: 8px;
+  }
+  .care-row[hidden] { display: none; }
+  .care-text { min-width: 0; }
+  .care-title { font-size: 16px; font-weight: 700; line-height: 1.3; }
+  .care-detail {
+    margin-top: 2px;
+    font-size: 13px;
+    line-height: 1.35;
+    color: var(--mute, var(--ink-faint));
+    font-variant-numeric: tabular-nums;
+  }
+  .care-row .reset { flex: 0 0 auto; }
 
   /* Tank and room share a row. The tank leads with shots left. */
   .pair {
@@ -2400,6 +2421,7 @@
   body.glance #pulls-card,
   body.glance #history-card,
   body.glance #flow-card,
+  body.glance #care-card,
   body.glance #tank-card,
   body.glance #other-card,
   body.glance #skeletons,
@@ -2573,6 +2595,24 @@
   </div>
 
   <div class="desk-col" id="desk-side">
+  <div class="card" id="care-card" role="status" hidden>
+      <div class="pair-label">Maintenance</div>
+      <div class="care-row" id="care-backflush" hidden>
+        <div class="care-text">
+          <div class="care-title" id="care-backflush-title"></div>
+          <div class="care-detail" id="care-backflush-detail"></div>
+        </div>
+        <button class="reset" id="care-backflush-done" type="button" aria-label="Done, backflush" aria-disabled="true">Done</button>
+      </div>
+      <div class="care-row" id="care-descale" hidden>
+        <div class="care-text">
+          <div class="care-title" id="care-descale-title"></div>
+          <div class="care-detail" id="care-descale-detail"></div>
+        </div>
+        <button class="reset" id="care-descale-done" type="button" aria-label="Done, descale" aria-disabled="true">Done</button>
+      </div>
+  </div>
+
   <div class="pair" id="tank-room">
     <div class="card" id="tank-card" hidden>
       <div class="pair-label">Water tank</div>
@@ -4730,6 +4770,7 @@ function render(data, readAt) {
   const tankCard = document.getElementById('tank-card');
   tankCard.hidden = !DashboardLogic.sensorCardVisible(true, !!data.tank);
   if (data.tank) renderTank(data.tank);
+  renderCare(data.maintenance);
 
   renderRoom(data.other || []);
 
@@ -4752,6 +4793,10 @@ function syncTankControl() {
   resetButton.setAttribute('aria-disabled', allowed ? 'false' : 'true');
   document.getElementById('tank-offline-hint').hidden = allowed;
   if (!allowed && resetButton.classList.contains('armed')) disarmReset();
+  CARE_KINDS.forEach(kind => {
+    careDone(kind).setAttribute('aria-disabled', allowed ? 'false' : 'true');
+    if (!allowed) armCare(kind, false);
+  });
 }
 
 // Pill, banner, skeletons and the stale tags. Called the moment the
@@ -4883,6 +4928,82 @@ function disarmReset() {
   resetButton.classList.remove('armed');
   applyRefill(tankIsEmpty);
 }
+
+// ---- maintenance ---------------------------------------------------------
+// The same two taps as the tank: a stray tap must not wipe a count.
+
+const CARE_KINDS = ['backflush', 'descale'];
+const careTimers = {};
+
+function careDone(kind) {
+  return document.getElementById(`care-${kind}-done`);
+}
+
+function armCare(kind, armed) {
+  const button = careDone(kind);
+  clearTimeout(careTimers[kind]);
+  if (armed) careTimers[kind] = setTimeout(() => armCare(kind, false), 5000);
+  if (button.classList.contains('armed') === armed) return;
+  const spec = DashboardLogic.careButton(kind, armed);
+  button.classList.toggle('armed', armed);
+  button.textContent = spec.text;
+  button.setAttribute('aria-label', spec.name);
+}
+
+function renderCare(maintenance) {
+  // An older cached script has no formatter: leave the card out.
+  if (typeof DashboardLogic.careReminder !== 'function') return;
+  let due = false;
+  CARE_KINDS.forEach(kind => {
+    const view = DashboardLogic.careReminder(
+      kind, maintenance && maintenance[kind], Date.now()
+    );
+    document.getElementById(`care-${kind}`).hidden = !view;
+    if (!view) {
+      armCare(kind, false);
+      return;
+    }
+    due = true;
+    setText(`care-${kind}-title`, view.title);
+    setText(`care-${kind}-detail`, view.detail);
+  });
+  document.getElementById('care-card').hidden = !due;
+}
+
+// Written only when it changed, so a poll a second is not announced.
+function setText(id, text) {
+  const el = document.getElementById(id);
+  if (el.textContent !== text) el.textContent = text;
+}
+
+async function finishCare(kind) {
+  if (!DashboardLogic.tankPostAllowed(connected)) return;
+  if (!careDone(kind).classList.contains('armed')) {
+    armCare(kind, true);
+    if (navigator.vibrate) navigator.vibrate(10);
+    return;
+  }
+  armCare(kind, false);
+  let status = null;
+  try {
+    const res = await fetch(`/api/maintenance/${kind}/reset`, {
+      method: 'POST',
+      headers: { 'X-Espresso-Dashboard': '1' },
+    });
+    status = res.status;
+    if (res.ok) {
+      renderCare((await res.json()).maintenance);
+      return;
+    }
+  } catch (err) {
+    // The toast says so.
+  }
+  showToast(DashboardLogic.careFailureToast(status));
+}
+
+CARE_KINDS.forEach(kind => {
+  careDone(kind).addEventListener('click', () => finishCare(kind));
+});
 
 const refillNow = document.getElementById('refill-now');
 refillNow.addEventListener('click', async () => {

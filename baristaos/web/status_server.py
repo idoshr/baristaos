@@ -1,4 +1,5 @@
 """Small Flask web dashboard exposing live machine status over the local network."""
+
 import ipaddress
 import math
 import mimetypes
@@ -17,6 +18,8 @@ from baristaos.heat_soak import DEFAULT_MINUTES as DEFAULT_HEAT_SOAK_MINUTES
 from baristaos.heat_soak import heat_soak_block
 from baristaos.machine_profile import MachineProfileStore, ProfileError, global_settings
 from baristaos.machine_state import MachineStateClassifier
+from baristaos.maintenance import KINDS as MAINTENANCE_KINDS
+from baristaos.maintenance import Maintenance, MaintenanceSaveError
 from baristaos.reference_shots import ReferenceSaveError, ReferenceShots
 from baristaos.shot_history import (
     ShotHistory,
@@ -119,6 +122,7 @@ class StatusServer:
         visualizer_client: Optional[VisualizerClient] = None,
         stores: Optional[Stores] = None,
         heat_soak_minutes: float = DEFAULT_HEAT_SOAK_MINUTES,
+        maintenance: Optional[Maintenance] = None,
     ):
         """
         Initialize the status server.
@@ -149,11 +153,14 @@ class StatusServer:
                 interface, as ``storage.open_stores`` opens them. Give it
                 or the three stores above, not both.
             heat_soak_minutes: Target of the heat-soak timer. 0 turns it off.
+            maintenance: Shots and water since the last backflush and
+                descale. Omitted, they are kept in memory with no limits.
         """
         self.host = host
         self.port = port
         self.window_seconds = window_seconds
         self.heat_soak_minutes = heat_soak_minutes
+        self.maintenance = maintenance if maintenance is not None else Maintenance()
         self.profiles = (
             profiles if profiles is not None else MachineProfileStore(state_path=None)
         )
@@ -399,6 +406,12 @@ class StatusServer:
 
         self.app.add_url_rule(
             "/api/tank/reset", "reset_tank", self._reset_tank, methods=["POST"]
+        )
+        self.app.add_url_rule(
+            "/api/maintenance/<kind>/reset",
+            "reset_maintenance",
+            self._reset_maintenance,
+            methods=["POST"],
         )
 
         self.app.add_url_rule(
@@ -810,7 +823,9 @@ class StatusServer:
         be ahead of this tick's tank reading. The tank gets that count
         first, so the discount is not clamped to an older figure.
         """
-        return self.tank.discount_at_total(ml, flow_total_ml(self._flow_sensors))
+        total_ml = flow_total_ml(self._flow_sensors)
+        self.maintenance.discount_at_total(ml, total_ml)
+        return self.tank.discount_at_total(ml, total_ml)
 
     def _close_open_pull(self) -> None:
         """Settle an open pull before a refill zeros its tank period.
@@ -848,6 +863,23 @@ class StatusServer:
             return jsonify({"error": "refill not saved"}), 503
         return jsonify(self.tank.snapshot())
 
+    def _reset_maintenance(self, kind):
+        """The reminder's Done button: count from zero since this care.
+
+        The header check is the one in ``_reset_tank``. A shot that is still
+        running is counted after the reset, when it is saved.
+        """
+        if request.headers.get("X-Espresso-Dashboard") != "1":
+            return jsonify({"error": "missing dashboard header"}), 403
+        if kind not in MAINTENANCE_KINDS:
+            return jsonify({"error": "unknown maintenance"}), 404
+        try:
+            self.maintenance.reset(kind)
+        except MaintenanceSaveError as error:
+            print(error)
+            return jsonify({"error": "reset not saved"}), 503
+        return jsonify({"maintenance": self.maintenance.snapshot() or {}})
+
     def _confirm_machine_refill(self):
         """The user filled the tank. Zero used water and clear the flag.
 
@@ -881,16 +913,17 @@ class StatusServer:
         return bool(getattr(self.classifier, "shot_is_open", False))
 
     def _on_shot_closed(self, saved: bool) -> None:
-        """Apply a deferred switch once the open pull closes.
+        """Count a saved shot, and apply a deferred switch once the pull closes.
 
         ``saved`` is true when the pull was committed to the shot log. A
         discarded pull is not saved; the switch still applies then, because
         there is no save left to wait for.
         """
+        if saved:
+            self.maintenance.add_shot()
         if not self.profiles.has_pending():
             return
-        # ``saved`` is recorded by the caller. Both outcomes close the pull.
-        _ = saved
+        # Both outcomes close the pull.
         self.profiles.activate_pending()
         self.profiles.apply(self.tank)
 
@@ -913,6 +946,7 @@ class StatusServer:
             # discounted from usage that already includes its water.
             if readings["tank_ml"] is not None:
                 self.tank.update(readings["tank_ml"])
+                self.maintenance.update(readings["tank_ml"])
                 self._flow_sensors = [
                     sensor
                     for sensor in sensors
@@ -987,6 +1021,9 @@ class StatusServer:
         snapshot["tank"] = mark_unreliable_volume(
             self.tank.snapshot(), snapshot["machine"].get("today")
         )
+        maintenance = self.maintenance.snapshot()
+        if maintenance is not None:
+            snapshot["maintenance"] = maintenance
         snapshot["machine_profile"] = self.profiles.public()
         snapshot["globals"] = global_settings()
         # In memory, same as the machine and tank blocks. The curves are

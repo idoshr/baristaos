@@ -1,0 +1,428 @@
+"""Maintenance counters: backflush and descale reminders (#28)."""
+
+import io
+import json
+import os
+import tempfile
+import threading
+import unittest
+from contextlib import redirect_stdout
+from unittest import mock
+
+import jsonschema
+
+from baristaos import maintenance as module
+from baristaos.app import BaristaOS
+from baristaos.machine_state import MachineStateClassifier
+from baristaos.maintenance import (
+    KINDS,
+    Limit,
+    Maintenance,
+    MaintenanceSaveError,
+    limits_from_env,
+    maintenance_path,
+)
+from baristaos.shot_history import ShotHistory
+from baristaos.sim.machine import SimulatedMachine, reference_program
+from baristaos.sim.session import build_sim_app, drive, virtual_clock
+from baristaos.test.test_contracts import _component, _response_schema
+from baristaos.water_tank import WaterTank
+from baristaos.web.status_server import StatusServer
+
+HEADER = {"X-Espresso-Dashboard": "1"}
+ALWAYS = {kind: Limit(shots=1000) for kind in KINDS}
+VARIABLES = (
+    "BACKFLUSH_AFTER_SHOTS",
+    "BACKFLUSH_AFTER_LITERS",
+    "DESCALE_AFTER_SHOTS",
+    "DESCALE_AFTER_LITERS",
+)
+
+
+class TestLimitsFromEnv(unittest.TestCase):
+    def _parse(self, **env):
+        out = io.StringIO()
+        with redirect_stdout(out):
+            limits = limits_from_env(env)
+        return limits, out.getvalue()
+
+    def test_unset_blank_and_zero_are_off_quietly(self):
+        off = {"backflush": Limit(), "descale": Limit()}
+        for env in ({}, dict.fromkeys(VARIABLES, " "), dict.fromkeys(VARIABLES, "0")):
+            with self.subTest(env=env):
+                self.assertEqual(self._parse(**env), (off, ""))
+        self.assertFalse(off["backflush"].enabled)
+
+    def test_each_variable_sets_its_own_limit(self):
+        limits, printed = self._parse(
+            BACKFLUSH_AFTER_SHOTS=" 100 ",
+            BACKFLUSH_AFTER_LITERS="7.5",
+            DESCALE_AFTER_LITERS="60",
+        )
+        self.assertEqual(limits["backflush"], Limit(100, 7500.0))
+        self.assertEqual(limits["descale"], Limit(0, 60000.0))
+        self.assertEqual(printed, "")
+
+    def test_a_bad_value_warns_once_and_is_off(self):
+        for name in VARIABLES:
+            values = ["often", "-1", "nan", "inf", "1e308"]
+            if name.endswith("SHOTS"):
+                values.append("2.5")
+            for value in values:
+                with self.subTest(name=name, value=value):
+                    limits, printed = self._parse(**{name: value})
+                    self.assertFalse(any(limit.enabled for limit in limits.values()))
+                    self.assertEqual(printed.count("WARNING"), 1)
+                    self.assertIn(f"{name}='{value}'", printed)
+
+
+class TestCounting(unittest.TestCase):
+    def test_water_follows_the_lifetime_total(self):
+        care = Maintenance(limits=ALWAYS)
+        for total in (100.0, 100.0, 250.0, float("nan")):
+            care.update(total)
+        self.assertEqual(care.snapshot()["descale"]["ml"], 250.0)
+        # The meter started over: all it reports is new water.
+        care.update(30.0)
+        self.assertEqual(care.snapshot()["descale"]["ml"], 280.0)
+
+    def test_a_reset_zeroes_only_its_own_counter(self):
+        care = Maintenance(limits=ALWAYS)
+        care.update(500.0)
+        care.add_shot()
+        care.reset("backflush")
+        care.update(520.0)
+        care.add_shot()
+        block = care.snapshot()
+        self.assertEqual(
+            (block["backflush"]["shots"], block["backflush"]["ml"]), (1, 20)
+        )
+        self.assertEqual((block["descale"]["shots"], block["descale"]["ml"]), (2, 520))
+        self.assertIsNotNone(block["backflush"]["last_reset"])
+        self.assertIsNone(block["descale"]["last_reset"])
+        with self.assertRaises(ValueError):
+            care.reset("grinder")
+
+    def test_due_at_either_limit(self):
+        limits = {"backflush": Limit(2, 100.0), "descale": Limit(0, 100.0)}
+        care = Maintenance(limits=limits)
+        care.update(99.0)
+        care.add_shot()
+        block = care.snapshot()
+        self.assertFalse(block["backflush"]["due"] or block["descale"]["due"])
+        care.add_shot()
+        block = care.snapshot()
+        self.assertTrue(block["backflush"]["due"])
+        self.assertFalse(block["descale"]["due"])
+        care.update(100.0)
+        self.assertTrue(care.snapshot()["descale"]["due"])
+
+    def test_only_a_kind_with_a_limit_is_served(self):
+        care = Maintenance()
+        care.add_shot()
+        self.assertIsNone(care.snapshot())
+        care = Maintenance(limits={"descale": Limit(ml=1.0)})
+        self.assertEqual(list(care.snapshot()), ["descale"])
+
+    def test_a_suspect_volume_is_taken_back_out(self):
+        care = Maintenance(limits=ALWAYS)
+        care.update(100.0)
+        # The shot was measured ahead of the last tick.
+        care.discount_at_total(900.0, 1000.0)
+        self.assertEqual(care.snapshot()["backflush"]["ml"], 100.0)
+        care.reset("backflush")
+        care.discount_at_total(50.0, None)
+        block = care.snapshot()
+        self.assertEqual(block["backflush"]["ml"], 0.0)
+        self.assertEqual(block["descale"]["ml"], 50.0)
+
+    def test_no_stamp_while_the_clock_is_not_set(self):
+        care = Maintenance(limits=ALWAYS)
+        with mock.patch.object(module, "clock_is_synced", return_value=False):
+            care.reset("descale")
+        self.assertIsNone(care.snapshot()["descale"]["last_reset"])
+
+
+class TestFile(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.path = os.path.join(folder.name, "water_tank_maintenance.json")
+
+    def _open(self, **kwargs):
+        care = Maintenance(self.path, ALWAYS, **kwargs)
+        self.addCleanup(care.close)
+        return care
+
+    def _disk(self):
+        with open(self.path, encoding="utf-8") as handle:
+            return json.load(handle)
+
+    def test_the_path_is_named_after_the_tank_file(self):
+        self.assertEqual(
+            maintenance_path("~/.baristaos/water_tank.json"),
+            "~/.baristaos/water_tank_maintenance.json",
+        )
+        self.assertIsNone(maintenance_path(None))
+
+    def test_counts_and_reset_time_survive_a_restart(self):
+        care = self._open()
+        self.assertFalse(os.path.exists(self.path))
+        care.update(400.0)
+        care.add_shot()
+        care.reset("backflush")
+        care.update(440.0)
+        care.close()
+        before = care.snapshot()
+        again = self._open()
+        self.assertEqual(again.snapshot(), before)
+        # The meter starts at zero with the new process.
+        again.update(10.0)
+        self.assertEqual(again.snapshot()["descale"]["ml"], 450.0)
+
+    def test_a_shot_is_written_without_waiting_for_the_interval(self):
+        care = self._open(save_interval=3600)
+        written = threading.Event()
+        write = care._write
+
+        def wrapped(counts):
+            write(counts)
+            written.set()
+
+        care._write = wrapped
+        care.update(36.0)
+        self.assertIsNone(care._writer)
+        care.add_shot()
+        self.assertTrue(written.wait(5))
+        self.assertEqual(self._disk()["descale"]["shots"], 1)
+
+    def test_a_stalled_write_does_not_hold_the_render_loop(self):
+        care = self._open(save_interval=0)
+        started, release = threading.Event(), threading.Event()
+        self.addCleanup(release.set)
+
+        def stall(*_args, **_kwargs):
+            started.set()
+            release.wait(10)
+
+        with mock.patch.object(module, "atomic_write_json", stall):
+            care.add_shot()
+            self.assertTrue(started.wait(5))
+            care.update(50.0)
+            care.add_shot()
+            self.assertEqual(care.snapshot()["backflush"]["shots"], 2)
+            with self.assertRaises(TimeoutError):
+                care.close(timeout=0.05)
+            release.set()
+            care.close()
+
+    def test_a_failed_reset_keeps_the_counter_and_the_file(self):
+        care = self._open()
+        care.update(400.0)
+        care.add_shot()
+        care.close()
+        before = care.snapshot()
+        with mock.patch.object(
+            module, "atomic_write_json", side_effect=OSError("full")
+        ):
+            with self.assertRaises(MaintenanceSaveError):
+                care.reset("backflush")
+        self.assertEqual(care.snapshot(), before)
+        self.assertEqual(self._disk()["backflush"]["shots"], 1)
+        care.reset("backflush")
+        self.assertEqual(self._disk()["backflush"]["shots"], 0)
+
+    def test_what_comes_in_during_a_reset_is_kept(self):
+        care = self._open(save_interval=3600)
+        care.update(400.0)
+        write = module.atomic_write_json
+
+        def pour(path, payload):
+            care.update(425.0)
+            write(path, payload)
+
+        with mock.patch.object(module, "atomic_write_json", pour):
+            care.reset("backflush")
+        self.assertEqual(care.snapshot()["backflush"]["ml"], 25.0)
+        care.close()
+        self.assertEqual(self._disk()["backflush"]["ml"], 25.0)
+
+    def test_a_failed_write_is_tried_again(self):
+        care = self._open(save_interval=0)
+        out = io.StringIO()
+        with (
+            redirect_stdout(out),
+            mock.patch.object(module, "atomic_write_json", side_effect=OSError("full")),
+        ):
+            care.add_shot()
+            care.close()
+        self.assertIn("Could not save maintenance", out.getvalue())
+        # The same total: no new water, only the write that is still owed.
+        care.update(0.0)
+        care.close()
+        self.assertEqual(self._disk()["backflush"]["shots"], 1)
+
+    def test_a_bad_file_is_kept_aside_and_the_backup_used(self):
+        good = {"descale": {"shots": 7, "ml": 900.0, "last_reset": None}}
+        bad = (
+            [],
+            {"descale": 3},
+            {"descale": {"shots": -1}},
+            {"descale": {"shots": True}},
+            {"descale": {"ml": "lots"}},
+            {"descale": {"ml": float("nan")}},
+            {"descale": {"last_reset": "yesterday"}},
+            {"descale": {"last_reset": 5}},
+        )
+        for payload in bad:
+            with self.subTest(payload=payload):
+                with open(self.path, "w", encoding="utf-8") as handle:
+                    json.dump(payload, handle)
+                with open(self.path + ".bak", "w", encoding="utf-8") as handle:
+                    json.dump(good, handle)
+                with redirect_stdout(io.StringIO()):
+                    care = self._open()
+                self.assertEqual(care.snapshot()["descale"]["shots"], 7)
+                self.assertEqual(care.snapshot()["backflush"]["shots"], 0)
+                self.assertFalse(os.path.exists(self.path))
+                # Nothing changed since, but the main file is written again.
+                care.close()
+                self.assertEqual(self._disk()["descale"]["shots"], 7)
+
+
+class TestRoutes(unittest.TestCase):
+    def _client(self, **kwargs):
+        server = StatusServer(
+            tank=WaterTank(state_path=None),
+            shot_history=ShotHistory(state_path=None),
+            **kwargs,
+        )
+        return server, server.app.test_client()
+
+    def test_no_limit_leaves_the_status_as_it_was(self):
+        server, client = self._client()
+        server.maintenance.add_shot()
+        self.assertNotIn("maintenance", client.get("/api/status").get_json())
+        reset = client.post("/api/maintenance/descale/reset", headers=HEADER)
+        self.assertEqual(reset.get_json(), {"maintenance": {}})
+
+    def test_the_status_block_and_the_reset(self):
+        care = Maintenance(limits={"backflush": Limit(shots=1)})
+        _, client = self._client(maintenance=care)
+        care.add_shot()
+        status = client.get("/api/status").get_json()
+        jsonschema.validate(status, _response_schema("/api/status"))
+        self.assertTrue(status["maintenance"]["backflush"]["due"])
+        response = client.post("/api/maintenance/backflush/reset", headers=HEADER)
+        self.assertEqual(response.status_code, 200)
+        block = response.get_json()["maintenance"]
+        jsonschema.validate(block, _component("Maintenance"))
+        self.assertEqual(block["backflush"]["shots"], 0)
+        self.assertFalse(block["backflush"]["due"])
+
+    def test_a_reset_needs_the_dashboard_header(self):
+        care = Maintenance(limits=ALWAYS)
+        _, client = self._client(maintenance=care)
+        care.add_shot()
+        for headers in ({}, {"X-Espresso-Dashboard": "0"}):
+            for kind in KINDS:
+                response = client.post(
+                    f"/api/maintenance/{kind}/reset", headers=headers
+                )
+                self.assertEqual(response.status_code, 403)
+        self.assertEqual(care.snapshot()["backflush"]["shots"], 1)
+
+    def test_an_unknown_kind_and_a_failed_save(self):
+        care = Maintenance(limits=ALWAYS)
+        _, client = self._client(maintenance=care)
+        missing = client.post("/api/maintenance/grinder/reset", headers=HEADER)
+        self.assertEqual(missing.status_code, 404)
+        with mock.patch.object(care, "_write", side_effect=OSError("full")):
+            with redirect_stdout(io.StringIO()):
+                failed = client.post("/api/maintenance/descale/reset", headers=HEADER)
+        self.assertEqual(failed.status_code, 503)
+
+
+class TestMachineFeed(unittest.TestCase):
+    def test_saved_shots_count_and_a_flush_adds_only_water(self):
+        machine = SimulatedMachine(seed=59, segments=reference_program(), loop=False)
+        with virtual_clock() as clock:
+            app = build_sim_app(machine=machine)
+            app.maintenance.limits = ALWAYS
+            drive(app, clock, machine.duration)
+        saved = app.shot_history.list_payload()
+        block = app.maintenance.snapshot()["backflush"]
+        # Three shots and a flush: see reference_program.
+        self.assertEqual(saved["count"], 3)
+        self.assertEqual(block["shots"], 3)
+        self.assertGreater(block["ml"], sum(s["ml"] for s in saved["shots"]) + 5)
+        self.assertAlmostEqual(block["ml"], app.tank.used_ml, delta=1)
+
+    def _headless(self, **kwargs):
+        return BaristaOS(analog_devices=[], digital_sensors=[], **kwargs)
+
+    def test_headless_counts_and_saves_too(self):
+        history = ShotHistory(state_path=None)
+        classifier = MachineStateClassifier(shot_history=history)
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, "care.json")
+            app = self._headless(
+                shot_history=history,
+                classifier=classifier,
+                maintenance=Maintenance(path),
+            )
+            classifier.on_shot_closed(False)
+            classifier.on_shot_closed(True)
+            app.maintenance.update(80.0)
+            classifier.on_suspect_shot(30.0)
+            app.shutdown()
+            with open(path, encoding="utf-8") as handle:
+                saved = json.load(handle)["descale"]
+        self.assertEqual((saved["shots"], saved["ml"]), (1, 50.0))
+
+
+class TestMainWiring(unittest.TestCase):
+    def _run(self, script, **env):
+        from baristaos.test.test_main_import import _NO_SENSORS, TestMainImport
+
+        runner = TestMainImport("test_import_with_web_enabled_creates_no_state")
+        runner.setUp()
+        try:
+            return runner._run(_NO_SENSORS + script, **env).stdout
+        finally:
+            runner.doCleanups()
+
+    def test_main_passes_the_limits_and_the_file(self):
+        printed = self._run(
+            "\n_, _, _, serve, _ = main.build_from_env(sim=False)\n"
+            "care = serve.maintenance\n"
+            'print("SHOTS", care.limits["backflush"].shots)\n'
+            'print("ML", care.limits["descale"].ml)\n'
+            'print("FILE", care.state_path)\n',
+            BACKFLUSH_AFTER_SHOTS="often",
+            DESCALE_AFTER_LITERS="50",
+        )
+        self.assertIn("SHOTS 0\n", printed)
+        self.assertIn("ML 50000.0\n", printed)
+        self.assertIn("/.baristaos/water_tank_maintenance.json\n", printed)
+        self.assertEqual(printed.count("WARNING: BACKFLUSH_AFTER_SHOTS="), 1)
+
+    def test_no_other_store_may_use_the_file(self):
+        script = (
+            "\ntry:\n"
+            "    main.build_web_server()\n"
+            "except ValueError as error:\n"
+            '    print("REFUSED", error)\n'
+        )
+        path = "~/.baristaos/water_tank_maintenance.json"
+        for env in (
+            {"VISUALIZER_STATE": path},
+            {"BEAN_BAGS_STATE": path},
+            {"BEAN_BAGS_STATE": path, "STORAGE_BACKEND": "json"},
+        ):
+            with self.subTest(env=env):
+                self.assertIn("REFUSED", self._run(script, **env))
+
+
+if __name__ == "__main__":
+    unittest.main()

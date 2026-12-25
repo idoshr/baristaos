@@ -453,6 +453,11 @@ write_env_file() {
 # HA_TOKEN=
 # Minutes until the group counts as heat-soaked. 0 turns the timer off.
 # HEAT_SOAK_MINUTES=25
+# Maintenance reminders: shots or litres until one is due. 0 is off.
+# BACKFLUSH_AFTER_SHOTS=0
+# BACKFLUSH_AFTER_LITERS=0
+# DESCALE_AFTER_SHOTS=0
+# DESCALE_AFTER_LITERS=0
 EOF
   chmod 0600 "${ENV_PATH}"
   log "Wrote ${ENV_PATH} (mode 0600). An existing file is never replaced."

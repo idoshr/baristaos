@@ -105,6 +105,52 @@ class TestHeatSoakLine:
         assert "getElementById('soak-line').hidden = true;" in offline
 
 
+class TestMaintenanceReminder:
+    NOW = "new Date(2026, 11, 25).getTime()"
+
+    def _view(self, kind, **care):
+        care = {
+            "shots": 101,
+            "ml": 5120.4,
+            "limit_shots": 100,
+            "limit_ml": None,
+            "last_reset": "2026-10-02T09:14:00-04:00",
+            "due": True,
+            **care,
+        }
+        return call(f'logic.careReminder("{kind}", {json.dumps(care)}, {self.NOW})')
+
+    def test_names_the_care_and_what_was_used(self):
+        assert self._view("backflush") == {
+            "title": "Time to backflush",
+            "detail": "101 shots since the last backflush, Oct 2",
+        }
+        assert self._view("descale", limit_shots=None, limit_ml=5000)["detail"] == (
+            "5.1 L since the last descale, Oct 2"
+        )
+        both = self._view("descale", shots=1, limit_ml=5000, last_reset=None)
+        assert both["title"] == "Time to descale"
+        assert both["detail"] == "1 shot and 5.1 L since the count started"
+
+    def test_nothing_until_it_is_due(self):
+        assert self._view("backflush", due=False) is None
+        assert call('logic.careReminder("backflush", undefined, 0)') is None
+
+    def test_done_asks_for_a_second_tap(self):
+        assert call('logic.careButton("descale", false)') == {
+            "text": "Done",
+            "name": "Done, descale",
+        }
+        assert call('logic.careButton("descale", true)') == {
+            "text": "Tap to confirm",
+            "name": "Tap to confirm, descale",
+        }
+
+    def test_the_failure_toast_blames_the_right_thing(self):
+        assert "Wi-Fi" in call("logic.careFailureToast(null)")
+        assert "Wi-Fi" not in call("logic.careFailureToast(503)")
+
+
 class TestOfflineRules:
     def test_banner_appears_only_after_three_misses(self):
         hidden = call("logic.offlineBanner(false, 2, null, 0)")

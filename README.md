@@ -903,6 +903,8 @@ a timer. No sensor reads the group's temperature.
   restart it.
 - `off` is read from the pressure, so a machine switched off and on again
   before its boiler has cooled down keeps its count.
+- The reverse can happen early in the warm-up: venting the group while the
+  boiler is still below 0.15 bar can read as `off`, and the count restarts.
 - If BaristaOS starts while the machine is already on, the count starts
   then: it cannot know how long the machine had been on.
 - It needs the boiler sensor. Without one, off cannot be told from ready,

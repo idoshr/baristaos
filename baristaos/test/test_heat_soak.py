@@ -156,6 +156,33 @@ class TestStatusBlock(_Clocked):
         self.assertTrue(soak["ready"])
         self.assertEqual(soak["remaining_seconds"], 0)
 
+    def test_a_machine_coming_on_mid_request_never_pairs_off_with_a_timer(self):
+        server = self._server()
+        self.hold(0.0, 0.0)
+        lock = self.classifier._lock
+        test = self
+
+        class ComesOnAfterFirstRead:
+            """The render loop wins the lock as soon as the request lets go."""
+
+            reads = 0
+
+            def __enter__(self):
+                lock.acquire()
+
+            def __exit__(self, *exc):
+                lock.release()
+                self.reads += 1
+                if self.reads == 1:
+                    test.classifier._lock = lock
+                    test.hold(2.2, 0.0)
+
+        self.classifier._lock = ComesOnAfterFirstRead()
+        status = server.status_payload()
+        self.assertEqual(self.classifier.state, MachineState.HEATING)
+        self.assertEqual(status["machine"]["state"], MachineState.OFF)
+        self.assertNotIn("heat_soak", status)
+
     def test_zero_minutes_omits_the_block(self):
         server = self._server(heat_soak_minutes=0)
         self.hold(2.2, 1.2)

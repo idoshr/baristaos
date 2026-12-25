@@ -2,7 +2,7 @@
 import math
 import threading
 from time import localtime, monotonic
-from typing import Any, Callable, Optional
+from typing import Any, Callable, Optional, Tuple
 
 from baristaos.shot_history import ShotHistory
 from baristaos.volume_guard import (
@@ -1129,9 +1129,13 @@ class MachineStateClassifier:
         long it had been on before that cannot be known.
         """
         with self._lock:
-            if self._on_since is None or self.state == MachineState.UNKNOWN:
-                return None
-            return monotonic() - self._on_since
+            return self._on_seconds_locked()
+
+    def _on_seconds_locked(self) -> Optional[float]:
+        """``on_seconds``, for a caller that already holds the lock."""
+        if self._on_since is None or self.state == MachineState.UNKNOWN:
+            return None
+        return monotonic() - self._on_since
 
     @property
     def boiler_rate(self) -> float:
@@ -1146,6 +1150,14 @@ class MachineStateClassifier:
         Built under the lock and from a single read of each field, so the
         state, its age and the shot always describe the same moment.
         """
+        return self.snapshot_with_on_seconds()[0]
+
+    def snapshot_with_on_seconds(self) -> Tuple[dict, Optional[float]]:
+        """``snapshot()`` and ``on_seconds``, read under one lock.
+
+        Read one after the other, a change of state between them could pair
+        an off machine with a running heat-soak timer.
+        """
         with self._lock:
             # The tally rolls in update() while samples flow, but a stalled
             # render loop (or a quiet machine) must not serve yesterday's
@@ -1158,7 +1170,7 @@ class MachineStateClassifier:
                     "seconds": round(self._shot_seconds, 1),
                     "ml": round(self._shot_ml, 1),
                 }
-            return {
+            snapshot = {
                 "state": state,
                 "label": MachineState.LABELS[state],
                 "severity": MachineState.SEVERITY[state],
@@ -1175,3 +1187,4 @@ class MachineStateClassifier:
                 },
                 "volume_suspect": self._volume_suspect,
             }
+            return snapshot, self._on_seconds_locked()

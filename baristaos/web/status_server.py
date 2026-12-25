@@ -980,8 +980,8 @@ class StatusServer:
         # Read these live rather than from the cached snapshot: the state's
         # elapsed time keeps counting between render ticks, and a tank reset
         # must show up in the very next response.
-        snapshot["machine"] = self.classifier.snapshot()
-        heat_soak = heat_soak_block(self.heat_soak_minutes, self.classifier.on_seconds)
+        snapshot["machine"], on_seconds = self.classifier.snapshot_with_on_seconds()
+        heat_soak = heat_soak_block(self.heat_soak_minutes, on_seconds)
         if heat_soak is not None:
             snapshot["heat_soak"] = heat_soak
         snapshot["tank"] = mark_unreliable_volume(

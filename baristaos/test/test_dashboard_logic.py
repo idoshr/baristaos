@@ -90,7 +90,19 @@ class TestHeatSoakLine:
         page = (LOGIC.parent / "index.html").read_text(encoding="utf-8")
         assert "paintHeatSoak(data.heat_soak);" in page
         assert 'id="soak-line" hidden' in page
-        assert not re.search(r"body\.glance[^{]*soak-line", page)
+        # Only the hidden attribute may show or hide it, in any mode.
+        rules = re.findall(
+            r"([^{}]*soak-line[^{}]*)\{([^}]*)\}", page.split("</style>")[0]
+        )
+        assert rules
+        for selector, body in rules:
+            assert "glance" not in selector
+            assert not re.search(r"\bdisplay\s*:", body)
+
+    def test_going_offline_hides_it(self):
+        page = (LOGIC.parent / "index.html").read_text(encoding="utf-8")
+        offline = page.split("function paintOfflineChrome()")[1].split("\nfunction ")[0]
+        assert "getElementById('soak-line').hidden = true;" in offline
 
 
 class TestOfflineRules:

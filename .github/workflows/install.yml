@@ -64,6 +64,7 @@ jobs:
           grep -q 'CBOR2_IMPORT_OK' install-logs/cbor-armv7.log
           grep -q 'CBOR2_NO_C_EXTENSION' install-logs/cbor-armv7.log
           grep -q 'ci_cbor_armv7: cbor2 installed from the Pi extras without the C extension' install-logs/cbor-armv7.log
+          grep -q 'BLEAK_IMPORT_OK' install-logs/cbor-armv7.log
           grep 'SQLITE3_IMPORT_OK' install-logs/cbor-armv7.log
           grep -q "ci_cbor_armv7: the uv venv's Python 3.13 imports sqlite3" install-logs/cbor-armv7.log
           if grep -q 'Failed to build' install-logs/cbor-armv7.log; then

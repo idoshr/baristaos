@@ -1128,6 +1128,47 @@
     return doseText + " g in : " + volumeText + " ml out";
   }
 
+  function wholeOrTenth(value) {
+    return typeof value === "number" && isFinite(value) ? value.toFixed(1) : "";
+  }
+
+  // The live shot's line from the Bluetooth scale. Empty without one: the
+  // status has a scale block only while a shot runs with a scale set up.
+  function scaleLine(scale) {
+    if (!scale) return "";
+    if (!scale.connected) return "Scale not connected";
+    const weight = wholeOrTenth(scale.weight_g);
+    if (!weight) return "Scale: no reading";
+    const flow = wholeOrTenth(scale.flow_gs);
+    return "Cup " + weight + " g" + (flow ? " · " + flow + " g/s" : "");
+  }
+
+  // The Scale section of Settings, from GET /api/scale.
+  function scaleSettingsText(body) {
+    const scale = body || {};
+    if (!scale.configured) {
+      return {
+        title: "Not set up",
+        detail: "Add a Bluetooth scale to see the cup's weight during a shot.",
+      };
+    }
+    const match = (scale.protocols || []).filter(function (item) {
+      return item.id === scale.protocol;
+    })[0];
+    let detail = "Connecting…";
+    if (scale.connected) detail = "Connected. Tare it with the empty cup on it before a shot.";
+    else if (scale.problem) detail = scale.problem;
+    return { title: match ? match.label : "Scale", detail: detail };
+  }
+
+  // The cup's weight from the scale, with the ratio when the dose is known.
+  function shotYield(shot) {
+    const grams = shotAmount(shot.yield_g);
+    if (!grams) return "";
+    const ratio = wholeOrTenth(shot.brew_ratio);
+    return grams + " g" + (ratio ? " (1:" + ratio + ")" : "");
+  }
+
   function shotDetailLines(shot) {
     const body = shot || {};
     const lines = [];
@@ -1137,6 +1178,8 @@
       const doseText = shotAmount(body.dose);
       if (doseText) lines.push({ label: "Dose (g)", text: doseText });
     }
+    const yieldText = shotYield(body);
+    if (yieldText) lines.push({ label: "Yield", text: yieldText });
     [
       ["bean", "Bean"],
       ["grind", "Grind"],
@@ -2215,6 +2258,8 @@
     clipShotSamples: clipShotSamples,
     shotRatio: shotRatio,
     shotDetailLines: shotDetailLines,
+    scaleLine: scaleLine,
+    scaleSettingsText: scaleSettingsText,
     shotFormDefaults: shotFormDefaults,
     roastAgeText: roastAgeText,
     bagAmountText: bagAmountText,

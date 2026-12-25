@@ -57,6 +57,7 @@ TABLES = {
         "rating",
         "bean_bag_id",
         "samples_json",
+        "yield_g",
     ],
     "retired_bags": [
         "bag_id",
@@ -268,6 +269,29 @@ class TestSchema(Scratch):
         self.assertEqual(stat.S_IMODE(os.stat(self.path).st_mode), 0o644)
         for suffix in ("-wal", "-shm"):
             self.assertFalse(os.path.exists(self.path + suffix), suffix)
+
+    def test_a_newer_release_migrating_it_during_the_open_is_not_undone(self):
+        self.database().close()
+        newer = SCHEMA_VERSION + 1
+        secure_files = Database.secure_files
+
+        def migrated_meanwhile(database):
+            # After the first version check, before the write transaction.
+            secure_files(database)
+            self.execute(
+                f"PRAGMA user_version = {newer}",
+                f"UPDATE meta SET value = {newer} WHERE key = 'schema_version'",
+            )
+
+        with mock.patch.object(Database, "secure_files", migrated_meanwhile):
+            with self.assertRaises(StorageError) as caught:
+                Database(self.path)
+        self.assertIn("newer release", str(caught.exception))
+        self.assertEqual(self.rows("PRAGMA user_version"), [(newer,)])
+        self.assertEqual(
+            self.rows("SELECT value FROM meta WHERE key = 'schema_version'"),
+            [(newer,)],
+        )
 
     def test_another_programs_database_is_refused_and_left_alone(self):
         cases = {
@@ -2108,7 +2132,7 @@ class TestClockStep(Scratch):
         history.close()
         self.execute(
             "INSERT INTO shots VALUES (7, '1970-01-01T00:20:00+00:00', 27.0, 36.0, "
-            "9.0, 1.2, 1.4, 0, 0, NULL, NULL, NULL, NULL, NULL, NULL, '[]')"
+            "9.0, 1.2, 1.4, 0, 0, NULL, NULL, NULL, NULL, NULL, NULL, '[]', NULL)"
         )
         with mock.patch("baristaos.shot_history.clock_is_synced", return_value=False):
             history = self.sqlite_history(now=wall)
@@ -2305,7 +2329,7 @@ class TestStatusWithManyShots(Scratch):
             )
         with database.transaction() as connection:
             connection.executemany(
-                f"INSERT INTO shots VALUES ({', '.join('?' * 16)})", rows
+                f"INSERT INTO shots VALUES ({', '.join('?' * 16)}, NULL)", rows
             )
         database.close()
 

@@ -34,6 +34,11 @@ only: the database never stores them.
 
 A saved shot is one transaction, written once on the background writer,
 as the JSON log is. Samples are never written while a shot runs.
+
+Schema 2 added ``shots.yield_g``, the cup's weight from a Bluetooth scale. A
+schema 1 database gets the column, empty, in the transaction that opens it;
+no row is rewritten. A release that knows only schema 1 then refuses the
+file, as it does any newer one.
 """
 
 import json
@@ -79,7 +84,7 @@ SIM_DATABASE_NAME = "sim_baristaos.db"
 # Every name SQLite keeps the database under while it is open.
 DATABASE_SUFFIXES = ("", "-wal", "-shm")
 # Bump when a table changes. PRAGMA user_version holds it for a migration.
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 # PRAGMA application_id of every BaristaOS database: "BrOS" in ASCII. A file
 # with tables and another id is another program's, and is left alone.
 APPLICATION_ID = 0x42724F53
@@ -102,7 +107,11 @@ _CHUNK = 100
 # An INTEGER column holds a signed 64-bit value. A larger id is no row.
 _ID_RANGE = (-(2**63), 2**63 - 1)
 
-_SCHEMA = (
+# What schema 2 added. The CREATE TABLE below is still schema 1's, so a new
+# database and a migrated one end up with the same tables.
+_ADD_YIELD = "ALTER TABLE shots ADD COLUMN yield_g REAL"
+
+_SCHEMA_1 = (
     """CREATE TABLE IF NOT EXISTS meta (
         key TEXT PRIMARY KEY,
         value
@@ -158,6 +167,8 @@ _SCHEMA = (
     )""",
 )
 
+_SCHEMA = (*_SCHEMA_1, _ADD_YIELD)
+
 _SHOT_COLUMNS = (
     "id",
     "started_at",
@@ -174,6 +185,7 @@ _SHOT_COLUMNS = (
     "note",
     "rating",
     "bean_bag_id",
+    "yield_g",
 )
 _INSERT_SHOT = (
     f"INSERT INTO shots ({', '.join(_SHOT_COLUMNS)}, samples_json) "
@@ -236,11 +248,11 @@ def _schema_objects(connection: sqlite3.Connection) -> set:
     )
 
 
-def _our_objects() -> set:
-    """The tables and indexes :data:`_SCHEMA` makes in an empty database."""
+def _our_objects(version: int = SCHEMA_VERSION) -> set:
+    """The tables and indexes a schema version makes in an empty database."""
     connection = sqlite3.connect(":memory:")
     try:
-        for statement in _SCHEMA:
+        for statement in _SCHEMA_1 if version == 1 else _SCHEMA:
             connection.execute(statement)
         return _schema_objects(connection)
     finally:
@@ -406,7 +418,8 @@ class DatabaseFile:
         objects = _schema_objects(connection)
         if owner == 0 and not objects and version == 0:
             return
-        if owner == 0 and version == SCHEMA_VERSION and objects == _our_objects():
+        known = 1 <= version <= SCHEMA_VERSION
+        if owner == 0 and known and objects == _our_objects(version):
             row = connection.execute(
                 "SELECT value FROM meta WHERE key = 'schema_version'"
             ).fetchone()
@@ -517,7 +530,8 @@ class Database(DatabaseFile):
         return connection
 
     def _prepare(self, connection: sqlite3.Connection) -> None:
-        """WAL mode, then the tables. A newer schema is refused, not changed.
+        """WAL mode, then the tables, or the migration of an older schema. A
+        newer one is refused, not changed.
 
         Reading the version is the first thing that touches the file, so a
         file that is not a database is refused there. So is a database of
@@ -531,8 +545,14 @@ class Database(DatabaseFile):
             raise StorageError(f"The database {self.path} cannot use WAL mode")
         connection.execute("BEGIN IMMEDIATE")
         try:
-            for statement in _SCHEMA:
+            # Read again now that no other connection can write. 0 is new.
+            version = connection.execute("PRAGMA user_version").fetchone()[0]
+            # A newer release may have migrated it since the check above.
+            self._check_version(version)
+            for statement in _SCHEMA_1:
                 connection.execute(statement)
+            if version < 2:
+                connection.execute(_ADD_YIELD)
             connection.execute(
                 "INSERT OR REPLACE INTO meta (key, value) VALUES ('schema_version', ?)",
                 (SCHEMA_VERSION,),

@@ -242,8 +242,8 @@ class TestFile(unittest.TestCase):
         write = module.atomic_write_json
         calls = []
 
-        def fails_late(path, payload):
-            write(path, payload)
+        def fails_late(path, payload, **kwargs):
+            write(path, payload, **kwargs)
             calls.append(payload)
             if len(calls) == 1:
                 raise OSError("directory fsync")
@@ -254,15 +254,18 @@ class TestFile(unittest.TestCase):
             # Straight away, with no later reading to ask for it.
             care._writer.join(5)
         self.assertEqual(self._disk()["backflush"]["shots"], 1)
+        # Nor does the refused reset end up as the backup.
+        with open(self.path + ".bak", encoding="utf-8") as handle:
+            self.assertEqual(json.load(handle)["backflush"]["shots"], 1)
 
     def test_what_comes_in_during_a_reset_is_kept(self):
         care = self._open(save_interval=3600)
         care.update(400.0)
         write = module.atomic_write_json
 
-        def pour(path, payload):
+        def pour(path, payload, **kwargs):
             care.update(425.0)
-            write(path, payload)
+            write(path, payload, **kwargs)
 
         with mock.patch.object(module, "atomic_write_json", pour):
             care.reset("backflush")

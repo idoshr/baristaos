@@ -323,7 +323,9 @@ class Maintenance:
         """Replace the file with ``counts``. Caller holds ``_io_lock``."""
         if self.state_path:
             # Unknown until the write ends: a failure may come after the
-            # file was replaced, and then it has to be written again.
+            # file was replaced, and then it has to be written again. That
+            # write leaves the .bak alone: the file may hold a refused reset.
+            keep_backup = self._saved is not None
             self._saved = None
             atomic_write_json(
                 self.state_path,
@@ -335,6 +337,7 @@ class Maintenance:
                     }
                     for kind, count in counts.items()
                 },
+                keep_backup=keep_backup,
             )
         self._saved = counts
 

@@ -2,6 +2,7 @@ import json
 import os
 import tempfile
 import unittest
+from unittest import mock
 
 from baristaos.water_tank import WaterTank
 
@@ -20,6 +21,27 @@ class TestWaterTank(unittest.TestCase):
         self.assertAlmostEqual(tank.remaining_ml, 1750.0)
         self.assertAlmostEqual(tank.percent, 87.5)
         self.assertFalse(tank.is_low)
+
+    def test_a_writer_that_cannot_start_saves_directly_and_is_not_held(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, "tank.json")
+            tank = self.tank(state_path=path, save_interval=0.0)
+            failed = mock.Mock()
+            failed.start.side_effect = RuntimeError("can't start new thread")
+            with mock.patch(
+                "baristaos.water_tank.threading.Thread", return_value=failed
+            ), mock.patch("builtins.print"):
+                tank.reset()
+                self.assertFalse(tank.writing)
+                with open(path, encoding="utf-8") as handle:
+                    self.assertEqual(json.load(handle)["refills"], 1)
+
+            tank.reset()  # A thread can start again.
+            self.assertTrue(tank.writing)
+            tank.close()
+            self.assertFalse(tank.writing)
+            with open(path, encoding="utf-8") as handle:
+                self.assertEqual(json.load(handle)["refills"], 2)
 
     def test_reset_marks_the_tank_as_refilled(self):
         tank = self.tank()

@@ -571,8 +571,8 @@ class WaterTank:
         The payload is read and numbered under the same lock that guards every
         state change, so generations follow the order of the state they carry.
         The single pending slot only ever holds the newest payload. Once the
-        writer has exited (after :meth:`close`), the payload is written here,
-        still under ``_lock`` so these late writes stay in order; a failure
+        writer has exited (after :meth:`close`), or when it can't be started,
+        the payload is written here, still under ``_lock`` so these late writes stay in order; a failure
         raises :class:`TankSaveError`.
         """
         self._last_save = monotonic()
@@ -590,13 +590,19 @@ class WaterTank:
         self._queued = key
         with self._cv:
             if self._writer is None and not self._stop:
-                self._writer = threading.Thread(
+                writer = threading.Thread(
                     target=self._write_loop,
                     name="water-tank",
                     daemon=True,
                 )
-                self._writer.start()
-                atexit.register(self._flush_on_exit)
+                try:
+                    writer.start()
+                except RuntimeError as error:
+                    # No thread to spare: write here, and try again next time.
+                    print(f"Could not start the water tank writer: {error}")
+                else:
+                    self._writer = writer
+                    atexit.register(self._flush_on_exit)
             if self._writer is not None and not self._writer_done:
                 self._generation += 1
                 self._pending = (payload, key)

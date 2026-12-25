@@ -1209,8 +1209,9 @@ with **Tare** in Settings. BaristaOS never tares on its own. Without a tare
 the yield counts the cup too.
 
 `yield_g` is the last steady weight, up to 5 s after the water stops, so
-lifting the cup early, or putting another one down, doesn't change it. When the head vents at once, the
-shot is saved then, and the last drops are not in it. A shot has no
+lifting the cup early, or putting another one down, doesn't change it. When
+the head vents at once, the shot is saved then, and the last drops are not in
+it. A shot has no
 `yield_g` when the scale wasn't sending as the water stopped. With a dose on
 the shot, the API also gives `brew_ratio`, `yield_g` divided by the dose. It
 is worked out each time, so it follows an edit of the dose.

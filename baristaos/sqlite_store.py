@@ -547,6 +547,8 @@ class Database(DatabaseFile):
         try:
             # Read again now that no other connection can write. 0 is new.
             version = connection.execute("PRAGMA user_version").fetchone()[0]
+            # A newer release may have migrated it since the check above.
+            self._check_version(version)
             for statement in _SCHEMA_1:
                 connection.execute(statement)
             if version < 2:

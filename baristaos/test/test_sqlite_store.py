@@ -270,6 +270,29 @@ class TestSchema(Scratch):
         for suffix in ("-wal", "-shm"):
             self.assertFalse(os.path.exists(self.path + suffix), suffix)
 
+    def test_a_newer_release_migrating_it_during_the_open_is_not_undone(self):
+        self.database().close()
+        newer = SCHEMA_VERSION + 1
+        secure_files = Database.secure_files
+
+        def migrated_meanwhile(database):
+            # After the first version check, before the write transaction.
+            secure_files(database)
+            self.execute(
+                f"PRAGMA user_version = {newer}",
+                f"UPDATE meta SET value = {newer} WHERE key = 'schema_version'",
+            )
+
+        with mock.patch.object(Database, "secure_files", migrated_meanwhile):
+            with self.assertRaises(StorageError) as caught:
+                Database(self.path)
+        self.assertIn("newer release", str(caught.exception))
+        self.assertEqual(self.rows("PRAGMA user_version"), [(newer,)])
+        self.assertEqual(
+            self.rows("SELECT value FROM meta WHERE key = 'schema_version'"),
+            [(newer,)],
+        )
+
     def test_another_programs_database_is_refused_and_left_alone(self):
         cases = {
             "tables": ["CREATE TABLE inventory (item TEXT)"],

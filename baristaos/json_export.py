@@ -24,6 +24,10 @@ It only reads, and is run with the service stopped:
   all three are complete, so a failed export leaves no folder behind. No
   file that exists is replaced: not the JSON files the SQLite backend left
   as they were, which stay as the backup, and not anything else.
+- A shot's ``yield_g`` is written with it. The JSON loader of every release
+  reads only the keys it knows, so an older one loads the shot without its
+  yield, and drops it from the file when it next writes the log. The
+  database keeps it.
 - Every shot is written. The database is not trimmed, changed, renamed or
   deleted. ``visualizer.json`` is not read or written.
 - Paths are named without moving anything: a ``~/.smart_espresso`` that
@@ -523,7 +527,12 @@ def _write_shot_log(connection: sqlite3.Connection, out: TextIO) -> tuple:
     )
     out.write(header[:-1] + ',"shots":[')
     written = skipped = 0
-    columns = ", ".join(_SHOT_COLUMNS)
+    # The export does not migrate: a database this release has not opened yet
+    # may lack the newest columns.
+    stored = {row[1] for row in connection.execute("PRAGMA table_info(shots)")}
+    columns = ", ".join(
+        name if name in stored else f"NULL AS {name}" for name in _SHOT_COLUMNS
+    )
     rows = connection.execute(f"SELECT {columns}, samples_json FROM shots ORDER BY id")
     for row in rows:
         try:

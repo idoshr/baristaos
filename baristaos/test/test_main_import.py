@@ -39,6 +39,7 @@ CLEARED = (
     "MACHINE_PROFILE_STATE",
     "PRESSURE_OFFSET_DIR",
     "REFERENCE_SHOTS_STATE",
+    "SCALE_STATE",
     "SHOT_HISTORY_MAX",
     "SHOT_HISTORY_STATE",
     "STORAGE_BACKEND",
@@ -1787,6 +1788,7 @@ class TestCalibrationClaims(unittest.TestCase):
 
         server = SimpleNamespace(
             visualizer=SimpleNamespace(state_path=str(account)),
+            scale=SimpleNamespace(state_path=None),
             tank=SimpleNamespace(closed=False),
             shot_history=SimpleNamespace(closed=False),
         )

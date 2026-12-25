@@ -1890,6 +1890,8 @@
     cursor: pointer;
   }
 
+  /* The cup's weight from a Bluetooth scale, under the shot timer. */
+  .shot-scale { margin: 10px 0 0; font-size: 18px; font-weight: 750; font-variant-numeric: tabular-nums; }
   /* Share to Visualizer: what happened, under the shot's details. */
   .visualizer-status {
     margin: 10px 2px 0;
@@ -2507,6 +2509,7 @@
         </div>
         <div class="shot-track"><i id="shot-progress"></i><u id="shot-window"></u></div>
         <div class="tl"><span>0 s</span><span class="wl">25–30 s</span><span>40 s</span></div>
+        <p class="shot-scale" id="shot-scale" hidden></p>
       </div>
       <div class="hero-curve" id="hero-curve" hidden>
         <div class="cvh">
@@ -2656,6 +2659,22 @@
     </div>
     <button type="button" class="bean-archived-toggle" id="bean-archived-toggle" aria-expanded="false" aria-controls="bean-archived" hidden></button>
     <div class="settings-card bean-archived-list" id="bean-archived" hidden></div>
+    <div class="settings-label" id="scale-label" hidden>Scale</div>
+    <div class="settings-card" id="scale-card" role="group" aria-labelledby="scale-label" hidden>
+      <div class="settings-row"><span class="grow"><b id="scale-title">Not set up</b><small id="scale-detail" aria-live="polite"></small></span></div>
+      <div class="settings-row bean-add-row" id="scale-buttons" hidden>
+        <button type="button" class="shot-edit" id="scale-tare">Tare</button>
+        <button type="button" class="shot-edit" id="scale-remove">Remove</button>
+      </div>
+      <form class="bean-form visualizer-form" id="scale-form" novalidate>
+        <label class="shot-field"><span>Scale</span><select class="bean-select" name="protocol"></select></label>
+        <label class="shot-field"><span>Bluetooth address</span><input name="address" type="text" autocomplete="off" autocapitalize="characters" maxlength="17" placeholder="AA:BB:CC:DD:EE:FF" spellcheck="false"></label>
+        <p class="bean-error" id="scale-error" role="alert" hidden></p>
+        <div class="shot-form-actions">
+          <button type="submit" class="shot-edit bean-primary" id="scale-save">Save scale</button>
+        </div>
+      </form>
+    </div>
     <div class="settings-label" id="visualizer-label">Visualizer</div>
     <div class="settings-card" id="visualizer-card" role="group" aria-labelledby="visualizer-label">
       <div class="settings-row"><span class="grow"><b id="visualizer-title">Not set up</b><small id="visualizer-detail">Add your visualizer.coffee account to upload shots from the history.</small></span></div>
@@ -2804,6 +2823,14 @@ function applyPill(card, label) {
 function setStateLabel(text) {
   const el = document.getElementById('state-label-text');
   if (el.textContent !== text) el.textContent = text;
+}
+
+function renderScale(scale) {
+  // The page can run with the previous dashboard_logic.js from the cache.
+  const text = DashboardLogic.scaleLine ? DashboardLogic.scaleLine(scale) : '';
+  const line = document.getElementById('shot-scale');
+  line.textContent = text;
+  line.hidden = !text;
 }
 
 function renderState(machine, pressure, recent) {
@@ -4696,6 +4723,7 @@ function render(data, readAt) {
   machineState = data.machine;
   applyMachineChrome(data.machine_profile, data.globals);
   renderState(data.machine, data.pressure, data.shots && data.shots.recent);
+  renderScale(data.scale);
   renderBeans(data.beans, !document.getElementById('shot').hidden);
   renderMeters(data.pressure);
   renderRecent(data.shots, readAt);
@@ -4980,6 +5008,7 @@ function openSettings() {
   loadBeans();
   if (!wasOpen) resetVisualizerForm(false);
   loadVisualizer();
+  loadScale();
 }
 
 function closeSettings() {
@@ -5736,6 +5765,92 @@ function bagField(form, labelText, name, type, value, attrs) {
   form.append(field);
   return field;
 }
+
+// ---- Settings: Scale --------------------------------------------------------
+let scaleRead = 0;
+
+function paintScale(body) {
+  document.getElementById('scale-label').hidden = false;
+  document.getElementById('scale-card').hidden = false;
+  const text = DashboardLogic.scaleSettingsText(body);
+  document.getElementById('scale-title').textContent = text.title;
+  document.getElementById('scale-detail').textContent = text.detail;
+  document.getElementById('scale-buttons').hidden = !body.configured;
+  document.getElementById('scale-tare').hidden = !body.connected;
+  const form = document.getElementById('scale-form');
+  form.hidden = body.configured;
+  const select = form.elements.protocol;
+  if (!select.options.length) {
+    body.protocols.forEach(item => select.add(new Option(item.label, item.id)));
+  }
+}
+
+async function loadScale() {
+  if (!DashboardLogic.scaleSettingsText) return;
+  const read = ++scaleRead;
+  try {
+    const res = await fetch('/api/scale', { cache: 'no-store' });
+    if (!res.ok || read !== scaleRead) return;
+    const body = await res.json();
+    if (read !== scaleRead) return;
+    paintScale(body);
+    // A saved scale can connect or drop while Settings is open.
+    if (body.configured) {
+      setTimeout(() => {
+        if (read === scaleRead && !document.getElementById('settings-screen').hidden) loadScale();
+      }, 3000);
+    }
+  } catch (err) {
+    // Offline: the section keeps what it showed last.
+  }
+}
+
+// One write. Resolves to the error to show, or an empty string.
+async function writeScale(path, method, body) {
+  const headers = { 'X-Espresso-Dashboard': '1' };
+  if (body) headers['Content-Type'] = 'application/json';
+  try {
+    const res = await fetch(path, {
+      method: method,
+      headers: headers,
+      body: body ? JSON.stringify(body) : undefined,
+    });
+    let answer = null;
+    try { answer = await res.json(); } catch (err) { answer = null; }
+    if (!res.ok) {
+      return answer && typeof answer.error === 'string'
+        ? answer.error
+        : 'The scale setting was not changed. Try again.';
+    }
+    paintScale(answer);
+    loadScale();
+    return '';
+  } catch (err) {
+    return "Can't reach the machine. Try again.";
+  }
+}
+
+document.getElementById('scale-form').addEventListener('submit', async event => {
+  event.preventDefault();
+  const form = event.currentTarget;
+  const save = document.getElementById('scale-save');
+  save.disabled = true;
+  const problem = await writeScale('/api/scale', 'POST', {
+    protocol: form.elements.protocol.value,
+    address: form.elements.address.value,
+  });
+  save.disabled = false;
+  const error = document.getElementById('scale-error');
+  error.textContent = problem;
+  error.hidden = !problem;
+  if (!problem) document.getElementById('scale-remove').focus();
+});
+document.getElementById('scale-tare').addEventListener('click', async () => {
+  showToast(await writeScale('/api/scale/tare', 'POST') || 'Scale tared.');
+});
+document.getElementById('scale-remove').addEventListener('click', async () => {
+  showToast(await writeScale('/api/scale', 'DELETE') || 'Scale removed.');
+});
 
 // ---- Settings: Visualizer --------------------------------------------------
 // The account goes to the Pi and never comes back: GET /api/visualizer only

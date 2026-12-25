@@ -47,6 +47,7 @@ jobs:
               "adafruit_ads1x15",
               "board",
               "busio",
+              "bleak",
           )
           found = []
           for name in blocked:

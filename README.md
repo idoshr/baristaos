@@ -52,6 +52,7 @@ Built for your home network. Beta, and still a work in progress.
 - Machine profiles: pick your model for its tank size and pressure target,
   or enter your own tank size
 - Home Assistant integration
+- Optional Bluetooth scale: live cup weight, and the yield on saved shots
 - Extensible sensor architecture
 
 ## Hardware
@@ -200,6 +201,9 @@ CBOR2_BUILD_C_EXTENSION=0 pip3 install -e ".[pi,dht]"
 pip3 install -e .
 ```
 
+A Bluetooth scale needs the `scale` extra too. See
+[Bluetooth scale](#bluetooth-scale).
+
 ## Running on boot
 
 `install.sh` writes `/etc/systemd/system/baristaos.service` and enables
@@ -225,6 +229,21 @@ tracks machine state, the tank and shot history; only the HTTP server is
 absent.
 
 ## Release notes
+
+### The database gets a yield column
+
+Saved shots can now hold the cup's weight from a
+[Bluetooth scale](#bluetooth-scale). The first start adds an empty
+`yield_g` column to `baristaos.db` (schema 2), in one transaction. Every
+shot, reference and bean bag is kept as it is.
+
+The previous release refuses a schema 2 database and leaves it alone. To go
+back to it, first run the export with this release, as in
+[Rolling back to the JSON files](#rolling-back-to-the-json-files). Then
+install the previous release and start it with `STORAGE_BACKEND=json`. The
+export keeps `yield_g` on each shot. The previous release loads those shots
+but ignores `yield_g`, and leaves it out when it next writes the file. The
+database still has it.
 
 ### Shots, reference shots and bean bags move to SQLite
 
@@ -272,11 +291,11 @@ release or to `STORAGE_BACKEND=json`. It only reads the database.
    a hand-copied unit), from `/opt/baristaos`, the unit's working folder,
    so a relative path names the same file as for the service. Use the
    same `SHOT_HISTORY_STATE`, `REFERENCE_SHOTS_STATE`, `BEAN_BAGS_STATE`,
-   `MACHINE_PROFILE_STATE`, `WATER_TANK_STATE`, `VISUALIZER_STATE`,
+   `MACHINE_PROFILE_STATE`, `WATER_TANK_STATE`, `VISUALIZER_STATE`, `SCALE_STATE`,
    `FLOW_CALIBRATION_PATH`, `PRESSURE_OFFSET_DIR`, `ADC_TYPE` and
    `SHOT_HISTORY_MAX` as `/etc/baristaos.env`, if it sets any, as
-   `NAME=value` after `-H`. The machine profile, water tank, Visualizer
-   and calibration settings only keep `--out` off those files. With `pi`
+   `NAME=value` after `-H`. The machine profile, water tank, Visualizer,
+   scale and calibration settings only keep `--out` off those files. With `pi`
    as the account:
 
    ```bash
@@ -296,7 +315,7 @@ release or to `STORAGE_BACKEND=json`. It only reads the database.
    gives it. `--out FOLDER` names another new folder instead; it must not
    exist yet, must not take the name of a file the service keeps (the
    three JSON files, the machine profile, the water tank,
-   `visualizer.json` and the calibration files, or a `.bak` of one) or of
+   `visualizer.json`, `scale.json` and the calibration files, or a `.bak` of one) or of
    the database's files, or put one of its own files at such a name, must
    not be in an empty `~/.baristaos` while the service would still move
    `~/.smart_espresso` there, and should be in a folder only you can
@@ -483,6 +502,7 @@ export SHOT_HISTORY_MAX="200"      # JSON only: completed shots kept on disk
 export REFERENCE_SHOTS_STATE="~/.baristaos/reference_shots.json"  # JSON only
 export BEAN_BAGS_STATE="~/.baristaos/beans.json"                  # JSON only
 export VISUALIZER_STATE="~/.baristaos/visualizer.json"  # Mode 0600
+export SCALE_STATE="~/.baristaos/scale.json"            # Mode 0600
 
 export DHT_ENABLE="True"          # Ambient DHT22/AM2302 sensor (GPIO)
 export DHT_PIN="4"                # BCM pin number for the DHT22
@@ -600,7 +620,9 @@ release stops BaristaOS at startup and is left as it was, `-wal` and
 unmarked SQLite file with no tables and no schema version: a first start
 cut off by a power cut leaves that, since switching a new file to WAL
 mode writes its header before the tables are made. `visualizer.json` is
-never stored in the database.
+never stored in the database. The scale settings file (`SCALE_STATE`)
+follows the same rules as the Visualizer file, and the two can't be one
+file.
 
 `MACHINE_PROFILE` chooses the machine. Leave it unset on a fresh
 install and the state is Machine not set: tank capacity is null and
@@ -902,6 +924,8 @@ rinse, or backflush is left out. Each record stores:
 - `bean_bag_id`: the bean bag the shot counts against: the one in use when
   the shot started, when there was one, unless the shot was moved since (see
   Bean bags)
+- `yield_g`: the cup's final weight, when a [Bluetooth scale](#bluetooth-scale)
+  was connected
 
 A shot marked that way is re-stamped if the clock then steps forward by
 30 seconds or more while this process is running.
@@ -1147,6 +1171,63 @@ bag in use as `beans.active`, with `beans.low_shots`. The writes need the
 use, and `POST /api/beans/settings` with `{"low_shots": 3}` sets the
 notice. A refused field answers `400` with `error` and `field`.
 
+### Bluetooth scale
+
+A Bluetooth scale under the cup shows the cup's weight and the flow in g/s
+while a shot runs, and saves the yield with the shot. It is optional and
+off until you set one up: until then nothing uses Bluetooth.
+
+| Scale | Protocol from |
+|-------|---------------|
+| Decent Scale | the maker's API page |
+| Bookoo | the maker's protocol page |
+| Acaia | the open source `pyacaia`; the maker publishes none |
+| Felicita | the open source Beanconqueror; the maker publishes none |
+
+None of these has been tried with a real scale yet, only with example
+messages.
+
+1. Install the `scale` extra on the Pi, with the same installer, and use
+   the same line for later upgrades. The extra is wheels only, so nothing in
+   it is compiled:
+
+   ```bash
+   curl -fsSL https://raw.githubusercontent.com/idoshr/baristaos/main/install.sh \
+     | sudo BARISTAOS_EXTRAS=pi,dht,scale bash
+   ```
+
+   If Settings says it can't reach the scale and access was denied, add the
+   service account to the `bluetooth` group
+   (`sudo usermod -aG bluetooth <user>`) and restart BaristaOS.
+2. Turn the scale on and find its address with
+   `bluetoothctl --timeout 15 scan on`. Close the scale's phone app first: a
+   scale talks to one device at a time.
+3. In Settings, under **Scale**, pick the kind, enter the address and save.
+
+Put the empty cup on the scale and tare it before the shot, on the scale or
+with **Tare** in Settings. BaristaOS never tares on its own. Without a tare
+the yield counts the cup too.
+
+`yield_g` is the last steady weight, up to 5 s after the water stops, so
+lifting the cup early doesn't change it. When the head vents at once, the
+shot is saved then, and the last drops are not in it. A shot has no
+`yield_g` when the scale wasn't sending as the water stopped. With a dose on
+the shot, the API also gives `brew_ratio`, `yield_g` divided by the dose. It
+is worked out each time, so it follows an edit of the dose.
+
+A scale that drops is tried again, after 2 s and then less often, up to once
+a minute. Shots are timed and saved the same without it. The choice is kept
+in `SCALE_STATE` (default `~/.baristaos/scale.json`,
+`~/.baristaos/sim_scale.json` in the simulator) with mode 0600, and is read
+at startup.
+
+`GET /api/scale` answers with the saved scale and whether it is connected.
+`POST /api/scale` with `{"protocol", "address"}` saves one, `DELETE` removes
+it, and `POST /api/scale/tare` zeroes it. The writes need the
+`X-Espresso-Dashboard: 1` header. While a shot runs with a scale set up,
+`GET /api/status` has a `scale` block: `connected`, `weight_g` and
+`flow_gs`.
+
 ### Share to Visualizer
 
 An open shot has a **Share to Visualizer** button next to **Download
@@ -1389,6 +1470,8 @@ baristaos/
 ├── channeling_guard.py            # Possible channeling, derived when served
 ├── reference_shots.py             # Reference shot per bean, outside the log
 ├── bean_bags.py                   # Bean bags: amount left, roast age
+├── scale.py                       # Bluetooth scale: settings, connection
+├── scale_protocols.py             # What each scale sends and expects
 ├── water_tank.py                  # Tank counter (persisted across reboots)
 ├── web/
 │   ├── status_server.py           # Flask status API + dashboard server

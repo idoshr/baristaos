@@ -57,6 +57,7 @@ TABLES = {
         "rating",
         "bean_bag_id",
         "samples_json",
+        "yield_g",
     ],
     "retired_bags": [
         "bag_id",
@@ -2108,7 +2109,7 @@ class TestClockStep(Scratch):
         history.close()
         self.execute(
             "INSERT INTO shots VALUES (7, '1970-01-01T00:20:00+00:00', 27.0, 36.0, "
-            "9.0, 1.2, 1.4, 0, 0, NULL, NULL, NULL, NULL, NULL, NULL, '[]')"
+            "9.0, 1.2, 1.4, 0, 0, NULL, NULL, NULL, NULL, NULL, NULL, '[]', NULL)"
         )
         with mock.patch("baristaos.shot_history.clock_is_synced", return_value=False):
             history = self.sqlite_history(now=wall)
@@ -2305,7 +2306,7 @@ class TestStatusWithManyShots(Scratch):
             )
         with database.transaction() as connection:
             connection.executemany(
-                f"INSERT INTO shots VALUES ({', '.join('?' * 16)})", rows
+                f"INSERT INTO shots VALUES ({', '.join('?' * 16)}, NULL)", rows
             )
         database.close()
 

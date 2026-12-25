@@ -60,6 +60,14 @@ dht = [
 ha = [
   "requests==2.32.5",
 ]
+# Optional Bluetooth scale, imported only once a scale is saved. dbus-fast is
+# bleak's own dependency on Linux. 1.17.0 is the last release with a
+# pure-Python wheel: later ones have no armv7 wheel and need a compiler.
+# bleak 0.18.1 is one of the last releases that accept it.
+scale = [
+  "bleak==0.18.1",
+  "dbus-fast==1.17.0; platform_system == 'Linux'",
+]
 test = [
   "pytest>=7.0",
   "pytest-cov>=4.0",

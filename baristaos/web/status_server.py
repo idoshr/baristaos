@@ -16,6 +16,13 @@ from baristaos.bean_bags import BagError, BagNotFound, BagSaveError, BeanBags
 from baristaos.machine_profile import MachineProfileStore, ProfileError, global_settings
 from baristaos.machine_state import MachineStateClassifier
 from baristaos.reference_shots import ReferenceSaveError, ReferenceShots
+from baristaos.scale import (
+    ScaleInputError,
+    ScaleSaveError,
+    ScaleService,
+    ScaleUnavailable,
+)
+from baristaos.scale import config_from_body as scale_from_body
 from baristaos.shot_history import (
     ShotHistory,
     ShotPendingError,
@@ -116,6 +123,7 @@ class StatusServer:
         visualizer: Optional[VisualizerSettings] = None,
         visualizer_client: Optional[VisualizerClient] = None,
         stores: Optional[Stores] = None,
+        scale: Optional[ScaleService] = None,
     ):
         """
         Initialize the status server.
@@ -145,6 +153,8 @@ class StatusServer:
             stores: The shot log, references and bean bags as one
                 interface, as ``storage.open_stores`` opens them. Give it
                 or the three stores above, not both.
+            scale: The Bluetooth scale. Omitted, its settings are kept in
+                memory only. Each saved shot takes its yield from it.
         """
         self.host = host
         self.port = port
@@ -175,6 +185,8 @@ class StatusServer:
         # New shots go to the active bag, and after a failed load they take
         # no id a kept reference names. See ``Stores.link``.
         self.stores.link()
+        self.scale = scale if scale is not None else ScaleService()
+        self.shot_history.link_scale(self.scale.yield_between)
         self.visualizer = (
             visualizer
             if visualizer is not None
@@ -390,6 +402,17 @@ class StatusServer:
             "clear_visualizer_settings",
             self._clear_visualizer_settings,
             methods=["DELETE"],
+        )
+
+        self.app.add_url_rule("/api/scale", "scale_settings", self._scale_settings)
+        self.app.add_url_rule(
+            "/api/scale", "save_scale", self._save_scale, methods=["POST"]
+        )
+        self.app.add_url_rule(
+            "/api/scale", "clear_scale", self._clear_scale, methods=["DELETE"]
+        )
+        self.app.add_url_rule(
+            "/api/scale/tare", "tare_scale", self._tare_scale, methods=["POST"]
         )
 
         self.app.add_url_rule(
@@ -647,6 +670,47 @@ class StatusServer:
             print(error)
             return jsonify({"error": "Couldn't remove the account from the Pi."}), 503
         return jsonify(self.visualizer.public())
+
+    def _scale_settings(self):
+        """The saved scale, whether it is connected, and the kinds there are."""
+        return jsonify(self.scale.public())
+
+    def _save_scale(self):
+        """Save ``{"protocol", "address"}`` and connect to that scale."""
+        if request.headers.get("X-Espresso-Dashboard") != "1":
+            return jsonify({"error": "missing dashboard header"}), 403
+        try:
+            self.scale.save(scale_from_body(request.get_json(silent=True)))
+        except ScaleInputError as error:
+            answer = {"error": str(error)}
+            if error.field:
+                answer["field"] = error.field
+            return jsonify(answer), 400
+        except ScaleSaveError as error:
+            print(error)
+            return jsonify({"error": "Couldn't save the scale on the Pi."}), 503
+        return jsonify(self.scale.public())
+
+    def _clear_scale(self):
+        """Disconnect and forget the scale. Nothing saved is fine."""
+        if request.headers.get("X-Espresso-Dashboard") != "1":
+            return jsonify({"error": "missing dashboard header"}), 403
+        try:
+            self.scale.clear()
+        except ScaleSaveError as error:
+            print(error)
+            return jsonify({"error": "Couldn't remove the scale from the Pi."}), 503
+        return jsonify(self.scale.public())
+
+    def _tare_scale(self):
+        """Zero the scale, with the empty cup on it."""
+        if request.headers.get("X-Espresso-Dashboard") != "1":
+            return jsonify({"error": "missing dashboard header"}), 403
+        try:
+            self.scale.tare()
+        except ScaleUnavailable as error:
+            return jsonify({"error": str(error)}), 409
+        return jsonify(self.scale.public())
 
     def _visualizer_file(self, shot_id):
         """The shot as the file Visualizer reads, to upload by hand.
@@ -990,6 +1054,11 @@ class StatusServer:
         # The active bag only: the whole list stays on GET /api/beans so a
         # long run of archived bags does not grow the one-second poll.
         snapshot["beans"] = self.active_bean_payload()
+        # Only while a shot runs, and only with a scale saved.
+        if snapshot["machine"].get("shot") is not None:
+            scale = self.scale.live()
+            if scale is not None:
+                snapshot["scale"] = scale
         return snapshot
 
     def _window_stats(

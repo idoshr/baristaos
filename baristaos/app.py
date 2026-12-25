@@ -7,6 +7,7 @@ from typing import Any, Optional
 from baristaos.analog_sensor.analog_sensor import AnalogSensor
 from baristaos.home_assistant import HomeAssistantPublisher, machine_states
 from baristaos.machine_state import MachineStateClassifier
+from baristaos.scale import ScaleService
 from baristaos.sd_notify import notify_systemd
 from baristaos.shot_history import ShotHistory
 from baristaos.utils import font
@@ -69,6 +70,7 @@ class BaristaOS:
         tank: Optional[WaterTank] = None,
         shot_history: Optional[ShotHistory] = None,
         classifier: Optional[MachineStateClassifier] = None,
+        scale: Optional[ScaleService] = None,
     ):
         """
         Initialize BaristaOS monitoring system.
@@ -87,6 +89,8 @@ class BaristaOS:
                 Headless runs keep their own, in memory unless a path is set.
             shot_history: Shot log. Same rule as ``tank``.
             classifier: Machine state. Same rule as ``tank``.
+            scale: Bluetooth scale. Same rule as ``tank``. It stays idle until
+                one is set up.
         """
         self.analog_devices: list[AnalogSensor] = analog_devices or []
         self.digital_sensors: list = digital_sensors or []
@@ -98,7 +102,9 @@ class BaristaOS:
             self.tank = web_server.tank
             self.shot_history = web_server.shot_history
             self.classifier = web_server.classifier
+            self._scale: Optional[ScaleService] = web_server.scale
         else:
+            self._scale = scale
             # In memory: importing or constructing the app must not start a
             # writer thread against the real shot log.
             self.shot_history = (
@@ -106,6 +112,8 @@ class BaristaOS:
                 if shot_history is not None
                 else ShotHistory(state_path=None)
             )
+            if scale is not None:
+                self.shot_history.link_scale(scale.yield_between)
             self.tank = tank if tank is not None else WaterTank(state_path=None)
             self.classifier = (
                 classifier
@@ -150,6 +158,8 @@ class BaristaOS:
                 self.web_server.start()
             if self._publisher:
                 self._publisher.start()
+            if self._scale is not None:
+                self._scale.start()
 
             notify_systemd("READY=1")
             notify_systemd("WATCHDOG=1")
@@ -278,6 +288,9 @@ class BaristaOS:
                 self._quiet("Could not save the water tank", save)
         if self._publisher is not None:
             self._publisher.stop()
+        # After the open shot was saved with its yield.
+        if self._scale is not None:
+            self._quiet("Could not disconnect the scale", self._scale.stop)
 
     def _discount_suspect(self, ml: float) -> float:
         """Same as the web server: feed the live meter total, then discount."""

@@ -4989,3 +4989,43 @@ class TestHistoryUpgradeNote:
         # A cached dashboard_logic.js from before the update has no note:
         # the page checks for it rather than stop painting the status.
         assert "typeof DashboardLogic.historyUpgradeNote !== 'function'" in page
+
+
+class TestScale:
+    def test_the_live_line_shows_the_cup_and_the_flow(self):
+        block = {"connected": True, "weight_g": 18.44, "flow_gs": 2}
+        assert call("logic.scaleLine(%s)" % json.dumps(block)) == (
+            "Cup 18.4 g · 2.0 g/s"
+        )
+        block["flow_gs"] = None
+        assert call("logic.scaleLine(%s)" % json.dumps(block)) == "Cup 18.4 g"
+
+    def test_the_live_line_is_empty_without_a_scale(self):
+        assert call("logic.scaleLine(undefined)") == ""
+
+    def test_a_missing_reading_is_said_not_guessed(self):
+        gone = {"connected": False, "weight_g": None, "flow_gs": None}
+        assert call("logic.scaleLine(%s)" % json.dumps(gone)) == "Scale not connected"
+        gone["connected"] = True
+        assert call("logic.scaleLine(%s)" % json.dumps(gone)) == "Scale: no reading"
+
+    def test_settings_name_the_scale_and_its_problem(self):
+        body = {
+            "configured": True,
+            "protocol": "decent",
+            "protocols": [{"id": "decent", "label": "Decent Scale"}],
+            "connected": False,
+            "problem": "Can't reach the scale: not found",
+        }
+        text = call("logic.scaleSettingsText(%s)" % json.dumps(body))
+        assert text == {"title": "Decent Scale", "detail": body["problem"]}
+        empty = call("logic.scaleSettingsText({configured: false, protocols: []})")
+        assert empty["title"] == "Not set up"
+
+    def test_a_saved_shot_lists_its_yield_and_ratio(self):
+        shot = {"ml": 40, "dose": 18, "yield_g": 36.4, "brew_ratio": 2.02}
+        lines = call("logic.shotDetailLines(%s)" % json.dumps(shot))
+        assert {"label": "Yield", "text": "36.4 g (1:2.0)"} in lines
+        del shot["yield_g"], shot["brew_ratio"]
+        lines = call("logic.shotDetailLines(%s)" % json.dumps(shot))
+        assert "Yield" not in [line.get("label") for line in lines]

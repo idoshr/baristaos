@@ -23,6 +23,8 @@ from baristaos.machine_profile import DEFAULT_STATE_PATH as DEFAULT_MACHINE_PROF
 from baristaos.machine_profile import MachineProfileStore
 from baristaos.machine_state import MachineStateClassifier
 from baristaos.reference_shots import DEFAULT_STATE_PATH as DEFAULT_REFERENCE_PATH
+from baristaos.scale import DEFAULT_STATE_PATH as DEFAULT_SCALE_PATH
+from baristaos.scale import ScaleService, ScaleSettings
 from baristaos.shot_history import DEFAULT_STATE_PATH as DEFAULT_SHOT_HISTORY_PATH
 from baristaos.shot_history import ShotHistory
 from baristaos.sqlite_store import SqliteShotHistory, database_names
@@ -165,6 +167,29 @@ def _visualizer_path(sim):
     return os.environ.get("VISUALIZER_STATE", default)
 
 
+def _scale_path(sim):
+    """The Bluetooth scale's settings. Read with the dashboard on or off."""
+    default = "~/.baristaos/sim_scale.json" if sim else DEFAULT_SCALE_PATH
+    return os.environ.get("SCALE_STATE", default)
+
+
+# The files the dashboard deletes when asked to forget what they hold: the
+# server attribute, the setting that names the file, and what an error
+# calls it. None of them may be a store's file.
+_SETTINGS_FILES = (
+    ("visualizer", "VISUALIZER_STATE", "Visualizer file"),
+    ("scale", "SCALE_STATE", "scale settings file"),
+)
+
+
+def _server_settings_names(server: StatusServer) -> Dict[str, FrozenSet[str]]:
+    """What an error calls each settings file of a dashboard -> its names."""
+    return {
+        label: _state_names(getattr(server, attribute).state_path)
+        for attribute, _, label in _SETTINGS_FILES
+    }
+
+
 def _database_path(sim) -> str:
     """The SQLite database: in the shot history file's folder."""
     return database_path(_state_paths(sim)[2], sim)
@@ -240,12 +265,14 @@ def _check_database_file(own: FrozenSet[str], path: str) -> None:
                 "dashboard keeps for going back to JSON, counting its -wal and "
                 "-shm and each file's .bak"
             )
-        # Clearing that dashboard's account deletes its Visualizer file.
-        if names & _state_names(other.visualizer.state_path):
-            raise ValueError(
-                f"The database {_state_file(path)} is the Visualizer file of an "
-                "open dashboard, counting its -wal and -shm and each file's .bak"
-            )
+        # That dashboard deletes one when its settings are removed.
+        for label, theirs in _server_settings_names(other).items():
+            if names & theirs:
+                raise ValueError(
+                    f"The database {_state_file(path)} is the {label} of an "
+                    "open dashboard, counting its -wal and -shm and each "
+                    "file's .bak"
+                )
     _check_open_databases(own)
 
 
@@ -257,18 +284,26 @@ def _check_json_files(own: FrozenSet[str], path: str, json_files) -> None:
     ``-shm``, or a profile, tank or calibration file (``own``): a write to
     one would replace the shots, references or bags kept there, and opening
     the database could take one as its WAL. Nor may one be a file an open
-    dashboard writes, or its Visualizer file, which removing the account
-    deletes. Once this dashboard is open, ``_server_kept_names`` keeps them
+    dashboard writes, or its Visualizer or scale settings file, which it
+    can delete. Once this dashboard is open, ``_server_kept_names`` keeps them
     from later ones.
     """
     database = _database_names(path)
-    # What an open dashboard writes or, removing its account, deletes.
+    # What an open dashboard writes, or can delete.
     taken: Set[str] = set()
+    scale_files: Set[str] = set()
     for other in _web_servers.values():
         if not _web_server_is_released(other):
             taken |= _server_names(other) | _state_names(other.visualizer.state_path)
+            scale_files |= _state_names(other.scale.state_path)
     for setting, json_path in json_files:
         names = _state_names(json_path)
+        if names & scale_files:
+            raise ValueError(
+                f"{setting} {_state_file(json_path)} is the scale settings file "
+                "of an open dashboard, counting each file's .bak: it is kept as "
+                "it is for going back to JSON"
+            )
         if names & taken:
             raise ValueError(
                 f"{setting} {_state_file(json_path)} is a state or Visualizer "
@@ -329,6 +364,7 @@ def _check_dashboard_off_files(sim) -> None:
                 ("MACHINE_PROFILE_STATE", profile_path),
                 ("WATER_TANK_STATE", tank_path),
                 *_json_files(sim),
+                ("SCALE_STATE", _scale_path(sim)),
                 *_calibration_files(),
             ),
         )
@@ -336,6 +372,14 @@ def _check_dashboard_off_files(sim) -> None:
         _check_open_databases(
             _state_names(profile_path, tank_path, shot_path, _beans_path(sim))
         )
+    # The scale is used without the dashboard too.
+    own = _state_names(
+        profile_path,
+        tank_path,
+        *(path for _, path in _json_files(sim)),
+        *(path for _, path in _calibration_files()),
+    ) | _database_names(_database_path(sim))
+    _check_settings_file(own, _scale_path(sim), "scale")
 
 
 def _json_files(sim) -> Tuple[Tuple[str, str], ...]:
@@ -414,7 +458,7 @@ def build_web_server(sim=False):
     so two tank or shot-history writers never share a file. A second call
     with a different STORAGE_BACKEND, WEB_HOST, WEB_PORT, SHOT_HISTORY_MAX
     (read with JSON only), REFERENCE_SHOTS_STATE, BEAN_BAGS_STATE,
-    VISUALIZER_STATE or CHANNELING_* threshold raises ``ValueError`` rather
+    VISUALIZER_STATE, SCALE_STATE or CHANNELING_* threshold raises ``ValueError`` rather
     than quietly returning a server without them. So does a reference, bean
     bags or Visualizer file that shares a name with a state file, this
     server's or another open one's, counting the ``.bak`` each store keeps
@@ -429,7 +473,8 @@ def build_web_server(sim=False):
     file may be the database SQLite would use, or its ``-wal`` or ``-shm``.
     A Visualizer file is not a calibration file of
     this build or an earlier one either. Two dashboards may share a Visualizer file: it is read on
-    each use, never cached.
+    each use, never cached. The scale settings file follows the Visualizer
+    file's rules, and is never the Visualizer file.
     Once that server's stores are closed (the app shut down), a call builds a
     new one. With SQLite that waits until its database is closed too: a
     write that outlived the shutdown closes it when it ends, and until then
@@ -454,6 +499,8 @@ def build_web_server(sim=False):
         beans_file = _state_file(beans_path)
     visualizer_path = _visualizer_path(sim)
     visualizer_file = _state_file(visualizer_path)
+    scale_path = _scale_path(sim)
+    scale_file = _state_file(scale_path)
     if db_path is None:
         # No store, Visualizer or calibration file is where SQLite keeps
         # the database: switching back to it would open that file. Checked
@@ -466,6 +513,7 @@ def build_web_server(sim=False):
                 ("WATER_TANK_STATE", tank_path),
                 *_json_files(sim),
                 ("VISUALIZER_STATE", visualizer_path),
+                ("SCALE_STATE", scale_path),
                 *_calibration_files(),
             ),
         )
@@ -494,6 +542,7 @@ def build_web_server(sim=False):
             reference_file,
             beans_file,
             visualizer_file,
+            scale_file,
             channeling,
         )
         held = (
@@ -504,6 +553,7 @@ def build_web_server(sim=False):
             _state_file(cached.references.state_path),
             _state_file(cached.beans.state_path),
             _state_file(cached.visualizer.state_path),
+            _state_file(cached.scale.state_path),
             cached.shot_history.channeling,
         )
         if wanted != held:
@@ -511,7 +561,7 @@ def build_web_server(sim=False):
                 "a dashboard on these state files is already open with "
                 "STORAGE_BACKEND, WEB_HOST, WEB_PORT, SHOT_HISTORY_MAX, "
                 "REFERENCE_SHOTS_STATE, BEAN_BAGS_STATE, VISUALIZER_STATE, "
-                f"CHANNELING_* = {held}, not {wanted}"
+                f"SCALE_STATE, CHANNELING_* = {held}, not {wanted}"
             )
         return cached
     if db_path is not None:
@@ -540,12 +590,16 @@ def build_web_server(sim=False):
             profile_path, tank_path, shot_path, reference_path, beans_path
         )
         _check_open_databases(own)
-    # Remove deletes the Visualizer file, so it is never a store's file or
-    # a calibration file either.
-    _check_visualizer_file(
-        own | _state_names(*(path for _, path in _calibration_files())),
-        visualizer_path,
-    )
+    # The dashboard can delete the Visualizer and scale settings files, so
+    # neither is ever a store's file or a calibration file, nor the other.
+    own |= _state_names(*(path for _, path in _calibration_files()))
+    _check_visualizer_file(own, visualizer_path)
+    _check_settings_file(own, scale_path, "scale")
+    if _state_names(scale_path) & _state_names(visualizer_path):
+        raise ValueError(
+            f"SCALE_STATE {scale_file} is also the Visualizer file, counting "
+            "each file's .bak"
+        )
     profiles = MachineProfileStore(
         state_path=profile_path,
         read_env=True,
@@ -576,6 +630,7 @@ def build_web_server(sim=False):
             profiles=profiles,
             stores=stores,
             visualizer=VisualizerSettings(state_path=visualizer_path),
+            scale=ScaleService(ScaleSettings(state_path=scale_path)),
         )
         cleanup.pop_all()
     _web_servers[key] = server
@@ -629,45 +684,60 @@ def _check_dashboard_files(own: FrozenSet[str], stores) -> None:
 
 
 def _check_visualizer_file(own: FrozenSet[str], path: str) -> None:
-    """Refuse a Visualizer file that is a state file, here or in an open dashboard.
+    """Refuse a Visualizer file that is a state file. See ``_check_settings_file``."""
+    _check_settings_file(own, path, "visualizer")
 
-    Clearing the account deletes the file, so it must never be the shot log
+
+def _check_settings_file(own: FrozenSet[str], path: str, kind: str) -> None:
+    """Refuse a Visualizer or scale settings file that is a state file, here
+    or in an open dashboard.
+
+    ``kind`` is its attribute in ``_SETTINGS_FILES``. The dashboard deletes
+    the file when its settings are removed, so it must never be the shot log
     or another store's file, a calibration file, or a ``.bak`` of one.
     ``own`` is every name this dashboard's other stores and this build's
     sensor calibration write; ``_calibration_names`` adds the calibration
-    of every earlier build in this process. A Visualizer file that another
-    open dashboard also uses is fine: it is read on each use.
+    of every earlier build in this process. A file that another open
+    dashboard uses for the same settings is fine.
     """
     names = _state_names(path)
+    variable = next(row[1] for row in _SETTINGS_FILES if row[0] == kind)
     if names & own:
         raise ValueError(
-            f"VISUALIZER_STATE {_state_file(path)} is also a state file "
+            f"{variable} {_state_file(path)} is also a state file "
             "of this dashboard, counting each file's .bak"
         )
     if names & _calibration_names:
         raise ValueError(
-            f"VISUALIZER_STATE {_state_file(path)} is a calibration file of "
+            f"{variable} {_state_file(path)} is a calibration file of "
             "sensors built in this process, counting each file's .bak"
         )
     for other in _web_servers.values():
         taken = _server_names(other)
         if names & taken:
             raise ValueError(
-                f"VISUALIZER_STATE {_state_file(path)} is already open "
+                f"{variable} {_state_file(path)} is already open "
                 "by a dashboard on other state files, counting each file's .bak"
             )
-        # Removing the account deletes the file.
+        # Removing the settings deletes the file.
         if names & _server_kept_names(other):
             raise ValueError(
-                f"VISUALIZER_STATE {_state_file(path)} is a JSON file an open "
+                f"{variable} {_state_file(path)} is a JSON file an open "
                 "dashboard keeps for going back to JSON, counting each file's .bak"
             )
-        theirs = _state_names(other.visualizer.state_path)
-        if theirs & own and theirs != names:
-            raise ValueError(
-                f"{_state_file(other.visualizer.state_path)} is the Visualizer "
-                "file of an open dashboard, counting each file's .bak"
-            )
+        for attribute, _, label in _SETTINGS_FILES:
+            their_path = getattr(other, attribute).state_path
+            theirs = _state_names(their_path)
+            if theirs & own and theirs != names:
+                raise ValueError(
+                    f"{_state_file(their_path)} is the {label} of an open "
+                    "dashboard, counting each file's .bak"
+                )
+            if attribute != kind and theirs & names:
+                raise ValueError(
+                    f"{variable} {_state_file(path)} is the {label} of an "
+                    "open dashboard, counting each file's .bak"
+                )
 
 
 # Every name the calibrated sensors of a real-machine build in this process
@@ -700,15 +770,16 @@ def _claim_calibration_files() -> None:
     for other in _web_servers.values():
         if _web_server_is_released(other):
             continue
-        theirs = _state_names(other.visualizer.state_path)
+        settings_files = _server_settings_names(other)
         database = _server_database_names(other)
         for variable, path in files:
-            if _state_names(path) & theirs:
-                raise ValueError(
-                    f"{variable} puts a calibration file at {_state_file(path)}, "
-                    "the Visualizer file of an open dashboard, counting each "
-                    "file's .bak"
-                )
+            for label, theirs in settings_files.items():
+                if _state_names(path) & theirs:
+                    raise ValueError(
+                        f"{variable} puts a calibration file at "
+                        f"{_state_file(path)}, the {label} of an open "
+                        "dashboard, counting each file's .bak"
+                    )
             if _state_names(path) & database:
                 raise ValueError(
                     f"{variable} puts a calibration file at {_state_file(path)}, "
@@ -1049,8 +1120,8 @@ def export_json_files(sim, out=None) -> int:
     The database and the file names are the ones these settings use:
     ``SHOT_HISTORY_STATE`` (the database is in its folder),
     ``REFERENCE_SHOTS_STATE``, ``BEAN_BAGS_STATE``, and the simulator's
-    names with ``sim``. ``visualizer.json`` is not part of it. Nothing is
-    moved: not even a legacy state folder, which the service moves on its
+    names with ``sim``. ``visualizer.json`` and ``scale.json`` are not
+    part of it. Nothing is moved: not even a legacy state folder, which the service moves on its
     next start. Returns the exit status.
     """
     database = database_path(_state_paths(sim)[2], sim, move_legacy=False)
@@ -1067,6 +1138,7 @@ def export_json_files(sim, out=None) -> int:
                 ("MACHINE_PROFILE_STATE", _state_paths(sim)[0]),
                 ("WATER_TANK_STATE", _state_paths(sim)[1]),
                 ("VISUALIZER_STATE", _visualizer_path(sim)),
+                ("SCALE_STATE", _scale_path(sim)),
                 # As the settings name them: calibration_path() would move
                 # a legacy folder.
                 (
@@ -1216,6 +1288,11 @@ def main(argv=None):
                 tank=tank,
                 shot_history=history,
                 classifier=classifier,
+                scale=(
+                    serve.scale
+                    if serve is not None
+                    else ScaleService(ScaleSettings(state_path=_scale_path(sim)))
+                ),
             )
             cleanup.pop_all()
         se.run()

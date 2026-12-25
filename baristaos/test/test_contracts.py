@@ -7,6 +7,7 @@ import io
 import json
 import re
 import unittest
+import unittest.mock
 from datetime import date
 from pathlib import Path
 
@@ -487,6 +488,82 @@ class TestContracts(unittest.TestCase):
         self.assertEqual(payload["shot76"]["seconds"], fixture.SHOT_76_SECONDS)
         self.assertEqual(payload["shot76"]["ml"], fixture.SHOT_76_ML)
         self.assertTrue(payload["shot76"]["synthetic"])
+
+
+class TestScaleContracts(unittest.TestCase):
+    """yield_g, brew_ratio, the live scale block and the scale routes."""
+
+    def test_shots_with_and_without_a_yield_match_the_schema(self):
+        from baristaos.test.test_sqlite_store import record
+
+        validate = Draft202012Validator(SHOT_SCHEMA).validate
+        history = ShotHistory(state_path=None)
+        plain = record(history)
+        self.assertNotIn("yield_g", plain)
+        validate(plain)
+        history.link_scale(lambda start, end: 36.4)
+        weighed = record(history)
+        self.assertNotIn("brew_ratio", weighed)
+        validate(weighed)
+        dosed = history.update(weighed["id"], {"dose": 18.2})
+        self.assertEqual((dosed["yield_g"], dosed["brew_ratio"]), (36.4, 2.0))
+        validate(dosed)
+        jsonschema.validate(history.list_payload(), _response_schema("/api/shots"))
+        with self.assertRaises(jsonschema.ValidationError):
+            validate(dict(dosed, yield_g=-1))
+
+    def test_scale_routes_match_the_openapi_spec(self):
+        server = StatusServer(
+            port=0,
+            tank=WaterTank(state_path=None),
+            shot_history=ShotHistory(state_path=None),
+        )
+        client = server.app.test_client()
+        header = {"X-Espresso-Dashboard": "1"}
+        schema = _response_schema("/api/scale")
+        body = {"protocol": "bookoo", "address": "AA:BB:CC:DD:EE:FF"}
+        jsonschema.validate(body, _component("ScaleSettings"))
+        jsonschema.validate(client.get("/api/scale").get_json(), schema)
+        saved = client.post("/api/scale", json=body, headers=header).get_json()
+        jsonschema.validate(saved, schema)
+        self.assertEqual(
+            sorted(item["id"] for item in saved["protocols"]),
+            OPENAPI["components"]["schemas"]["ScaleSettings"]["properties"]["protocol"][
+                "enum"
+            ],
+        )
+        with unittest.mock.patch.object(
+            server.classifier, "snapshot", return_value={"shot": {}, "today": {}}
+        ):
+            block = server.status_payload()["scale"]
+        jsonschema.validate(block, _component("StatusScale"))
+        refused = client.post("/api/scale", json={}, headers=header)
+        jsonschema.validate(refused.get_json(), _component("BeanError"))
+
+    def test_the_scale_routes_in_the_spec_are_the_served_ones(self):
+        server = StatusServer(
+            port=0,
+            tank=WaterTank(state_path=None),
+            shot_history=ShotHistory(state_path=None),
+        )
+        served = {
+            (rule.rule, method.lower())
+            for rule in server.app.url_map.iter_rules()
+            if rule.rule.startswith("/api/scale")
+            for method in rule.methods - {"HEAD", "OPTIONS"}
+        }
+        declared = {
+            (path, method)
+            for path, item in OPENAPI["paths"].items()
+            if path.startswith("/api/scale")
+            for method in item
+        }
+        self.assertEqual(served, declared)
+        ref = {"$ref": "#/components/parameters/DashboardHeader"}
+        for path, method in declared - {("/api/scale", "get")}:
+            spec = OPENAPI["paths"][path][method]
+            self.assertIn(ref, spec["parameters"], f"{method} {path}")
+            self.assertIn("403", spec["responses"], f"{method} {path}")
 
 
 class TestVisualizerContracts(unittest.TestCase):

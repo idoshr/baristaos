@@ -298,8 +298,9 @@ class Maintenance:
         with self._lock:
             # Asked for before _stop, which a second close finds set: a new
             # dashboard may have the file by then, so nothing is written.
+            unstarted = None
             if self._counts != self._saved:
-                self._request_save_locked()
+                unstarted = self._request_save_locked()
             self._stop = True
             self._wake.set()
             writer = self._writer
@@ -308,7 +309,7 @@ class Maintenance:
             if writer.is_alive():
                 raise TimeoutError("maintenance write did not finish")
         with self._lock:
-            error, self._final_error = self._final_error, None
+            error, self._final_error = self._final_error or unstarted, None
         if error is not None:
             raise MaintenanceSaveError(
                 f"The last counts were not saved to {self.state_path}: {error}"
@@ -342,22 +343,30 @@ class Maintenance:
                 shots=count.shots + shots, ml=max(count.ml + ml, 0.0)
             )
 
-    def _request_save_locked(self) -> None:
+    def _request_save_locked(self) -> Optional[Exception]:
         """Wake the writer, starting it on first use. Caller holds ``_lock``.
 
         Does nothing once :attr:`released`: another store may have the file.
+        Returns why the writer could not start, rather than raising it into
+        the render loop. The counts stay owed, so a later call tries again.
         """
         self._last_save = monotonic()
         if not self.state_path:
-            return
+            return None
         if self._writer is None or not self._writer.is_alive():
             if self._stop and self._resets == 0:
-                return
-            self._writer = threading.Thread(
+                return None
+            writer = threading.Thread(
                 target=self._write_loop, name="maintenance", daemon=True
             )
-            self._writer.start()
+            try:
+                writer.start()
+            except RuntimeError as error:
+                print(f"Could not start the maintenance writer: {error}")
+                return error
+            self._writer = writer
         self._wake.set()
+        return None
 
     def _write_loop(self) -> None:
         while True:

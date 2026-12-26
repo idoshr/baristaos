@@ -380,6 +380,33 @@ class TestFile(unittest.TestCase):
         self.assertEqual(self._disk()["backflush"]["shots"], 1)
         self.assertEqual(self._disk()["backflush"]["ml"], 0.0)
 
+    def test_a_writer_that_cannot_start_is_tried_again(self):
+        care = self._open(save_interval=0)
+        no_thread = mock.patch.object(
+            module.threading.Thread, "start", side_effect=RuntimeError("no thread")
+        )
+        with no_thread:
+            care.add_shot()
+            with mock.patch.object(
+                module, "atomic_write_json", side_effect=OSError("full")
+            ):
+                with self.assertRaisesRegex(MaintenanceSaveError, "full"):
+                    care.reset("backflush")
+        self.assertEqual(care._counts["backflush"].shots, 1)
+        care.update(0.0)
+        care.close()
+        self.assertEqual(self._disk()["backflush"]["shots"], 1)
+
+    def test_close_reports_a_writer_that_cannot_start(self):
+        care = self._open()
+        care.update(400.0)
+        with mock.patch.object(
+            module.threading.Thread, "start", side_effect=RuntimeError("no thread")
+        ):
+            with self.assertRaisesRegex(MaintenanceSaveError, "no thread"):
+                care.close()
+        self.assertTrue(care.released)
+
     def test_a_reset_after_close_is_refused(self):
         # A retired dashboard still answers, and a new one may have the file.
         old = self._open()

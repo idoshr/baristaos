@@ -296,10 +296,11 @@ class Maintenance:
         is refused.
         """
         with self._lock:
-            self._stop = True
-            self._final_error = None  # A second close tries the write again.
+            # Asked for before _stop, which a second close finds set: a new
+            # dashboard may have the file by then, so nothing is written.
             if self._counts != self._saved:
                 self._request_save_locked()
+            self._stop = True
             self._wake.set()
             writer = self._writer
         if writer is not None:
@@ -307,7 +308,7 @@ class Maintenance:
             if writer.is_alive():
                 raise TimeoutError("maintenance write did not finish")
         with self._lock:
-            error = self._final_error
+            error, self._final_error = self._final_error, None
         if error is not None:
             raise MaintenanceSaveError(
                 f"The last counts were not saved to {self.state_path}: {error}"
@@ -342,11 +343,16 @@ class Maintenance:
             )
 
     def _request_save_locked(self) -> None:
-        """Wake the writer, starting it on first use. Caller holds ``_lock``."""
+        """Wake the writer, starting it on first use. Caller holds ``_lock``.
+
+        Does nothing once :attr:`released`: another store may have the file.
+        """
         self._last_save = monotonic()
         if not self.state_path:
             return
         if self._writer is None or not self._writer.is_alive():
+            if self._stop and self._resets == 0:
+                return
             self._writer = threading.Thread(
                 target=self._write_loop, name="maintenance", daemon=True
             )

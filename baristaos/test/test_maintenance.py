@@ -309,8 +309,10 @@ class TestFile(unittest.TestCase):
             mock.patch.object(module, "atomic_write_json", side_effect=OSError("full")),
         ):
             care.add_shot()
-            with self.assertRaises(MaintenanceSaveError):
-                care.close()
+            for _ in range(500):
+                if "Could not save maintenance" in out.getvalue():
+                    break
+                sleep(0.01)
         self.assertIn("Could not save maintenance", out.getvalue())
         # The same total: no new water, only the write that is still owed.
         care.update(0.0)
@@ -365,6 +367,18 @@ class TestFile(unittest.TestCase):
                 care.close()
         # As with the tank, a new dashboard may still open the file.
         self.assertTrue(care.released)
+        new = self._open(save_interval=0)
+        new.add_shot()
+        new.close()
+        # Nothing the old one is still told may replace what that wrote.
+        care.save_interval = 0
+        care.close()
+        care.add_shot()
+        care.update(900.0)
+        care.close()
+        self.assertTrue(care.released)
+        self.assertEqual(self._disk()["backflush"]["shots"], 1)
+        self.assertEqual(self._disk()["backflush"]["ml"], 0.0)
 
     def test_a_reset_after_close_is_refused(self):
         # A retired dashboard still answers, and a new one may have the file.

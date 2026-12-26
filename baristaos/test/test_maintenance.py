@@ -579,6 +579,28 @@ class TestMachineFeed(unittest.TestCase):
         server.update([meter], True)
         self.assertEqual(self._ml(server), 0.0)
 
+    def test_a_refill_during_the_last_reading_waits_for_it(self):
+        server, _ = self._flow_server()
+        app = BaristaOS(analog_devices=[], digital_sensors=[], web_server=server)
+        threads = []
+
+        def refill():
+            with server._feed_lock:
+                server.maintenance.discount_at_total(205.0, 205.0)
+
+        def collect(sensors, health):
+            # Read before the refill, and fed to the counters after it.
+            read = {"tank_ml": 200.0}
+            threads.append(threading.Thread(target=refill))
+            threads[0].start()
+            threads[0].join(0.2)
+            return read
+
+        with mock.patch("baristaos.app.collect_sensor_readings", collect):
+            app._feed_tank_final()
+        threads[0].join(5)
+        self.assertEqual(self._ml(server), 0.0)
+
     def _headless(self, **kwargs):
         return BaristaOS(analog_devices=[], digital_sensors=[], **kwargs)
 

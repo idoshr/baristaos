@@ -1,6 +1,7 @@
 import math
 import signal
 import threading
+from contextlib import nullcontext
 from time import localtime, monotonic
 from typing import Any, Optional
 
@@ -325,10 +326,15 @@ class BaristaOS:
         """Give the tank the last flow total, once the sensors have stopped."""
         now = monotonic()
         health = {name: item.snapshot(now) for name, item in self._health.items()}
-        readings = collect_sensor_readings(self.all_sensors, health)
-        if readings["tank_ml"] is not None:
-            self.tank.update(readings["tank_ml"])
-            self.maintenance.update(readings["tank_ml"])
+        # The dashboard still answers. As on a tick, read under its lock: a
+        # refill may feed a newer total, and an older one after it would look
+        # like a meter that started over.
+        server = self.web_server
+        with server._feed_lock if server is not None else nullcontext():
+            readings = collect_sensor_readings(self.all_sensors, health)
+            if readings["tank_ml"] is not None:
+                self.tank.update(readings["tank_ml"])
+                self.maintenance.update(readings["tank_ml"])
 
     def _stop_sensors(self) -> None:
         for sensor in list(self.all_sensors):

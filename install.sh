@@ -453,6 +453,10 @@ write_env_file() {
 # HA_TOKEN=
 # Minutes until the group counts as heat-soaked. 0 turns the timer off.
 # HEAT_SOAK_MINUTES=25
+# Shot time window in seconds and target volume in ml, for the dial-in hint.
+# SHOT_TIME_LOW_S=25
+# SHOT_TIME_HIGH_S=30
+# SHOT_TARGET_ML=36
 # Maintenance reminders: shots or litres until one is due. 0 is off.
 # BACKFLUSH_AFTER_SHOTS=0
 # BACKFLUSH_AFTER_LITERS=0

@@ -31,6 +31,7 @@ from baristaos.scale import DEFAULT_STATE_PATH as DEFAULT_SCALE_PATH
 from baristaos.scale import ScaleService, ScaleSettings
 from baristaos.shot_history import DEFAULT_STATE_PATH as DEFAULT_SHOT_HISTORY_PATH
 from baristaos.shot_history import ShotHistory
+from baristaos.shot_targets import targets_from_env
 from baristaos.sqlite_store import SqliteShotHistory, database_names
 from baristaos.state_home import expand_state_path
 from baristaos.storage import (
@@ -536,10 +537,10 @@ def build_web_server(sim=False):
     with a different STORAGE_BACKEND, WEB_HOST, WEB_PORT, SHOT_HISTORY_MAX
     (read with JSON only), REFERENCE_SHOTS_STATE, BEAN_BAGS_STATE,
     VISUALIZER_STATE, MQTT_STATE, SCALE_STATE, CHANNELING_* threshold,
-    HEAT_SOAK_MINUTES, BACKFLUSH_AFTER_* or DESCALE_AFTER_* raises
-    ``ValueError`` rather than quietly returning a server without them. So
-    does a reference, bean bags or Visualizer file that shares a name with a
-    state file, this
+    HEAT_SOAK_MINUTES, SHOT_TIME_LOW_S, SHOT_TIME_HIGH_S, SHOT_TARGET_ML,
+    BACKFLUSH_AFTER_* or DESCALE_AFTER_* raises ``ValueError`` rather than
+    quietly returning a server without them. So does a reference, bean bags
+    or Visualizer file that shares a name with a state file, this
     server's or another open one's, counting the ``.bak`` each store keeps
     beside its file: a write to one would replace the other. With SQLite,
     the database and its ``-wal`` and ``-shm`` count as state files, and so
@@ -569,6 +570,7 @@ def build_web_server(sim=False):
     max_shots = _shot_history_max(backend)
     channeling = channeling_from_env()
     heat_soak_minutes = heat_soak_from_env()
+    shot_targets = targets_from_env()
     limits = limits_from_env()
     profile_path, tank_path, shot_path = _state_paths(sim)
     reference_path = _reference_path(sim)
@@ -632,6 +634,7 @@ def build_web_server(sim=False):
             scale_file,
             channeling,
             heat_soak_minutes,
+            shot_targets,
             limits,
         )
         held = (
@@ -646,6 +649,7 @@ def build_web_server(sim=False):
             _state_file(cached.scale.state_path),
             cached.shot_history.channeling,
             cached.heat_soak_minutes,
+            cached.shot_targets,
             cached.maintenance.limits,
         )
         if wanted != held:
@@ -654,6 +658,7 @@ def build_web_server(sim=False):
                 "STORAGE_BACKEND, WEB_HOST, WEB_PORT, SHOT_HISTORY_MAX, "
                 "REFERENCE_SHOTS_STATE, BEAN_BAGS_STATE, VISUALIZER_STATE, "
                 "MQTT_STATE, SCALE_STATE, CHANNELING_*, HEAT_SOAK_MINUTES, "
+                "SHOT_TIME_LOW_S / SHOT_TIME_HIGH_S / SHOT_TARGET_ML, "
                 f"BACKFLUSH_AFTER_*, DESCALE_AFTER_* = {held}, not {wanted}"
             )
         return cached
@@ -728,6 +733,7 @@ def build_web_server(sim=False):
             mqtt=MqttSettings(state_path=mqtt_path),
             scale=_scale_service(scale_path),
             heat_soak_minutes=heat_soak_minutes,
+            shot_targets=shot_targets,
             maintenance=maintenance,
         )
         cleanup.pop_all()

@@ -105,6 +105,115 @@ class TestHeatSoakLine:
         assert "getElementById('soak-line').hidden = true;" in offline
 
 
+class TestDialInHint:
+    def hint(self, seconds, ml, target="null", window="25, 30", extra=""):
+        shot = "{seconds: %s, ml: %s%s}" % (seconds, ml, extra)
+        return call(f"logic.dialInHint({shot}, {window}, {target})")
+
+    def test_time_alone_decides_without_a_volume_target(self):
+        assert self.hint(18, 36) == "Ran fast, try a finer grind"
+        assert self.hint(24.9, 5) == "Ran fast, try a finer grind"
+        assert self.hint(25, 5) == "On target"
+        assert self.hint(30, 90) == "On target"
+        assert self.hint(30.1, 36) == "Ran long, try a coarser grind"
+
+    def test_the_configured_window_is_used(self):
+        assert self.hint(32, 36, window="31, 36") == "On target"
+        assert self.hint(27, 36, window="31, 36") == "Ran fast, try a finer grind"
+
+    def test_a_volume_target_joins_in(self):
+        assert self.hint(27, 32.4, 36) == "On target"
+        assert self.hint(27, 39.6, 36) == "On target"
+        assert self.hint(27, 25, 36) == (
+            "Good time, low volume, try a coarser grind · 25 ml, target 36 ml"
+        )
+        assert self.hint(27, 50.5, 36) == (
+            "Good time, high volume, try a finer grind · 50.5 ml, target 36 ml"
+        )
+        assert self.hint(18, 50, 36) == (
+            "Ran fast, try a finer grind · 50 ml, target 36 ml"
+        )
+        assert self.hint(40, 36, 36) == "Ran long, try a coarser grind"
+
+    def test_no_hint_without_a_shot_to_judge(self):
+        assert call("logic.dialInHint(undefined, 25, 30, null)") == ""
+        assert call("logic.dialInHint({ml: 36}, 25, 30, null)") == ""
+        assert self.hint(18, 700, extra=", volume_suspect: true") == ""
+        # No volume to compare: the time still counts.
+        assert self.hint(27, "null", 36) == "On target"
+
+    def test_the_globals_carry_the_targets(self):
+        got = call(
+            "logic.shotGlobals({shot_time_low_s: 28, shot_time_high_s: 35,"
+            " shot_target_ml: 40, ml_per_cup: 36})"
+        )
+        assert (got["low"], got["high"], got["targetMl"]) == (28, 35, 40)
+        assert got["aim"] == "Aiming for 28 to 35 s"
+        default = call("logic.shotGlobals(null)")
+        assert (default["low"], default["high"]) == (25, 30)
+        assert default["targetMl"] is None
+
+    def test_the_page_uses_the_targets_everywhere(self):
+        page = (LOGIC.parent / "index.html").read_text(encoding="utf-8")
+        assert 'id="dial-in-hint" hidden' in page
+        assert "SHOT_WINDOW" not in page
+        assert "getElementById('shot-aim').textContent = shotGlobals.aim;" in page
+
+    def test_a_new_window_repaints_the_tiles_and_the_history(self):
+        page = (LOGIC.parent / "index.html").read_text(encoding="utf-8")
+        setter = page[page.index("function setShotGlobals(globals)") :]
+        setter = setter[: setter.index("\n}\n") + 3]
+        script = (
+            "let shotGlobals, pullsSig, historySig;"
+            "const readShotGlobals = sent => sent;\n"
+            + setter
+            + "const after = next => {"
+            " shotGlobals = {low: 25, high: 30};"
+            " pullsSig = 'tiles'; historySig = 'rows';"
+            " setShotGlobals(next);"
+            " return [pullsSig, historySig, shotGlobals.low, shotGlobals.high]; };"
+            "process.stdout.write(JSON.stringify(["
+            "after({low: 24, high: 30}), after({low: 25, high: 31}),"
+            " after({low: 25, high: 30}), after(null)]));"
+        )
+        low, high, same, missing = run_node(script)
+        assert low == ["", "", 24, 30]
+        assert high == ["", "", 25, 31]
+        assert same == missing == ["tiles", "rows", 25, 30]
+
+    def test_a_poll_cannot_step_over_a_narrow_window_without_the_cue(self):
+        page = (LOGIC.parent / "index.html").read_text(encoding="utf-8")
+        source = page[page.index("function inCueWindow(seconds)") :]
+        source = source[: source.index("\n}\n") + 3]
+        script = (
+            "let shotGlobals = {low: 27, high: 28};\n"
+            + source
+            + "const narrow = [26.9, 28.1, 29.1].map(inCueWindow);"
+            "shotGlobals = {low: 25, high: 30};"
+            "process.stdout.write(JSON.stringify("
+            "[narrow, [24.9, 25, 30, 30.1].map(inCueWindow)]));"
+        )
+        assert run_node(script) == [
+            [False, True, False],
+            [False, True, True, False],
+        ]
+        assert "inCueWindow(machine.shot.seconds)," in page
+
+    def test_an_older_cached_script_still_gets_the_configured_window(self):
+        page = (LOGIC.parent / "index.html").read_text(encoding="utf-8")
+        reader = page[page.index("function readShotGlobals(globals)") :]
+        reader = reader[: reader.index("\n}\n") + 3]
+        script = (
+            "const DashboardLogic = {shotGlobals: () => ({aim: 'old text'})};\n"
+            + reader
+            + "process.stdout.write(JSON.stringify([readShotGlobals("
+            "{shot_time_low_s: 28, shot_time_high_s: 35}), readShotGlobals(null)]));"
+        )
+        sent, unset = run_node(script)
+        assert (sent["low"], sent["high"], sent["targetMl"]) == (28, 35, None)
+        assert (unset["low"], unset["high"]) == (25, 30)
+
+
 class TestMaintenanceReminder:
     NOW = "new Date(2026, 11, 25).getTime()"
 

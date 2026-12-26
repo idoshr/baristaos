@@ -1468,6 +1468,17 @@ components:
           type: object
         globals:
           type: object
+          description: The shot settings every machine shares.
+          properties:
+            shot_time_low_s:
+              type: number
+            shot_time_high_s:
+              type: number
+            shot_target_ml:
+              type: number
+              description: Left out when no SHOT_TARGET_ML is set.
+            ml_per_cup:
+              type: number
         shots:
           $ref: "#/components/schemas/StatusShots"
         beans:

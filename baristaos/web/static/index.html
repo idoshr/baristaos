@@ -1054,6 +1054,14 @@
     font-variant-numeric: tabular-nums;
   }
 
+  .dial-in-hint {
+    margin: 2px 0 0;
+    font-size: 14px;
+    font-weight: 500;
+    line-height: 1.35;
+    color: var(--ink);
+  }
+
   /* Bean bags, issue 148. The active bag is one quiet line under the
      last shot. The low-bag notice uses the notice tokens, like the
      calibration hint, with a warning mark so it reads without colour.
@@ -2462,6 +2470,7 @@
   body.glance #skeletons,
   body.glance footer,
   body.glance .warm,
+  body.glance .dial-in-hint,
   body.glance .bean-now,
   body.glance .bean-status,
   body.glance #hero-curve {
@@ -2555,6 +2564,7 @@
       </div>
       <p class="soak-line" id="soak-line" hidden></p>
       <p class="last-shot-line" id="last-shot-line" hidden></p>
+      <p class="dial-in-hint" id="dial-in-hint" hidden></p>
       <div class="bean-now" id="bean-now" hidden>
         <p class="bean-line" id="bean-line"></p>
         <p class="bean-note" id="bean-note" hidden></p>
@@ -2845,8 +2855,7 @@
 <script src="/dashboard_logic.js"></script>
 <script>
 // What a barista actually watches for: 9 bar at the group, a boiler sitting
-// around 1 bar, and a double landing in the 25-30 second window.
-const SHOT_WINDOW = [25, 30];   // seconds: a well-paced double
+// around 1 bar, and a double landing in the target window (shotGlobals).
 const SHOT_SCALE = 40;          // seconds shown by the shot progress track
 
 // A small line icon per state, so heating and brewing are told apart by
@@ -2881,16 +2890,23 @@ const escapeHtml = value => String(value).replace(
 
 // Where a pull of this length lands against the target window.
 function verdictOf(seconds) {
-  return DashboardLogic.shotVerdict(seconds, SHOT_WINDOW[0], SHOT_WINDOW[1]);
+  return DashboardLogic.shotVerdict(seconds, shotGlobals.low, shotGlobals.high);
+}
+
+// When the buzz and flash may fire. Polls are a second or more apart and could
+// step over a narrow window, so the cue gets at least two seconds.
+function inCueWindow(seconds) {
+  return seconds >= shotGlobals.low &&
+    seconds <= Math.max(shotGlobals.high, shotGlobals.low + 2);
 }
 
 // The target window drawn on both the live shot track and the history
 // strip; one helper keeps them honest when the window or scale moves.
 function windowStyle() {
-  return {
-    left: `${SHOT_WINDOW[0] / SHOT_SCALE * 100}%`,
-    width: `${(SHOT_WINDOW[1] - SHOT_WINDOW[0]) / SHOT_SCALE * 100}%`,
-  };
+  // A window past the end of the track stops at its edge.
+  const at = seconds => Math.min(100, seconds / SHOT_SCALE * 100);
+  const left = at(shotGlobals.low);
+  return { left: `${left}%`, width: `${at(shotGlobals.high) - left}%` };
 }
 
 // ---- state card ----------------------------------------------------------
@@ -2956,15 +2972,12 @@ function renderState(machine, pressure, recent) {
   shot.hidden = !presentation.showShot;
   const shotSeconds = document.getElementById('shot-seconds');
   if (presentation.showShot && machine.shot) {
-    const inWindow =
-      machine.shot.seconds >= SHOT_WINDOW[0] &&
-      machine.shot.seconds <= SHOT_WINDOW[1];
     // Same transition as the buzz: not on the first sighting (the page
     // may have loaded mid-window), and only once per shot. The flash is
     // the visual half of that cue; reduced motion skips it.
     const cue = DashboardLogic.noteShotWindow(
       { shotSeen: shotSeen, buzzedInWindow: buzzedInWindow },
-      inWindow,
+      inCueWindow(machine.shot.seconds),
       window.matchMedia('(prefers-reduced-motion: reduce)').matches
     );
     shotSeen = cue.shotSeen;
@@ -2982,7 +2995,7 @@ function renderState(machine, pressure, recent) {
     const verdict = liveSuspect
       ? ''
       : DashboardLogic.liveVerdict(
-        machine.shot.seconds, SHOT_WINDOW[0], SHOT_WINDOW[1]
+        machine.shot.seconds, shotGlobals.low, shotGlobals.high
       );
     document.getElementById('shot-verdict').textContent = verdict;
     document.getElementById('shot-verdict').hidden = liveSuspect;
@@ -3023,7 +3036,7 @@ function renderState(machine, pressure, recent) {
   if (presentation.showShot) {
     detailEl.hidden = true;
     sinceEl.hidden = true;
-    document.getElementById('shot-aim').textContent = detail;
+    document.getElementById('shot-aim').textContent = shotGlobals.aim;
   } else if (sinceOnly) {
     sinceEl.hidden = false;
     sinceEl.textContent = detail;
@@ -3054,6 +3067,15 @@ function renderState(machine, pressure, recent) {
     : DashboardLogic.lastShotLine(lastShot, sameShot && newest.volume_suspect === true);
   lastLine.hidden = !lastText;
   lastLine.textContent = lastText;
+  // Only for the saved shot the line above names. A flush saves no shot.
+  const hintLine = document.getElementById('dial-in-hint');
+  const hintText = lastText && sameShot && typeof DashboardLogic.dialInHint === 'function'
+    ? DashboardLogic.dialInHint(
+      newest, shotGlobals.low, shotGlobals.high, shotGlobals.targetMl
+    )
+    : "";
+  hintLine.hidden = !hintText;
+  hintLine.textContent = hintText;
 
   syncBrewbar();
 }
@@ -3311,7 +3333,7 @@ function paintRecentTiles(tiles) {
   tiles.forEach(shot => {
     const suspect = shot.volume_suspect === true;
     const tile = DashboardLogic.recentTile(
-      Number(shot.seconds), Number(shot.ml), SHOT_WINDOW[0], SHOT_WINDOW[1], suspect
+      Number(shot.seconds), Number(shot.ml), shotGlobals.low, shotGlobals.high, suspect
     );
     const button = document.createElement('button');
     button.type = 'button';
@@ -3515,7 +3537,7 @@ function paintHistoryList() {
 
     const rowSuspect = shot.volume_suspect === true;
     const verdict = DashboardLogic.recentTile(
-      Number(shot.seconds), Number(shot.ml), SHOT_WINDOW[0], SHOT_WINDOW[1], rowSuspect
+      Number(shot.seconds), Number(shot.ml), shotGlobals.low, shotGlobals.high, rowSuspect
     );
     const mark = document.createElement('span');
     mark.className = `mark ${verdict.key}`;
@@ -3810,7 +3832,7 @@ function paintShot(detail, shot, reference) {
   ];
   if (!suspect) {
     bits.push(escapeHtml(
-      DashboardLogic.recentTile(seconds, ml, SHOT_WINDOW[0], SHOT_WINDOW[1]).label
+      DashboardLogic.recentTile(seconds, ml, shotGlobals.low, shotGlobals.high).label
     ));
   }
   if (typeof shot.peak_head_bar === 'number') {
@@ -4638,16 +4660,38 @@ async function shareShotCard(shot) {
 // ---- machine profile -----------------------------------------------------
 
 let activeProfile = null;
-let shotGlobals = DashboardLogic.shotGlobals(null);
+// The page can run with the previous dashboard_logic.js from the cache, which
+// gives the texts but not the numbers. The numbers then come from the same
+// globals as the texts, so both name one window.
+function readShotGlobals(globals) {
+  const sent = globals || {};
+  return Object.assign({
+    low: typeof sent.shot_time_low_s === 'number' ? sent.shot_time_low_s : 25,
+    high: typeof sent.shot_time_high_s === 'number' ? sent.shot_time_high_s : 30,
+    targetMl: null,
+  }, DashboardLogic.shotGlobals(globals));
+}
+let shotGlobals = readShotGlobals(null);
 let machineState = null;
 let catalog = [];
 let pendingSwitch = null;
 let pickerOpen = false;
 let awaitToastFor = null;
 
+function setShotGlobals(globals) {
+  if (!globals) return;
+  const next = readShotGlobals(globals);
+  // BaristaOS restarted with another window: every tile and row is judged anew.
+  if (next.low !== shotGlobals.low || next.high !== shotGlobals.high) {
+    pullsSig = '';
+    historySig = '';
+  }
+  shotGlobals = next;
+}
+
 function applyMachineChrome(profile, globals) {
   activeProfile = profile || null;
-  if (globals) shotGlobals = DashboardLogic.shotGlobals(globals);
+  setShotGlobals(globals);
   const accentId = profile && profile.theme && profile.theme.accent;
   const theme = DashboardLogic.accentTheme(accentId || 'crema');
   const root = document.documentElement;
@@ -5304,7 +5348,7 @@ async function loadCatalog() {
     if (!res.ok) return;
     const body = await res.json();
     catalog = body.profiles || [];
-    if (body.globals) shotGlobals = DashboardLogic.shotGlobals(body.globals);
+    setShotGlobals(body.globals);
     document.getElementById('shot-time-value').textContent = shotGlobals.shotTime;
     document.getElementById('cup-size-value').textContent = shotGlobals.cupSize;
     if (pickerOpen) paintPicker();

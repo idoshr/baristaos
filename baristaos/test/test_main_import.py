@@ -17,6 +17,7 @@ from pathlib import Path
 from unittest import mock
 
 from baristaos.channeling_guard import ENV_NAMES as CHANNELING_NAMES
+from baristaos.shot_targets import ENV_NAMES as TARGET_NAMES
 
 ROOT = Path(__file__).resolve().parents[2]
 REAL_FILES = (
@@ -48,6 +49,7 @@ CLEARED = (
     "WATER_TANK_ML",
     "WATER_TANK_STATE",
     "WEB_HOST",
+    *TARGET_NAMES,
 ) + CHANNELING_NAMES
 
 # Hardware sensor builders that record the call instead of opening drivers.
@@ -262,6 +264,13 @@ except ValueError as error:
     assert "CHANNELING_*" in str(error), error
 else:
     raise AssertionError("other channeling thresholds got the first server back")
+# The page judges every shot by the targets: other targets, other server.
+try:
+    main.build_from_env(sim=False, environ={"SHOT_TARGET_ML": "36"})
+except ValueError as error:
+    assert "SHOT_TARGET_ML" in str(error), error
+else:
+    raise AssertionError("another volume target got the first server back")
 # The same thresholds written another way are the same thresholds.
 _, _, _, same, _ = main.build_from_env(
     sim=False, environ={"CHANNELING_DROP_BAR": "1.50", "CHANNELING_TAIL_SECONDS": ""}

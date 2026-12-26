@@ -601,6 +601,42 @@ class TestMachineFeed(unittest.TestCase):
         threads[0].join(5)
         self.assertEqual(self._ml(server), 0.0)
 
+    def test_a_shot_a_refill_is_closing_is_counted_before_shutdown_ends(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, "care.json")
+            server = StatusServer(
+                tank=WaterTank(state_path=None),
+                shot_history=ShotHistory(state_path=None),
+                maintenance=Maintenance(path, ALWAYS),
+            )
+            app = BaristaOS(analog_devices=[], digital_sensors=[], web_server=server)
+            entered, release = threading.Event(), threading.Event()
+
+            def slow_close():
+                # The shot is saved; its callback has not run yet.
+                entered.set()
+                release.wait(10)
+                server.classifier.on_shot_closed(True)
+
+            def refill():
+                with server._feed_lock:
+                    slow_close()
+
+            thread = threading.Thread(target=refill, daemon=True)
+
+            def last_reading():
+                thread.start()
+                entered.wait(5)
+
+            app._feed_tank_final = last_reading
+            timer = threading.Timer(0.3, release.set)
+            timer.start()
+            app.shutdown()
+            release.set()
+            thread.join(5)
+            with open(path, encoding="utf-8") as handle:
+                self.assertEqual(json.load(handle)["descale"]["shots"], 1)
+
     def _headless(self, **kwargs):
         return BaristaOS(analog_devices=[], digital_sensors=[], **kwargs)
 

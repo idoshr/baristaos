@@ -295,6 +295,10 @@ class BaristaOS:
         self._stop.set()
         self._stop_sensors()
         close = getattr(self.classifier, "close_open_pull", None)
+        if self.web_server is not None:
+            # Under the feed lock: a refill that is closing the pull has
+            # counted its shot before the counters close below.
+            close = self.web_server._close_open_pull
         if close is not None:
             # Closing a suspect pull discounts the tank, so the tank needs
             # the flow total the pull was measured against.

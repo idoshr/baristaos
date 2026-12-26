@@ -60,6 +60,11 @@ dht = [
 ha = [
   "requests==2.32.5",
 ]
+# Optional MQTT publisher. Pure Python, and imported only when a broker is
+# set up in ~/.baristaos/mqtt.json.
+mqtt = [
+  "paho-mqtt==2.2.0",
+]
 # Optional Bluetooth scale, imported only once a scale is saved. dbus-fast is
 # bleak's own dependency on Linux. 1.17.0 is the last release with a
 # pure-Python wheel: later ones have no armv7 wheel and need a compiler.

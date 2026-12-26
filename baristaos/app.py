@@ -7,6 +7,7 @@ from typing import Any, Optional
 from baristaos.analog_sensor.analog_sensor import AnalogSensor
 from baristaos.home_assistant import HomeAssistantPublisher, machine_states
 from baristaos.machine_state import MachineStateClassifier
+from baristaos.mqtt import MqttPublisher
 from baristaos.scale import ScaleService
 from baristaos.sd_notify import notify_systemd
 from baristaos.shot_history import ShotHistory
@@ -70,6 +71,7 @@ class BaristaOS:
         tank: Optional[WaterTank] = None,
         shot_history: Optional[ShotHistory] = None,
         classifier: Optional[MachineStateClassifier] = None,
+        mqtt: Optional[MqttPublisher] = None,
         scale: Optional[ScaleService] = None,
     ):
         """
@@ -89,6 +91,8 @@ class BaristaOS:
                 Headless runs keep their own, in memory unless a path is set.
             shot_history: Shot log. Same rule as ``tank``.
             classifier: Machine state. Same rule as ``tank``.
+            mqtt: MQTT publisher. It reads the machine, tank and newest shot
+                on its own thread, and stays idle until a broker is set up.
             scale: Bluetooth scale. Same rule as ``tank``. It stays idle until
                 one is set up.
         """
@@ -134,6 +138,9 @@ class BaristaOS:
         self._publisher = (
             HomeAssistantPublisher(client_ha) if client_ha is not None else None
         )
+        self._mqtt = mqtt
+        if mqtt is not None:
+            mqtt.source = self._mqtt_snapshot
         self._health = {
             sensor.name: SensorHealth(sensor.name) for sensor in self.all_sensors
         }
@@ -159,6 +166,8 @@ class BaristaOS:
                 self.web_server.start()
             if self._publisher:
                 self._publisher.start()
+            if self._mqtt is not None:
+                self._mqtt.start()
             if self._scale is not None:
                 self._scale.start()
                 self._scale_started = True
@@ -268,7 +277,8 @@ class BaristaOS:
         poll returns as soon as its stop flag is set.
         """
         if self._shut_down:
-            # A second run() connected the scale again.
+            # Another run() started these again.
+            self._stop_mqtt()
             self._stop_scale()
             return
         self._shut_down = True
@@ -292,8 +302,13 @@ class BaristaOS:
                 self._quiet("Could not save the water tank", save)
         if self._publisher is not None:
             self._publisher.stop()
+        self._stop_mqtt()
         # After the open shot was saved with its yield.
         self._stop_scale()
+
+    def _stop_mqtt(self) -> None:
+        if self._mqtt is not None:
+            self._quiet("Could not stop the MQTT publisher", self._mqtt.stop)
 
     def _stop_scale(self) -> None:
         """Let go of the scale if this app started it. Another may share it."""
@@ -394,6 +409,18 @@ class BaristaOS:
             health.record_failure(problem, now)
             return
         health.record_success(now)
+
+    def _mqtt_snapshot(self) -> dict:
+        """What the MQTT publisher sends. Runs on its thread, not this loop.
+
+        Copies taken under each store's own lock, as ``/api/status`` does.
+        """
+        recent = self.shot_history.status_summary(limit=1)["recent"]
+        return {
+            "machine": self.classifier.snapshot(),
+            "tank": self.tank.snapshot(),
+            "last_shot": recent[0] if recent else None,
+        }
 
     def _ha_states(self):
         """Sensor entities that read successfully, plus machine, shot and tank."""

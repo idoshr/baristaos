@@ -23,6 +23,8 @@ from baristaos.json_export import export_json
 from baristaos.machine_profile import DEFAULT_STATE_PATH as DEFAULT_MACHINE_PROFILE_PATH
 from baristaos.machine_profile import MachineProfileStore
 from baristaos.machine_state import MachineStateClassifier
+from baristaos.mqtt import DEFAULT_STATE_PATH as DEFAULT_MQTT_PATH
+from baristaos.mqtt import MqttPublisher, MqttSettings
 from baristaos.reference_shots import DEFAULT_STATE_PATH as DEFAULT_REFERENCE_PATH
 from baristaos.scale import DEFAULT_STATE_PATH as DEFAULT_SCALE_PATH
 from baristaos.scale import ScaleService, ScaleSettings
@@ -168,6 +170,12 @@ def _visualizer_path(sim):
     return os.environ.get("VISUALIZER_STATE", default)
 
 
+def _mqtt_path(sim):
+    """The MQTT settings file. Read with the dashboard on or off."""
+    default = "~/.baristaos/sim_mqtt.json" if sim else DEFAULT_MQTT_PATH
+    return os.environ.get("MQTT_STATE", default)
+
+
 def _scale_path(sim):
     """The Bluetooth scale's settings. Read with the dashboard on or off."""
     default = "~/.baristaos/sim_scale.json" if sim else DEFAULT_SCALE_PATH
@@ -179,6 +187,7 @@ def _scale_path(sim):
 # calls it. None of them may be a store's file.
 _SETTINGS_FILES = (
     ("visualizer", "VISUALIZER_STATE", "Visualizer file"),
+    ("mqtt", "MQTT_STATE", "MQTT settings file"),
     ("scale", "SCALE_STATE", "scale settings file"),
 )
 
@@ -285,23 +294,30 @@ def _check_json_files(own: FrozenSet[str], path: str, json_files) -> None:
     ``-shm``, or a profile, tank or calibration file (``own``): a write to
     one would replace the shots, references or bags kept there, and opening
     the database could take one as its WAL. Nor may one be a file an open
-    dashboard writes, or its Visualizer or scale settings file, which it
+    dashboard writes, or its Visualizer, MQTT or scale settings file, which it
     can delete. Once this dashboard is open, ``_server_kept_names`` keeps them
     from later ones.
     """
     database = _database_names(path)
     # What an open dashboard writes, or can delete.
     taken: Set[str] = set()
-    scale_files: Set[str] = set()
+    settings_files: Dict[str, Set[str]] = {
+        "MQTT settings file": set(),
+        "scale settings file": set(),
+    }
     for other in _web_servers.values():
         if not _web_server_is_released(other):
             taken |= _server_names(other) | _state_names(other.visualizer.state_path)
-            scale_files |= _state_names(other.scale.state_path)
+            theirs = _server_settings_names(other)
+            for label, files in settings_files.items():
+                files |= theirs[label]
     for setting, json_path in json_files:
         names = _state_names(json_path)
-        if names & scale_files:
+        for label, files in settings_files.items():
+            if not names & files:
+                continue
             raise ValueError(
-                f"{setting} {_state_file(json_path)} is the scale settings file "
+                f"{setting} {_state_file(json_path)} is the {label} "
                 "of an open dashboard, counting each file's .bak: it is kept as "
                 "it is for going back to JSON"
             )
@@ -365,6 +381,7 @@ def _check_dashboard_off_files(sim) -> None:
                 ("MACHINE_PROFILE_STATE", profile_path),
                 ("WATER_TANK_STATE", tank_path),
                 *_json_files(sim),
+                ("MQTT_STATE", _mqtt_path(sim)),
                 ("SCALE_STATE", _scale_path(sim)),
                 *_calibration_files(),
             ),
@@ -373,14 +390,18 @@ def _check_dashboard_off_files(sim) -> None:
         _check_open_databases(
             _state_names(profile_path, tank_path, shot_path, _beans_path(sim))
         )
-    # The scale is used without the dashboard too.
+    # The MQTT settings and the scale are used without the dashboard too.
     own = _state_names(
         profile_path,
         tank_path,
         *(path for _, path in _json_files(sim)),
         *(path for _, path in _calibration_files()),
     ) | _database_names(_database_path(sim))
+    _check_settings_file(own, _mqtt_path(sim), "mqtt")
     _check_settings_file(own, _scale_path(sim), "scale")
+    _check_settings_files_differ(
+        _mqtt_path(sim), _scale_path(sim), _visualizer_path(sim)
+    )
 
 
 def _json_files(sim) -> Tuple[Tuple[str, str], ...]:
@@ -459,9 +480,10 @@ def build_web_server(sim=False):
     so two tank or shot-history writers never share a file. A second call
     with a different STORAGE_BACKEND, WEB_HOST, WEB_PORT, SHOT_HISTORY_MAX
     (read with JSON only), REFERENCE_SHOTS_STATE, BEAN_BAGS_STATE,
-    VISUALIZER_STATE, SCALE_STATE, CHANNELING_* threshold or HEAT_SOAK_MINUTES
-    raises ``ValueError`` rather than quietly returning a server without
-    them. So does a reference, bean bags or Visualizer file that shares a name with a state file, this
+    VISUALIZER_STATE, MQTT_STATE, SCALE_STATE, CHANNELING_* threshold or
+    HEAT_SOAK_MINUTES raises ``ValueError`` rather than quietly returning a
+    server without them. So does a reference, bean bags or Visualizer file
+    that shares a name with a state file, this
     server's or another open one's, counting the ``.bak`` each store keeps
     beside its file: a write to one would replace the other. With SQLite,
     the database and its ``-wal`` and ``-shm`` count as state files, and so
@@ -474,10 +496,10 @@ def build_web_server(sim=False):
     file may be the database SQLite would use, or its ``-wal`` or ``-shm``.
     A Visualizer file is not a calibration file of
     this build or an earlier one either. Two dashboards may share a Visualizer file: it is read on
-    each use, never cached. The scale settings file follows the Visualizer
-    file's rules, and is never the Visualizer file. Two dashboards on one
-    scale settings file share one ``ScaleService``: it caches the settings,
-    and a scale talks to one connection at a time.
+    each use, never cached. The MQTT and scale settings files follow every
+    rule the Visualizer file does, and no two of the three are one file. Two
+    dashboards on one scale settings file share one ``ScaleService``: it
+    caches the settings, and a scale talks to one connection at a time.
     Once that server's stores are closed (the app shut down), a call builds a
     new one. With SQLite that waits until its database is closed too: a
     write that outlived the shutdown closes it when it ends, and until then
@@ -503,6 +525,8 @@ def build_web_server(sim=False):
         beans_file = _state_file(beans_path)
     visualizer_path = _visualizer_path(sim)
     visualizer_file = _state_file(visualizer_path)
+    mqtt_path = _mqtt_path(sim)
+    mqtt_file = _state_file(mqtt_path)
     scale_path = _scale_path(sim)
     scale_file = _state_file(scale_path)
     if db_path is None:
@@ -517,6 +541,7 @@ def build_web_server(sim=False):
                 ("WATER_TANK_STATE", tank_path),
                 *_json_files(sim),
                 ("VISUALIZER_STATE", visualizer_path),
+                ("MQTT_STATE", mqtt_path),
                 ("SCALE_STATE", scale_path),
                 *_calibration_files(),
             ),
@@ -532,8 +557,13 @@ def build_web_server(sim=False):
     if cached is not None and _web_server_is_closed(cached):
         raise ValueError(
             "the dashboard on these state files shut down, but a write that "
-            "outlived it still has the database "
-            f"{_state_file(cached.shot_history.state_path)} open"
+            "outlived it still has "
+            + (
+                f"the water tank file {_state_file(cached.tank.state_path)}"
+                if _tank_is_held(cached)
+                else f"the database {_state_file(cached.shot_history.state_path)}"
+            )
+            + " open"
         )
     if cached is not None:
         # The shot log caches each shot's channeling flag, so other
@@ -546,6 +576,7 @@ def build_web_server(sim=False):
             reference_file,
             beans_file,
             visualizer_file,
+            mqtt_file,
             scale_file,
             channeling,
             heat_soak_minutes,
@@ -558,6 +589,7 @@ def build_web_server(sim=False):
             _state_file(cached.references.state_path),
             _state_file(cached.beans.state_path),
             _state_file(cached.visualizer.state_path),
+            _state_file(cached.mqtt.state_path),
             _state_file(cached.scale.state_path),
             cached.shot_history.channeling,
             cached.heat_soak_minutes,
@@ -567,7 +599,8 @@ def build_web_server(sim=False):
                 "a dashboard on these state files is already open with "
                 "STORAGE_BACKEND, WEB_HOST, WEB_PORT, SHOT_HISTORY_MAX, "
                 "REFERENCE_SHOTS_STATE, BEAN_BAGS_STATE, VISUALIZER_STATE, "
-                f"SCALE_STATE, CHANNELING_*, HEAT_SOAK_MINUTES = {held}, not {wanted}"
+                "MQTT_STATE, SCALE_STATE, CHANNELING_*, HEAT_SOAK_MINUTES = "
+                f"{held}, not {wanted}"
             )
         return cached
     if db_path is not None:
@@ -596,16 +629,13 @@ def build_web_server(sim=False):
             profile_path, tank_path, shot_path, reference_path, beans_path
         )
         _check_open_databases(own)
-    # The dashboard can delete the Visualizer and scale settings files, so
-    # neither is ever a store's file or a calibration file, nor the other.
+    # The dashboard can delete the Visualizer, MQTT and scale settings files,
+    # so none is ever a store's file or a calibration file, nor another one.
     own |= _state_names(*(path for _, path in _calibration_files()))
     _check_visualizer_file(own, visualizer_path)
+    _check_settings_file(own, mqtt_path, "mqtt")
     _check_settings_file(own, scale_path, "scale")
-    if _state_names(scale_path) & _state_names(visualizer_path):
-        raise ValueError(
-            f"SCALE_STATE {scale_file} is also the Visualizer file, counting "
-            "each file's .bak"
-        )
+    _check_settings_files_differ(mqtt_path, scale_path, visualizer_path)
     profiles = MachineProfileStore(
         state_path=profile_path,
         read_env=True,
@@ -636,6 +666,7 @@ def build_web_server(sim=False):
             profiles=profiles,
             stores=stores,
             visualizer=VisualizerSettings(state_path=visualizer_path),
+            mqtt=MqttSettings(state_path=mqtt_path),
             scale=_scale_service(scale_path),
             heat_soak_minutes=heat_soak_minutes,
         )
@@ -703,9 +734,25 @@ def _check_visualizer_file(own: FrozenSet[str], path: str) -> None:
     _check_settings_file(own, path, "visualizer")
 
 
+def _check_settings_files_differ(
+    mqtt_path: str, scale_path: str, visualizer_path: str
+) -> None:
+    """Refuse one file for two kinds of settings, with the dashboard on or off."""
+    for variable, path, other, label in (
+        ("MQTT_STATE", mqtt_path, visualizer_path, "Visualizer file"),
+        ("SCALE_STATE", scale_path, visualizer_path, "Visualizer file"),
+        ("SCALE_STATE", scale_path, mqtt_path, "MQTT settings file"),
+    ):
+        if _state_names(path) & _state_names(other):
+            raise ValueError(
+                f"{variable} {_state_file(path)} is also the {label}, counting "
+                "each file's .bak"
+            )
+
+
 def _check_settings_file(own: FrozenSet[str], path: str, kind: str) -> None:
-    """Refuse a Visualizer or scale settings file that is a state file, here
-    or in an open dashboard.
+    """Refuse a Visualizer, MQTT or scale settings file that is a state file,
+    here or in an open dashboard.
 
     ``kind`` is its attribute in ``_SETTINGS_FILES``. The dashboard deletes
     the file when its settings are removed, so it must never be the shot log
@@ -728,6 +775,8 @@ def _check_settings_file(own: FrozenSet[str], path: str, kind: str) -> None:
             "sensors built in this process, counting each file's .bak"
         )
     for other in _web_servers.values():
+        if _web_server_is_released(other):
+            continue
         taken = _server_names(other)
         if names & taken:
             raise ValueError(
@@ -854,14 +903,22 @@ def _web_server_is_closed(server: StatusServer) -> bool:
     return any(getattr(store, "closed", False) for store in stores)
 
 
+def _tank_is_held(server: StatusServer) -> bool:
+    """True while a dashboard's tank can still write its file."""
+    return not server.tank.closed or server.tank.writing
+
+
 def _web_server_is_released(server: StatusServer) -> bool:
     """True once a dashboard that shut down no longer holds its files.
 
     A SQLite writer still in a transaction when ``close()`` timed out keeps
     the database open and closes it when it stops. Until then the dashboard
-    keeps its claims, so no other store opens its database.
+    keeps its claims, so no other store opens its database. The same goes
+    for a tank that is still open, or whose writer outlived its ``close()``.
     """
     if not _web_server_is_closed(server):
+        return False
+    if _tank_is_held(server):
         return False
     history = server.shot_history
     return not isinstance(history, SqliteShotHistory) or history.database.closed
@@ -1135,7 +1192,7 @@ def export_json_files(sim, out=None) -> int:
     The database and the file names are the ones these settings use:
     ``SHOT_HISTORY_STATE`` (the database is in its folder),
     ``REFERENCE_SHOTS_STATE``, ``BEAN_BAGS_STATE``, and the simulator's
-    names with ``sim``. ``visualizer.json`` and ``scale.json`` are not
+    names with ``sim``. ``visualizer.json``, ``mqtt.json`` and ``scale.json`` are not
     part of it. Nothing is moved: not even a legacy state folder, which the service moves on its
     next start. Returns the exit status.
     """
@@ -1153,6 +1210,7 @@ def export_json_files(sim, out=None) -> int:
                 ("MACHINE_PROFILE_STATE", _state_paths(sim)[0]),
                 ("WATER_TANK_STATE", _state_paths(sim)[1]),
                 ("VISUALIZER_STATE", _visualizer_path(sim)),
+                ("MQTT_STATE", _mqtt_path(sim)),
                 ("SCALE_STATE", _scale_path(sim)),
                 # As the settings name them: calibration_path() would move
                 # a legacy folder.
@@ -1303,6 +1361,12 @@ def main(argv=None):
                 tank=tank,
                 shot_history=history,
                 classifier=classifier,
+                # Idle, and paho-mqtt not imported, until a broker is set up.
+                mqtt=MqttPublisher(
+                    serve.mqtt
+                    if serve is not None
+                    else MqttSettings(state_path=_mqtt_path(sim))
+                ),
                 scale=(
                     serve.scale
                     if serve is not None

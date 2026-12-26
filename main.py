@@ -560,7 +560,7 @@ def build_web_server(sim=False):
             "outlived it still has "
             + (
                 f"the water tank file {_state_file(cached.tank.state_path)}"
-                if cached.tank.writing
+                if _tank_is_held(cached)
                 else f"the database {_state_file(cached.shot_history.state_path)}"
             )
             + " open"
@@ -903,17 +903,22 @@ def _web_server_is_closed(server: StatusServer) -> bool:
     return any(getattr(store, "closed", False) for store in stores)
 
 
+def _tank_is_held(server: StatusServer) -> bool:
+    """True while a dashboard's tank can still write its file."""
+    return not server.tank.closed or server.tank.writing
+
+
 def _web_server_is_released(server: StatusServer) -> bool:
     """True once a dashboard that shut down no longer holds its files.
 
     A SQLite writer still in a transaction when ``close()`` timed out keeps
     the database open and closes it when it stops. Until then the dashboard
     keeps its claims, so no other store opens its database. The same goes
-    for a tank writer that outlived its ``close()``.
+    for a tank that is still open, or whose writer outlived its ``close()``.
     """
     if not _web_server_is_closed(server):
         return False
-    if server.tank.closed and server.tank.writing:
+    if _tank_is_held(server):
         return False
     history = server.shot_history
     return not isinstance(history, SqliteShotHistory) or history.database.closed

@@ -880,6 +880,13 @@ water_tank.atomic_write_json = slow
 serve.tank.update(0.0)
 serve.tank.update(5.0)
 serve.stores.close()
+# The tank is still open, so its file is still taken.
+try:
+    main.build_from_env(sim=True, environ=headless)
+except ValueError as error:
+    assert "already open" in str(error), error
+else:
+    raise AssertionError("accepted the file of an open tank")
 try:
     serve.tank.close(timeout=0.2)
 except TimeoutError:

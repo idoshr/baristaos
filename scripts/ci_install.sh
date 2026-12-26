@@ -135,10 +135,13 @@ printf 'keep-refs-\x03\n' | sudo -u keily tee /home/keily/.baristaos/reference_s
 printf 'keep-beans-\x04\n' | sudo -u keily tee /home/keily/.baristaos/beans.json >/dev/null
 printf 'keep-beans-bak-\x05\n' | sudo -u keily tee /home/keily/.baristaos/beans.json.bak >/dev/null
 # Shots and water since the last backflush and descale.
-printf 'keep-maintenance-\x11\n' | sudo -u keily tee /home/keily/.baristaos/water_tank_maintenance.json >/dev/null
+printf 'keep-maintenance-\x13\n' | sudo -u keily tee /home/keily/.baristaos/water_tank_maintenance.json >/dev/null
 # The Visualizer account. baristaos/visualizer.py writes it with mode 0600.
 printf 'keep-visualizer-\x06\n' | sudo -u keily tee /home/keily/.baristaos/visualizer.json >/dev/null
 sudo -u keily chmod 0600 /home/keily/.baristaos/visualizer.json
+# The MQTT broker's settings. baristaos/mqtt.py writes them with mode 0600.
+printf 'keep-mqtt-\x11\n' | sudo -u keily tee /home/keily/.baristaos/mqtt.json >/dev/null
+sudo -u keily chmod 0600 /home/keily/.baristaos/mqtt.json
 # The Bluetooth scale. baristaos/scale.py writes it with mode 0600.
 printf 'keep-scale-\x12\n' | sudo -u keily tee /home/keily/.baristaos/scale.json >/dev/null
 sudo -u keily chmod 0600 /home/keily/.baristaos/scale.json
@@ -191,9 +194,11 @@ expect_stat() {
   fi
 }
 
-# The planted file starts with the mode and owner checked after the reinstall.
+# The planted files start with the mode and owner checked after the reinstall.
 expect_stat 'before the reinstall' /home/keily/.baristaos/visualizer.json mode 600
 expect_stat 'before the reinstall' /home/keily/.baristaos/visualizer.json owner keily
+expect_stat 'before the reinstall' /home/keily/.baristaos/mqtt.json mode 600
+expect_stat 'before the reinstall' /home/keily/.baristaos/mqtt.json owner keily
 expect_stat 'before the reinstall' /home/keily/.baristaos/scale.json mode 600
 expect_stat 'before the reinstall' /home/keily/.baristaos/scale.json owner keily
 
@@ -209,6 +214,7 @@ hash_files() {
     /home/keily/.baristaos/beans.json.bak \
     /home/keily/.baristaos/visualizer.json \
     /home/keily/.baristaos/water_tank_maintenance.json \
+    /home/keily/.baristaos/mqtt.json \
     /home/keily/.baristaos/scale.json \
     /home/keily/.baristaos/shot_history.json.bak \
     /home/keily/.baristaos/reference_shots.json.bak \
@@ -260,8 +266,11 @@ expect_content "${after_reinstall}" /home/keily/.baristaos/beans.json 'keep-bean
 expect_content "${after_reinstall}" /home/keily/.baristaos/beans.json.bak 'keep-beans-bak-\x05\n'
 expect_content "${after_reinstall}" /home/keily/.baristaos/visualizer.json 'keep-visualizer-\x06\n'
 expect_stat "${after_reinstall}" /home/keily/.baristaos/visualizer.json mode 600
-expect_content "${after_reinstall}" /home/keily/.baristaos/water_tank_maintenance.json 'keep-maintenance-\x11\n'
 expect_stat "${after_reinstall}" /home/keily/.baristaos/visualizer.json owner keily
+expect_content "${after_reinstall}" /home/keily/.baristaos/water_tank_maintenance.json 'keep-maintenance-\x13\n'
+expect_content "${after_reinstall}" /home/keily/.baristaos/mqtt.json 'keep-mqtt-\x11\n'
+expect_stat "${after_reinstall}" /home/keily/.baristaos/mqtt.json mode 600
+expect_stat "${after_reinstall}" /home/keily/.baristaos/mqtt.json owner keily
 expect_content "${after_reinstall}" /home/keily/.baristaos/scale.json 'keep-scale-\x12\n'
 expect_stat "${after_reinstall}" /home/keily/.baristaos/scale.json mode 600
 expect_stat "${after_reinstall}" /home/keily/.baristaos/scale.json owner keily

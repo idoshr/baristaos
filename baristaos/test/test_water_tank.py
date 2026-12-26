@@ -2,8 +2,9 @@ import json
 import os
 import tempfile
 import unittest
+from unittest import mock
 
-from baristaos.water_tank import WaterTank
+from baristaos.water_tank import TankSaveError, WaterTank
 
 
 class TestWaterTank(unittest.TestCase):
@@ -20,6 +21,66 @@ class TestWaterTank(unittest.TestCase):
         self.assertAlmostEqual(tank.remaining_ml, 1750.0)
         self.assertAlmostEqual(tank.percent, 87.5)
         self.assertFalse(tank.is_low)
+
+    @staticmethod
+    def no_threads():
+        failed = mock.Mock()
+        failed.start.side_effect = RuntimeError("can't start new thread")
+        return mock.patch("baristaos.water_tank.threading.Thread", return_value=failed)
+
+    def test_a_writer_that_cannot_start_fails_the_save_and_is_tried_again(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, "tank.json")
+            tank = self.tank(state_path=path, save_interval=0.0)
+            with self.no_threads(), mock.patch("builtins.print"), mock.patch(
+                "baristaos.water_tank.atomic_write_json"
+            ) as write:
+                tank.update(0.0)
+                tank.update(50.0)
+                with self.assertRaises(TankSaveError):
+                    tank.reset()
+                write.assert_not_called()  # Never on the caller's thread.
+                self.assertFalse(tank.writing)
+                self.assertEqual((tank.refills, tank.used_ml), (0, 50.0))
+                with self.assertRaises(TankSaveError):
+                    tank.flush()
+
+            tank.update(60.0)  # A thread can start again.
+            tank.flush()
+            self.assertTrue(tank.writing)
+            tank.close()
+            self.assertFalse(tank.writing)
+            with open(path, encoding="utf-8") as handle:
+                self.assertEqual(json.load(handle)["used_ml"], 60.0)
+
+    def test_close_saves_even_when_the_writer_cannot_start(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, "tank.json")
+            tank = self.tank(state_path=path, save_interval=3600.0)
+            tank.update(0.0)
+            tank.update(50.0)
+            with self.no_threads():
+                tank.close()
+            self.assertTrue(tank.closed)
+            self.assertFalse(tank.writing)
+            with open(path, encoding="utf-8") as handle:
+                self.assertEqual(json.load(handle)["used_ml"], 50.0)
+
+    def test_a_failed_write_after_close_is_reported_by_flush(self):
+        with tempfile.TemporaryDirectory() as folder:
+            tank = self.tank(
+                state_path=os.path.join(folder, "tank.json"), save_interval=0.0
+            )
+            tank.close()
+            with mock.patch(
+                "baristaos.water_tank.atomic_write_json", side_effect=OSError("full")
+            ), mock.patch("builtins.print"):
+                tank.update(0.0)
+                tank.update(50.0)
+            with self.assertRaises(TankSaveError):
+                tank.flush()
+            tank.save()
+            tank.flush()
 
     def test_reset_marks_the_tank_as_refilled(self):
         tank = self.tank()

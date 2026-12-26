@@ -279,7 +279,8 @@ class WaterTank:
                 try:
                     self._enqueue_locked()
                 except TankSaveError:
-                    # Written inline, after close(), and that failed.
+                    # The writer could not start, or this was written inline,
+                    # after close(), and that failed.
                     self._undo_refill_locked(used_before, adjusted_before)
                     raise
                 with self._cv:
@@ -328,7 +329,7 @@ class WaterTank:
         try:
             self._enqueue_locked()
         except TankSaveError as error:
-            # Inline after close(); _queued is cleared, so a later save
+            # No writer took it; _queued is cleared, so a later save
             # retries it.
             print(error)
 
@@ -496,12 +497,20 @@ class WaterTank:
         with self._cv:
             return self._stop
 
+    @property
+    def writing(self) -> bool:
+        """True while the writer runs, also when it outlived :meth:`close`."""
+        with self._cv:
+            return self._writer is not None and not self._writer_done
+
     def close(self, timeout: float = 5.0) -> None:
         """
         Save the counter and stop the writer, all within ``timeout``.
 
         Shutdown calls this so the last seconds of a pour are not left only
-        in memory. Saves after this are written on the caller's thread.
+        in memory. Saves after this are written on the caller's thread, and
+        so is this one if the writer can't be started: there is no later save
+        to retry it.
         If the writer is still busy when time runs out, the exit-time flush
         stays registered so the interpreter still waits for it, and
         ``TimeoutError`` is raised.
@@ -509,11 +518,15 @@ class WaterTank:
         deadline = monotonic() + timeout
         with self._lock:
             if not self._unchanged_locked():
-                self._enqueue_locked()
+                # A writer that can't start is tried once more below.
+                with contextlib.suppress(TankSaveError):
+                    self._enqueue_locked()
             with self._cv:
                 self._stop = True
                 self._cv.notify_all()
             writer = self._writer
+            if writer is None and not self._unchanged_locked():
+                self._enqueue_locked()
         if writer is not None:
             # The writer drains the pending payload before it exits.
             writer.join(max(deadline - monotonic(), 0.0))
@@ -542,8 +555,8 @@ class WaterTank:
             try:
                 self._enqueue_locked()
             except TankSaveError as error:
-                # Only after close(), when saves are written here. The next
-                # save retries.
+                # The writer could not start, or this is after close(), when
+                # saves are written here. The next save retries.
                 print(error)
 
     def _state_key_locked(self) -> tuple:
@@ -566,8 +579,9 @@ class WaterTank:
         state change, so generations follow the order of the state they carry.
         The single pending slot only ever holds the newest payload. Once the
         writer has exited (after :meth:`close`), the payload is written here,
-        still under ``_lock`` so these late writes stay in order; a failure
-        raises :class:`TankSaveError`.
+        still under ``_lock`` so these late writes stay in order. A failure
+        there, or a writer that can't be started, raises
+        :class:`TankSaveError`, and the next save tries again.
         """
         self._last_save = monotonic()
         if not self.state_path:
@@ -584,12 +598,21 @@ class WaterTank:
         self._queued = key
         with self._cv:
             if self._writer is None and not self._stop:
-                self._writer = threading.Thread(
+                writer = threading.Thread(
                     target=self._write_loop,
                     name="water-tank",
                     daemon=True,
                 )
-                self._writer.start()
+                try:
+                    writer.start()
+                except RuntimeError as error:
+                    # Not written here instead: the render loop calls this,
+                    # and a slow card would hold it up.
+                    self._save_failed_locked(error)
+                    raise TankSaveError(
+                        f"Could not start the water tank writer: {error}"
+                    ) from error
+                self._writer = writer
                 atexit.register(self._flush_on_exit)
             if self._writer is not None and not self._writer_done:
                 self._generation += 1
@@ -599,7 +622,7 @@ class WaterTank:
         try:
             atomic_write_json(self.state_path, payload)
         except Exception as error:
-            self._queued = None
+            self._save_failed_locked(error)
             raise TankSaveError(
                 f"Could not save water tank state to {self.state_path}: {error}"
             ) from error
@@ -609,6 +632,19 @@ class WaterTank:
             # nor wait on a generation a dead writer never finished.
             self._written = self._generation
             self._saved_generation = self._generation
+            self._cv.notify_all()
+
+    def _save_failed_locked(self, error: Exception) -> None:
+        """Count a save that no writer took as finished but not on disk.
+
+        ``flush()`` then reports it, until a later save lands. Caller holds
+        ``_lock``, and no writer is running.
+        """
+        self._queued = None
+        with self._cv:
+            self._generation += 1
+            self._written = self._generation
+            self._write_error = error
             self._cv.notify_all()
 
     def _write_loop(self) -> None:

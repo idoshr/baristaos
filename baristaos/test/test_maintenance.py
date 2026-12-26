@@ -660,6 +660,7 @@ class TestMainWiring(unittest.TestCase):
         path = "~/.baristaos/water_tank_maintenance.json"
         for env in (
             {"VISUALIZER_STATE": path},
+            {"MQTT_STATE": path},
             {"SCALE_STATE": path},
             {"BEAN_BAGS_STATE": path},
             {"BEAN_BAGS_STATE": path, "STORAGE_BACKEND": "json"},
@@ -764,7 +765,7 @@ class TestMainWiring(unittest.TestCase):
             "server.maintenance.close()\n"
             'print("NEW", main.build_web_server() is not server)\n'
         )
-        self.assertIn("REFUSED", printed)
+        self.assertRegex(printed, "REFUSED .* still has the maintenance file .* open")
         self.assertIn("NEW True", printed)
 
     def test_a_write_that_outlived_the_shutdown_keeps_the_files(self):
@@ -772,6 +773,7 @@ class TestMainWiring(unittest.TestCase):
 
         server = mock.Mock()
         server.tank.closed = True
+        server.tank.writing = False
         server.maintenance.released = False
         self.assertFalse(main._web_server_is_released(server))
         server.maintenance.released = True

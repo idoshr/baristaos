@@ -37,6 +37,7 @@ CLEARED = (
     "HA_VERIFY_SSL",
     "MACHINE_PROFILE",
     "MACHINE_PROFILE_STATE",
+    "MQTT_STATE",
     "PRESSURE_OFFSET_DIR",
     "REFERENCE_SHOTS_STATE",
     "SCALE_STATE",
@@ -1791,6 +1792,7 @@ class TestCalibrationClaims(unittest.TestCase):
 
         server = SimpleNamespace(
             visualizer=SimpleNamespace(state_path=str(account)),
+            mqtt=SimpleNamespace(state_path=None),
             scale=SimpleNamespace(state_path=None),
             tank=SimpleNamespace(closed=False),
             shot_history=SimpleNamespace(closed=False),
@@ -1814,6 +1816,7 @@ class TestCalibrationClaims(unittest.TestCase):
 
         server = self._open_dashboard(self.dir / "flow.json")
         server.tank.closed = True
+        server.tank.writing = False
         with contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(
                 main.build_analog_devices(adc_type="ADS1115", adc_builder=self._no_adc),

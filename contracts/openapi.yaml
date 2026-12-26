@@ -5,7 +5,7 @@ info:
   description: >
     The status and shot endpoints the dashboard already polls, the
     reference shot routes, the bean bag routes, the Visualizer routes,
-    the scale routes and the maintenance reset.
+    the MQTT settings routes, the scale routes and the maintenance reset.
     BaristaOS Lite will serve the same paths. This file is checked against the Pi server's
     responses in baristaos/test/test_contracts.py.
 paths:
@@ -507,6 +507,73 @@ paths:
           $ref: "#/components/responses/MissingHeader"
         "503":
           $ref: "#/components/responses/VisualizerNotSaved"
+  /api/mqtt:
+    get:
+      summary: The MQTT broker's settings saved on the Pi, without the password.
+      responses:
+        "200":
+          description: The settings. Only configured when none are saved.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MqttStatus"
+    post:
+      summary: Save the MQTT settings, replacing all of any saved ones.
+      description: >-
+        They are not checked with the broker here. A saved password is not
+        carried over: send it again with every change. A password is taken
+        only over HTTPS or from the Pi itself, by the same rules as POST
+        /api/visualizer.
+      parameters:
+        - $ref: "#/components/parameters/DashboardHeader"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/MqttSettings"
+      responses:
+        "200":
+          description: Saved.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MqttStatus"
+        "400":
+          description: A field is missing or not valid. Nothing was changed.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BeanError"
+        "403":
+          description: >-
+            The X-Espresso-Dashboard header is missing, or the password would
+            have crossed the network in clear. Nothing was saved.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BeanError"
+        "409":
+          $ref: "#/components/responses/MqttUnreadable"
+        "503":
+          $ref: "#/components/responses/MqttNotSaved"
+    delete:
+      summary: Forget the MQTT settings. Nothing saved is fine.
+      parameters:
+        - $ref: "#/components/parameters/DashboardHeader"
+      responses:
+        "200":
+          description: Removed.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MqttStatus"
+        "403":
+          $ref: "#/components/responses/MissingHeader"
+        "409":
+          $ref: "#/components/responses/MqttUnreadable"
+        "503":
+          $ref: "#/components/responses/MqttNotSaved"
   /api/scale:
     get:
       summary: The Bluetooth scale saved on the Pi, and whether it is connected.
@@ -651,6 +718,22 @@ components:
         The account file could not be written or removed, and the previous
         account is still the one in use. Only error is sent: a sentence the
         dashboard can show as it is.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/BeanError"
+    MqttUnreadable:
+      description: >-
+        The settings file on the Pi can't be read, so it was left as it is.
+        Fix or remove it on the Pi.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/BeanError"
+    MqttNotSaved:
+      description: >-
+        The settings file could not be written or removed, and the previous
+        settings are still the ones in use.
       content:
         application/json:
           schema:
@@ -1014,6 +1097,58 @@ components:
         field:
           type: string
           description: The field at fault, when there is one.
+    MqttStatus:
+      type: object
+      additionalProperties: false
+      description: Every field but configured is left out when none are saved.
+      required: [configured]
+      properties:
+        configured:
+          type: boolean
+        host:
+          type: string
+        port:
+          type: integer
+        username:
+          type: string
+          nullable: true
+        password_saved:
+          type: boolean
+        tls:
+          type: boolean
+        topic_prefix:
+          type: string
+    MqttSettings:
+      type: object
+      additionalProperties: false
+      required: [host]
+      properties:
+        host:
+          type: string
+          minLength: 1
+          maxLength: 253
+        port:
+          type: integer
+          minimum: 1
+          maximum: 65535
+          description: 1883 when left out, or 8883 with tls.
+        username:
+          type: string
+          nullable: true
+          maxLength: 1024
+        password:
+          type: string
+          nullable: true
+          maxLength: 1024
+          description: Needs a username.
+        tls:
+          type: boolean
+          default: false
+        topic_prefix:
+          type: string
+          minLength: 1
+          maxLength: 128
+          default: baristaos
     ScaleStatus:
       type: object
       additionalProperties: false

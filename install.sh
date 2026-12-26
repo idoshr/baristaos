@@ -453,6 +453,10 @@ write_env_file() {
 # HA_TOKEN=
 # Minutes until the group counts as heat-soaked. 0 turns the timer off.
 # HEAT_SOAK_MINUTES=25
+# Shot time window in seconds and target volume in ml, for the dial-in hint.
+# SHOT_TIME_LOW_S=25
+# SHOT_TIME_HIGH_S=30
+# SHOT_TARGET_ML=36
 EOF
   chmod 0600 "${ENV_PATH}"
   log "Wrote ${ENV_PATH} (mode 0600). An existing file is never replaced."

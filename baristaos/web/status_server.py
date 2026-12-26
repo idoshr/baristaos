@@ -40,6 +40,7 @@ from baristaos.shot_history import (
     ShotSaveError,
 )
 from baristaos.shot_stats import shots_csv, usage_stats
+from baristaos.shot_targets import DEFAULT_TARGETS, ShotTargets, target_settings
 from baristaos.storage import Stores
 from baristaos.visualizer import (
     MIN_POINTS,
@@ -137,6 +138,7 @@ class StatusServer:
         mqtt: Optional[MqttSettings] = None,
         scale: Optional[ScaleService] = None,
         heat_soak_minutes: float = DEFAULT_HEAT_SOAK_MINUTES,
+        shot_targets: ShotTargets = DEFAULT_TARGETS,
     ):
         """
         Initialize the status server.
@@ -171,11 +173,14 @@ class StatusServer:
             scale: The Bluetooth scale. Omitted, its settings are kept in
                 memory only. Each saved shot takes its yield from it.
             heat_soak_minutes: Target of the heat-soak timer. 0 turns it off.
+            shot_targets: The shot time window and volume the dashboard
+                compares a saved shot with, for its dial-in hint.
         """
         self.host = host
         self.port = port
         self.window_seconds = window_seconds
         self.heat_soak_minutes = heat_soak_minutes
+        self.shot_targets = shot_targets
         self.profiles = (
             profiles if profiles is not None else MachineProfileStore(state_path=None)
         )
@@ -904,7 +909,7 @@ class StatusServer:
     def _machine_profiles(self):
         """Built-in models plus the saved custom values."""
         return jsonify(
-            {"profiles": self.profiles.list_profiles(), "globals": global_settings()}
+            {"profiles": self.profiles.list_profiles(), "globals": self._globals()}
         )
 
     def _machine_profile(self):
@@ -1106,6 +1111,10 @@ class StatusServer:
             if keep_from > 0:
                 del history[:keep_from]
 
+    def _globals(self) -> dict:
+        """The shot settings every machine shares, with this server's targets."""
+        return {**global_settings(), **target_settings(self.shot_targets)}
+
     def status_payload(self) -> dict:
         """Build the JSON payload for /api/status, including the flow chart buckets."""
         now = monotonic()
@@ -1140,7 +1149,7 @@ class StatusServer:
             self.tank.snapshot(), snapshot["machine"].get("today")
         )
         snapshot["machine_profile"] = self.profiles.public()
-        snapshot["globals"] = global_settings()
+        snapshot["globals"] = self._globals()
         # In memory, same as the machine and tank blocks. The curves are
         # not included; a tap on the dashboard fetches those by id.
         snapshot["shots"] = self.shot_history.status_summary(limit=self.RECENT_SHOTS)

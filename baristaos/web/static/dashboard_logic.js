@@ -262,8 +262,8 @@
     return calibrationNotice(latest);
   }
 
-  function heroDetail(machine, boilerBar) {
-    if (machine.shot) return "Aiming for 25 to 30 s";
+  function heroDetail(machine, boilerBar, aim) {
+    if (machine.shot) return aim || "Aiming for 25 to 30 s";
     if (machine.state === "heating" && typeof boilerBar === "number") {
       const eta = formatEta(warmingEtaSeconds(boilerBar, machine.since_seconds));
       const base = boilerBar.toFixed(1) + " of 0.8 bar";
@@ -424,6 +424,33 @@
       ? recentSuspectFigure(shot.seconds)
       : recentFigure(shot.seconds, shot.ml);
     return "Last shot " + figure;
+  }
+
+  // How far from the volume target still counts as on it.
+  const VOLUME_TOLERANCE = 0.1;
+
+  // One plain suggestion for the next shot, from the saved shot's time and,
+  // with a target set, its volume. The time decides first. Inside the
+  // window, too little water means the flow was slow and too much means it
+  // was fast. A suspect shot gets no hint, as it gets no verdict.
+  function dialInHint(shot, windowLow, windowHigh, targetMl) {
+    if (!shot || shot.volume_suspect === true) return "";
+    if (typeof shot.seconds !== "number" || !isFinite(shot.seconds)) return "";
+    const key = shotVerdict(shot.seconds, windowLow, windowHigh).key;
+    const hasTarget = typeof targetMl === "number" && targetMl > 0
+      && typeof shot.ml === "number" && isFinite(shot.ml);
+    // The small slack keeps 32.4 of 36 ml, exactly 10% off, inside.
+    const off = hasTarget
+      && Math.abs(shot.ml - targetMl) > targetMl * VOLUME_TOLERANCE + 1e-6;
+    const volume = off
+      ? " \u00b7 " + recentAmount(shot.ml) + " ml, target " + recentAmount(targetMl) + " ml"
+      : "";
+    if (key === "fast") return "Ran fast, try a finer grind" + volume;
+    if (key === "long") return "Ran long, try a coarser grind" + volume;
+    if (!off) return "On target";
+    return (shot.ml < targetMl
+      ? "Good time, low volume, try a coarser grind"
+      : "Good time, high volume, try a finer grind") + volume;
   }
 
   function recentTile(seconds, ml, windowLow, windowHigh, suspect) {
@@ -977,6 +1004,9 @@
       cupSize: cup + " ml",
       aim: "Aiming for " + low + " to " + high + " s",
       window: low + "\u2013" + high + " s",
+      low: low,
+      high: high,
+      targetMl: globals && globals.shot_target_ml > 0 ? globals.shot_target_ml : null,
     };
   }
 
@@ -2263,6 +2293,7 @@
     recentFigure: recentFigure,
     recentSuspectFigure: recentSuspectFigure,
     lastShotLine: lastShotLine,
+    dialInHint: dialInHint,
     recentRowsThatFit: recentRowsThatFit,
     allShotsLink: allShotsLink,
     historyUpgradeNote: historyUpgradeNote,

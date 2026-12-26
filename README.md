@@ -532,6 +532,11 @@ export PRESSURE_V_MAX="4.5"
 # See "Heat-soak timer" under Web Dashboard.
 export HEAT_SOAK_MINUTES="25"
 
+# What a saved shot is compared with. See "Dial-in hints" under Web Dashboard.
+export SHOT_TIME_LOW_S="25"   # The shot time window, in seconds
+export SHOT_TIME_HIGH_S="30"
+export SHOT_TARGET_ML=""      # Target volume in ml. Unset or 0 uses time only
+
 # Possible channeling. See "Possible channeling" under Shot history.
 export CHANNELING_BREW_BAR="6"         # Extraction starts at this head pressure
 export CHANNELING_SETTLE_SECONDS="2"   # ...this long after it is first reached
@@ -641,7 +646,8 @@ The API then reports `prompt_pick_model: true`. Dismiss it with
 run again, and it does not overwrite a capacity the user set later.
 
 `GET /api/machine-profiles` lists models and the global shot settings
-(25 to 30 s, 36 ml per cup). Those two settings are not on a profile,
+(25 to 30 s unless [set otherwise](#dial-in-hints), 36 ml per cup, and
+`shot_target_ml` when a target volume is set). They are not on a profile,
 and switching models does not change them. `GET /api/machine-profile`
 is the live one. A profile has a tank capacity and one pressure
 target, 9 bar when the profile does not set another.
@@ -902,6 +908,8 @@ It shows:
   chevron is short, and a filled right chevron is long — the legend under
   the strip uses the same shapes. A tap selects the nearest shot, even
   when the marks sit on top of each other
+- **A dial-in hint** under the last shot, such as "Ran fast, try a finer
+  grind" (see [Dial-in hints](#dial-in-hints))
 - **The bean bag in use**, under the last shot: its name, days since
   roasting, and about how many shots are left, with a notice when it runs
   low (see Bean bags below)
@@ -982,6 +990,33 @@ while water still flows is not a vent. The dashboard marks the 25–30 s
 window on the shot timer, so you can see a shot running fast or long while
 it happens. Saved rows keep that verdict in words, not only in colour. That
 same shot is appended to the shot history below.
+
+#### Dial-in hints
+
+After each saved shot, the state card compares it with your targets and
+suggests one change for the next shot. It is only a suggestion: BaristaOS
+does not control the machine or the grinder.
+
+| Time | Volume, with `SHOT_TARGET_ML` set | Hint |
+| --- | --- | --- |
+| Under the window | Any | Ran fast, try a finer grind |
+| Over the window | Any | Ran long, try a coarser grind |
+| In the window | More than 10% under | Good time, low volume, try a coarser grind |
+| In the window | More than 10% over | Good time, high volume, try a finer grind |
+| In the window | On target, or no target set | On target |
+
+- The window is `SHOT_TIME_LOW_S` to `SHOT_TIME_HIGH_S`, 25 to 30 s by
+  default. The shot timer, the Short and Long labels and the buzz use the
+  same window. The timer's track ends at 40 s, so a later window is cut off
+  there.
+- `SHOT_TARGET_ML` is the flow meter's volume. Without it, or with `0`, the
+  hint uses time only. When the volume is off target, the hint names both
+  volumes.
+- A bad value is logged once at startup and the default is used. If either
+  end of the window is bad, or the low end is not below the high end, the
+  whole window goes back to 25 to 30 s.
+- A flush that is not saved as a shot gets no hint. Neither does a shot whose
+  flow calibration looks off, since the dashboard gives it no verdict either.
 
 #### Heat-soak timer
 
@@ -1601,6 +1636,7 @@ baristaos/
 │   └── dht22_sensor.py            # DHT22 temp/humidity sensor
 ├── machine_state.py               # Machine state classifier + shot timer
 ├── heat_soak.py                   # Heat-soak timer target and status block
+├── shot_targets.py                # Shot time window and volume target
 ├── shot_history.py                # Shot log and curves (JSON backend)
 ├── sqlite_store.py                # Shots, references and bags in SQLite
 ├── json_export.py                 # SQLite back to JSON, for a rollback

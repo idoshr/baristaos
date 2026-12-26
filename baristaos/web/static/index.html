@@ -2893,6 +2893,13 @@ function verdictOf(seconds) {
   return DashboardLogic.shotVerdict(seconds, shotGlobals.low, shotGlobals.high);
 }
 
+// When the buzz and flash may fire. Polls are a second or more apart and could
+// step over a narrow window, so the cue gets at least two seconds.
+function inCueWindow(seconds) {
+  return seconds >= shotGlobals.low &&
+    seconds <= Math.max(shotGlobals.high, shotGlobals.low + 2);
+}
+
 // The target window drawn on both the live shot track and the history
 // strip; one helper keeps them honest when the window or scale moves.
 function windowStyle() {
@@ -2965,15 +2972,12 @@ function renderState(machine, pressure, recent) {
   shot.hidden = !presentation.showShot;
   const shotSeconds = document.getElementById('shot-seconds');
   if (presentation.showShot && machine.shot) {
-    const inWindow =
-      machine.shot.seconds >= shotGlobals.low &&
-      machine.shot.seconds <= shotGlobals.high;
     // Same transition as the buzz: not on the first sighting (the page
     // may have loaded mid-window), and only once per shot. The flash is
     // the visual half of that cue; reduced motion skips it.
     const cue = DashboardLogic.noteShotWindow(
       { shotSeen: shotSeen, buzzedInWindow: buzzedInWindow },
-      inWindow,
+      inCueWindow(machine.shot.seconds),
       window.matchMedia('(prefers-reduced-motion: reduce)').matches
     );
     shotSeen = cue.shotSeen;

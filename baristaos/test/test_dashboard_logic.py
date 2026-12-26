@@ -181,6 +181,24 @@ class TestDialInHint:
         assert high == ["", "", 25, 31]
         assert same == missing == ["tiles", "rows", 25, 30]
 
+    def test_a_poll_cannot_step_over_a_narrow_window_without_the_cue(self):
+        page = (LOGIC.parent / "index.html").read_text(encoding="utf-8")
+        source = page[page.index("function inCueWindow(seconds)") :]
+        source = source[: source.index("\n}\n") + 3]
+        script = (
+            "let shotGlobals = {low: 27, high: 28};\n"
+            + source
+            + "const narrow = [26.9, 28.1, 29.1].map(inCueWindow);"
+            "shotGlobals = {low: 25, high: 30};"
+            "process.stdout.write(JSON.stringify("
+            "[narrow, [24.9, 25, 30, 30.1].map(inCueWindow)]));"
+        )
+        assert run_node(script) == [
+            [False, True, False],
+            [False, True, True, False],
+        ]
+        assert "inCueWindow(machine.shot.seconds)," in page
+
     def test_an_older_cached_script_still_gets_the_configured_window(self):
         page = (LOGIC.parent / "index.html").read_text(encoding="utf-8")
         reader = page[page.index("function readShotGlobals(globals)") :]

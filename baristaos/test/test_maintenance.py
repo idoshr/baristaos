@@ -138,6 +138,26 @@ class TestCounting(unittest.TestCase):
         self.assertEqual(block["backflush"]["ml"], 0.0)
         self.assertEqual(block["descale"]["ml"], 50.0)
 
+    def test_a_newer_total_cannot_slip_in_before_a_discount(self):
+        care = Maintenance(limits=ALWAYS)
+        care.update(100.0)
+
+        class Total(float):
+            """The final feed lands right after this total was compared."""
+
+            def __ge__(self, other):
+                newer = threading.Thread(target=care.update, args=(1100.0,))
+                newer.start()
+                newer.join(0.2)
+                threads.append(newer)
+                return float(self) >= other
+
+        threads = []
+        care.discount_at_total(900.0, Total(1000.0))
+        threads[0].join(5)
+        # 1100 ml drawn, 900 of it taken back out.
+        self.assertEqual(care.snapshot()["backflush"]["ml"], 200.0)
+
     def test_no_stamp_while_the_clock_is_not_set(self):
         care = Maintenance(limits=ALWAYS)
         with mock.patch.object(module, "clock_is_synced", return_value=False):
@@ -289,7 +309,8 @@ class TestFile(unittest.TestCase):
             mock.patch.object(module, "atomic_write_json", side_effect=OSError("full")),
         ):
             care.add_shot()
-            care.close()
+            with self.assertRaises(MaintenanceSaveError):
+                care.close()
         self.assertIn("Could not save maintenance", out.getvalue())
         # The same total: no new water, only the write that is still owed.
         care.update(0.0)
@@ -332,6 +353,17 @@ class TestFile(unittest.TestCase):
             care.close()
             self.assertFalse(care.released)
         reset.join(5)
+        self.assertTrue(care.released)
+
+    def test_a_failed_last_write_is_raised_by_close(self):
+        care = self._open()
+        care.update(400.0)
+        with mock.patch.object(
+            module, "atomic_write_json", side_effect=OSError("full")
+        ):
+            with self.assertRaisesRegex(MaintenanceSaveError, "full"):
+                care.close()
+        # As with the tank, a new dashboard may still open the file.
         self.assertTrue(care.released)
 
     def test_a_reset_after_close_is_refused(self):

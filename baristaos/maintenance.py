@@ -36,7 +36,10 @@ class Limit(NamedTuple):
 
 
 class MaintenanceSaveError(RuntimeError):
-    """A reset could not be written, so the counter was left as it was."""
+    """A reset, or the last write of :meth:`Maintenance.close`, was not saved.
+
+    A refused reset leaves the counter as it was.
+    """
 
 
 def maintenance_path(tank_path: Optional[str]) -> Optional[str]:
@@ -173,6 +176,8 @@ class Maintenance:
         # Resets that may still write on their caller's thread.
         self._resets = 0
         self._writer: Optional[threading.Thread] = None
+        # Why the write that close() waits for failed.
+        self._final_error: Optional[Exception] = None
         # What is on disk, so an idle machine writes nothing.
         self._saved: Optional[Dict[str, _Count]] = dict(self._counts)
         self._load()
@@ -186,17 +191,7 @@ class Maintenance:
         if not math.isfinite(total_ml):
             return
         with self._lock:
-            last = self._last_total_ml
-            self._last_total_ml = total_ml
-            drawn = total_ml - last if total_ml >= last else total_ml
-            if drawn > 0:
-                self._change_locked(ml=drawn)
-            due = (
-                self._counts != self._saved
-                and monotonic() - self._last_save >= self.save_interval
-            )
-            if due:
-                self._request_save_locked()
+            self._update_locked(total_ml)
 
     def add_shot(self) -> None:
         """Count one saved shot."""
@@ -212,9 +207,15 @@ class Maintenance:
         """
         if not math.isfinite(ml) or ml <= 0:
             return
-        if total_ml is not None and total_ml >= self._last_total_ml:
-            self.update(total_ml)
         with self._lock:
+            # Compared under the lock: a newer total in between would make
+            # this one look like a meter that started over.
+            if (
+                total_ml is not None
+                and math.isfinite(total_ml)
+                and total_ml >= self._last_total_ml
+            ):
+                self._update_locked(total_ml)
             self._change_locked(ml=-ml)
 
     def reset(self, kind: str) -> None:
@@ -289,12 +290,14 @@ class Maintenance:
     def close(self, timeout: float = 5.0) -> None:
         """Write what is not on disk yet and stop the writer.
 
-        Raises ``TimeoutError`` when the write does not end in time. A reset
+        Raises ``TimeoutError`` when the write does not end in time, and
+        :class:`MaintenanceSaveError` when it failed, as the tank does. A reset
         that started before this still writes on its own thread. A later one
         is refused.
         """
         with self._lock:
             self._stop = True
+            self._final_error = None  # A second close tries the write again.
             if self._counts != self._saved:
                 self._request_save_locked()
             self._wake.set()
@@ -303,6 +306,12 @@ class Maintenance:
             writer.join(timeout)
             if writer.is_alive():
                 raise TimeoutError("maintenance write did not finish")
+        with self._lock:
+            error = self._final_error
+        if error is not None:
+            raise MaintenanceSaveError(
+                f"The last counts were not saved to {self.state_path}: {error}"
+            ) from error
 
     @property
     def released(self) -> bool:
@@ -311,6 +320,20 @@ class Maintenance:
             writer = self._writer
             writing = writer is not None and writer.is_alive()
             return self._stop and not writing and self._resets == 0
+
+    def _update_locked(self, total_ml: float) -> None:
+        """:meth:`update` for a finite total. Caller holds ``_lock``."""
+        last = self._last_total_ml
+        self._last_total_ml = total_ml
+        drawn = total_ml - last if total_ml >= last else total_ml
+        if drawn > 0:
+            self._change_locked(ml=drawn)
+        due = (
+            self._counts != self._saved
+            and monotonic() - self._last_save >= self.save_interval
+        )
+        if due:
+            self._request_save_locked()
 
     def _change_locked(self, shots: int = 0, ml: float = 0.0) -> None:
         for kind, count in self._counts.items():
@@ -350,6 +373,9 @@ class Maintenance:
             except Exception as error:
                 # _saved is None now, so the loop tries again.
                 print(f"Could not save maintenance to {self.state_path}: {error}")
+                if stopping:
+                    with self._lock:
+                        self._final_error = error
             if stopping:
                 return
 

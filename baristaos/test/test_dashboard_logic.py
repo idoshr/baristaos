@@ -121,12 +121,17 @@ class TestMaintenanceReminder:
         return call(f'logic.careReminder("{kind}", {json.dumps(care)}, {self.NOW})')
 
     def test_names_the_care_and_what_was_used(self):
+        # Written the way the machine running the test writes dates.
+        day = call(
+            "new Date(2026, 9, 2)"
+            ".toLocaleDateString([], {month: 'short', day: 'numeric'})"
+        )
         assert self._view("backflush") == {
             "title": "Time to backflush",
-            "detail": "101 shots since the last backflush, Oct 2",
+            "detail": f"101 shots since the last backflush, {day}",
         }
         assert self._view("descale", limit_shots=None, limit_ml=5000)["detail"] == (
-            "5.1 L since the last descale, Oct 2"
+            f"5.1 L since the last descale, {day}"
         )
         both = self._view("descale", shots=1, limit_ml=5000, last_reset=None)
         assert both["title"] == "Time to descale"

@@ -537,6 +537,13 @@ export SHOT_TIME_LOW_S="25"   # The shot time window, in seconds
 export SHOT_TIME_HIGH_S="30"
 export SHOT_TARGET_ML=""      # Target volume in ml. Unset or 0 uses time only
 
+# Maintenance reminders: how much until one is due. 0 or unset is off.
+# See "Maintenance reminders" under Web Dashboard.
+export BACKFLUSH_AFTER_SHOTS="0"   # Whole shots
+export BACKFLUSH_AFTER_LITERS="0"
+export DESCALE_AFTER_SHOTS="0"
+export DESCALE_AFTER_LITERS="0"
+
 # Possible channeling. See "Possible channeling" under Shot history.
 export CHANNELING_BREW_BAR="6"         # Extraction starts at this head pressure
 export CHANNELING_SETTLE_SECONDS="2"   # ...this long after it is first reached
@@ -921,6 +928,9 @@ It shows:
   the average shot time and volume, and a CSV download of the shot history
 - **Water tank level**: how much of the 2 L tank is left, roughly how many
   shots that is, and an _I refilled the tank_ button to reset the count after a refill
+- **Maintenance reminders**, once you set a limit: "Time to backflush" or
+  "Time to descale", with a **Done** button
+  (see [Maintenance reminders](#maintenance-reminders))
 - **Water used in the last 2 minutes**, in millilitres, with a per-3-second
   bar chart and the live flow rate in ml/s
 - Any other sensor (e.g. DHT22) as a plain row
@@ -1542,6 +1552,36 @@ restart would claim a full tank. A bad file is kept as
 `water_tank.json.corrupt-<time>` and the last good `.bak` is used when one
 exists. The dashboard warns below 15% remaining.
 
+### Maintenance reminders
+
+[`maintenance.py`](baristaos/maintenance.py) counts saved shots and the
+water through the flow meter since the last backflush, and separately since
+the last descale. Set a limit and the dashboard shows a reminder once it is
+reached:
+
+- `BACKFLUSH_AFTER_SHOTS` and `BACKFLUSH_AFTER_LITERS`
+- `DESCALE_AFTER_SHOTS` and `DESCALE_AFTER_LITERS`
+
+With both limits set for one care, the first one reached shows the reminder.
+All four are off by default, and `0` turns one off. A value that is not a
+number, is negative, or is not a whole number of shots prints a warning and
+counts as off. BaristaOS picks no numbers for you: your machine's manual and
+your water decide them.
+
+Press **Done** after the care, and again to confirm. That counter starts
+again from zero; the other one is kept. BaristaOS only reminds: it cannot
+tell that you backflushed, and it never controls the machine.
+
+- A flush that is not saved as a shot adds its water, not a shot.
+- The water of a shot whose volume is suspect is left out, as in the tank.
+- Counting runs with the limits off too, so a limit set later already knows
+  what was used since this release was installed. Older shots are not counted.
+- Steam and hot water that bypass the flow meter are not counted.
+
+The counters and the time of each reset are kept beside the tank's file and
+named after it, `~/.baristaos/water_tank_maintenance.json` by default, and
+survive a reboot and a reinstall.
+
 The page polls `GET /api/status` once per second:
 
 ```json
@@ -1562,6 +1602,10 @@ The page polls `GET /api/status` once per second:
     {"id": 42, "started_at": "2026-10-25T08:56:12-04:00",
      "seconds": 27.0, "ml": 36.4, "peak_head_bar": 9.1,
      "peak_flow_mls": 1.8}]},
+  "maintenance": {"backflush": {"shots": 101, "ml": 5120.4,
+                                "limit_shots": 100, "limit_ml": null,
+                                "last_reset": "2026-10-02T09:14:00-04:00",
+                                "due": true}},
   "tank": {"capacity_ml": 2000.0, "used_ml": 420.0, "remaining_ml": 1580.0,
            "percent": 79.0, "low": false, "empty": false, "shots_left": 43,
            "refills": 3},
@@ -1572,7 +1616,13 @@ The page polls `GET /api/status` once per second:
 ```
 
 `heat_soak` is left out when the timer is off, or while the machine is
-`off` or `unknown`.
+`off` or `unknown`. `maintenance` lists only the kinds with a limit, and is
+left out when none has one.
+
+`POST /api/maintenance/backflush/reset` and
+`POST /api/maintenance/descale/reset` are the **Done** buttons. They need the
+same header as the tank reset below, and answer `503` with the counter
+unchanged when the reset could not be saved.
 
 `POST /api/tank/reset` marks the tank as refilled and returns the new tank
 block. It requires the header `X-Espresso-Dashboard: 1`, which the dashboard
@@ -1637,6 +1687,7 @@ baristaos/
 ├── machine_state.py               # Machine state classifier + shot timer
 ├── heat_soak.py                   # Heat-soak timer target and status block
 ├── shot_targets.py                # Shot time window and volume target
+├── maintenance.py                 # Shots and water since backflush and descale
 ├── shot_history.py                # Shot log and curves (JSON backend)
 ├── sqlite_store.py                # Shots, references and bags in SQLite
 ├── json_export.py                 # SQLite back to JSON, for a rollback

@@ -457,6 +457,11 @@ write_env_file() {
 # SHOT_TIME_LOW_S=25
 # SHOT_TIME_HIGH_S=30
 # SHOT_TARGET_ML=36
+# Maintenance reminders: shots or litres until one is due. 0 is off.
+# BACKFLUSH_AFTER_SHOTS=0
+# BACKFLUSH_AFTER_LITERS=0
+# DESCALE_AFTER_SHOTS=0
+# DESCALE_AFTER_LITERS=0
 EOF
   chmod 0600 "${ENV_PATH}"
   log "Wrote ${ENV_PATH} (mode 0600). An existing file is never replaced."

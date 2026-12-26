@@ -353,6 +353,7 @@ class TestUnreliableTotals(unittest.TestCase):
                 owner.classifier = calls.classifier
                 owner.all_sensors = []
                 owner._lock = mock.MagicMock()
+                owner.maintenance = mock.Mock()
                 owner._feed_lock = mock.MagicMock()
                 owner._started_at = 0.0
                 with mock.patch(

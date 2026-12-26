@@ -846,6 +846,7 @@ except ValueError as error:
 else:
     raise AssertionError("accepted an open dashboard's tank file")
 serve.tank.close()
+serve.maintenance.close()
 serve.stores.close()
 main.build_from_env(sim=True, environ=headless)
 print("free-ok")
@@ -880,6 +881,7 @@ water_tank.atomic_write_json = slow
 serve.tank.update(0.0)
 serve.tank.update(5.0)
 serve.stores.close()
+serve.maintenance.close()
 # The tank is still open, so its file is still taken.
 try:
     main.build_from_env(sim=True, environ=headless)

@@ -1,12 +1,14 @@
 import math
 import signal
 import threading
+from contextlib import nullcontext
 from time import localtime, monotonic
 from typing import Any, Optional
 
 from baristaos.analog_sensor.analog_sensor import AnalogSensor
 from baristaos.home_assistant import HomeAssistantPublisher, machine_states
 from baristaos.machine_state import MachineStateClassifier
+from baristaos.maintenance import Maintenance
 from baristaos.mqtt import MqttPublisher
 from baristaos.scale import ScaleService
 from baristaos.sd_notify import notify_systemd
@@ -71,6 +73,7 @@ class BaristaOS:
         tank: Optional[WaterTank] = None,
         shot_history: Optional[ShotHistory] = None,
         classifier: Optional[MachineStateClassifier] = None,
+        maintenance: Optional[Maintenance] = None,
         mqtt: Optional[MqttPublisher] = None,
         scale: Optional[ScaleService] = None,
     ):
@@ -91,6 +94,8 @@ class BaristaOS:
                 Headless runs keep their own, in memory unless a path is set.
             shot_history: Shot log. Same rule as ``tank``.
             classifier: Machine state. Same rule as ``tank``.
+            maintenance: Shots and water since the last backflush and
+                descale. Same rule as ``tank``.
             mqtt: MQTT publisher. It reads the machine, tank and newest shot
                 on its own thread, and stays idle until a broker is set up.
             scale: Bluetooth scale. Same rule as ``tank``. It stays idle until
@@ -104,6 +109,7 @@ class BaristaOS:
         self.web_server: Optional[StatusServer] = web_server
         if web_server is not None:
             self.tank = web_server.tank
+            self.maintenance = web_server.maintenance
             self.shot_history = web_server.shot_history
             self.classifier = web_server.classifier
             self._scale: Optional[ScaleService] = web_server.scale
@@ -119,6 +125,7 @@ class BaristaOS:
             if scale is not None:
                 self.shot_history.link_scale(scale.yield_between)
             self.tank = tank if tank is not None else WaterTank(state_path=None)
+            self.maintenance = maintenance if maintenance is not None else Maintenance()
             self.classifier = (
                 classifier
                 if classifier is not None
@@ -128,6 +135,8 @@ class BaristaOS:
                 # Same as the web server: a suspect shot's water comes back
                 # out of the tank, so Home Assistant sees the same figure.
                 self.classifier.on_suspect_shot = self._discount_suspect
+            if getattr(self.classifier, "on_shot_closed", False) is None:
+                self.classifier.on_shot_closed = self._on_shot_closed
             _count, _reliable, omitted = self.shot_history.totals_on_local_day(
                 localtime()[:3]
             )
@@ -245,6 +254,7 @@ class BaristaOS:
         # discounted from usage that already includes its water.
         if readings["tank_ml"] is not None:
             self.tank.update(readings["tank_ml"])
+            self.maintenance.update(readings["tank_ml"])
         self.classifier.update(
             readings["head_bar"],
             readings["boiler_bar"],
@@ -285,6 +295,10 @@ class BaristaOS:
         self._stop.set()
         self._stop_sensors()
         close = getattr(self.classifier, "close_open_pull", None)
+        if self.web_server is not None:
+            # Under the feed lock: a refill that is closing the pull has
+            # counted its shot before the counters close below.
+            close = self.web_server._close_open_pull
         if close is not None:
             # Closing a suspect pull discounts the tank, so the tank needs
             # the flow total the pull was measured against.
@@ -300,6 +314,7 @@ class BaristaOS:
             save = getattr(self.tank, "save", None)
             if save is not None:
                 self._quiet("Could not save the water tank", save)
+        self._quiet("Could not save the maintenance counts", self.maintenance.close)
         if self._publisher is not None:
             self._publisher.stop()
         self._stop_mqtt()
@@ -318,15 +333,27 @@ class BaristaOS:
 
     def _discount_suspect(self, ml: float) -> float:
         """Same as the web server: feed the live meter total, then discount."""
-        return self.tank.discount_at_total(ml, flow_total_ml(self.all_sensors))
+        total_ml = flow_total_ml(self.all_sensors)
+        self.maintenance.discount_at_total(ml, total_ml)
+        return self.tank.discount_at_total(ml, total_ml)
+
+    def _on_shot_closed(self, saved: bool) -> None:
+        if saved:
+            self.maintenance.add_shot()
 
     def _feed_tank_final(self) -> None:
         """Give the tank the last flow total, once the sensors have stopped."""
         now = monotonic()
         health = {name: item.snapshot(now) for name, item in self._health.items()}
-        readings = collect_sensor_readings(self.all_sensors, health)
-        if readings["tank_ml"] is not None:
-            self.tank.update(readings["tank_ml"])
+        # The dashboard still answers. As on a tick, read under its lock: a
+        # refill may feed a newer total, and an older one after it would look
+        # like a meter that started over.
+        server = self.web_server
+        with server._feed_lock if server is not None else nullcontext():
+            readings = collect_sensor_readings(self.all_sensors, health)
+            if readings["tank_ml"] is not None:
+                self.tank.update(readings["tank_ml"])
+                self.maintenance.update(readings["tank_ml"])
 
     def _stop_sensors(self) -> None:
         for sensor in list(self.all_sensors):

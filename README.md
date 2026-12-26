@@ -732,7 +732,7 @@ it up. The REST publisher above stays as it is, and both can run.
    it or leaving it in the shell history:
 
    ```bash
-   read -rsp "MQTT password: " MQTT_PASSWORD && echo
+   IFS= read -rsp "MQTT password: " MQTT_PASSWORD && echo
    printf '%s' "$MQTT_PASSWORD" | python3 -c 'import json, sys
    print(json.dumps({"host": "192.168.1.100", "username": "baristaos",
                      "password": sys.stdin.read()}))' |

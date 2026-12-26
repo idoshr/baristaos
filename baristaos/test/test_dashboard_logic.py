@@ -105,6 +105,120 @@ class TestHeatSoakLine:
         assert "getElementById('soak-line').hidden = true;" in offline
 
 
+class TestMaintenanceReminder:
+    NOW = "new Date(2026, 11, 25).getTime()"
+
+    def _view(self, kind, **care):
+        care = {
+            "shots": 101,
+            "ml": 5120.4,
+            "limit_shots": 100,
+            "limit_ml": None,
+            "last_reset": "2026-10-02T09:14:00-04:00",
+            "due": True,
+            **care,
+        }
+        return call(f'logic.careReminder("{kind}", {json.dumps(care)}, {self.NOW})')
+
+    def test_names_the_care_and_what_was_used(self):
+        # Written the way the machine running the test writes dates.
+        day = call(
+            "new Date(2026, 9, 2)"
+            ".toLocaleDateString([], {month: 'short', day: 'numeric'})"
+        )
+        assert self._view("backflush") == {
+            "title": "Time to backflush",
+            "detail": f"101 shots since the last backflush, {day}",
+        }
+        assert self._view("descale", limit_shots=None, limit_ml=5000)["detail"] == (
+            f"5.1 L since the last descale, {day}"
+        )
+        both = self._view("descale", shots=1, limit_ml=5000, last_reset=None)
+        assert both["title"] == "Time to descale"
+        assert both["detail"] == "1 shot and 5.1 L since the count started"
+
+    def test_nothing_until_it_is_due(self):
+        assert self._view("backflush", due=False) is None
+        assert call('logic.careReminder("backflush", undefined, 0)') is None
+
+    def test_done_asks_for_a_second_tap(self):
+        assert call('logic.careButton("descale", false)') == {
+            "text": "Done",
+            "name": "Done, descale",
+        }
+        assert call('logic.careButton("descale", true)') == {
+            "text": "Tap to confirm",
+            "name": "Tap to confirm, descale",
+        }
+
+    # What renderCare uses of the page. A kind with a block is due.
+    PAGE = (
+        "let memoryClock = 0; const CARE_KINDS = ['backflush', 'descale'];"
+        "const careAt = { backflush: 0, descale: 0 }, rows = {};"
+        "const document = { getElementById: id => rows[id] ||= { hidden: true } };"
+        "const DashboardLogic = { careReminder: (kind, care) => care || null };"
+        "const armCare = () => {}, setText = () => {};"
+        "const BOTH = { backflush: {}, descale: {} };"
+        "const shown = () => ['backflush', 'descale', 'card'].filter("
+        " id => !rows['care-' + id].hidden);"
+        "function renderCare"
+    )
+
+    def test_a_poll_sent_before_done_answered_is_ignored(self):
+        page = (LOGIC.parent / "index.html").read_text(encoding="utf-8")
+        source = page.split("\nfunction renderCare")[1].split("\n}\n")[0] + "\n}"
+        script = (
+            self.PAGE + source + "\n"
+            "const poll = ++memoryClock; renderCare({});"
+            "renderCare(BOTH, poll); const old = shown();"
+            "renderCare(BOTH, ++memoryClock);"
+            "process.stdout.write(JSON.stringify([old, shown()]));"
+        )
+        assert run_node(script) == [[], ["backflush", "descale", "card"]]
+
+    def test_an_older_reset_answer_leaves_the_other_reminder_alone(self):
+        page = (LOGIC.parent / "index.html").read_text(encoding="utf-8")
+        source = page.split("\nfunction renderCare")[1].split("\n}\n")[0] + "\n}"
+        script = (
+            self.PAGE + source + "\n"
+            "renderCare(BOTH);"
+            # Backflush was reset first, and its answer comes in last.
+            "renderCare({}, undefined, ['descale']); const one = shown();"
+            "renderCare({ descale: {} }, undefined, ['backflush']);"
+            "process.stdout.write(JSON.stringify([one, shown()]));"
+        )
+        assert run_node(script) == [["backflush", "card"], []]
+        assert "maintenance, undefined, [kind])" in page
+
+    def test_a_second_done_waits_for_the_first_answer(self):
+        page = (LOGIC.parent / "index.html").read_text(encoding="utf-8")
+        source = page.split("async function finishCare")[1].split("\nCARE_KINDS")[0]
+        script = (
+            "const carePending = new Set(), connected = true, sent = [];"
+            "let armed = false, answer;"
+            "const navigator = {}, showToast = () => {}, renderCare = () => {};"
+            "const DashboardLogic = { tankPostAllowed: () => true,"
+            " careFailureToast() {} };"
+            "const careDone = () => ({ classList: { contains: () => armed } });"
+            "const armCare = (kind, on) => { armed = on; };"
+            "const fetch = url => { sent.push(url);"
+            " return new Promise(done => { answer = done; }); };"
+            "async function finishCare" + source + "\n"
+            "const tap = () => finishCare('descale');"
+            "(async () => {"
+            " tap(); const first = tap(); tap(); tap(); const during = sent.length;"
+            " answer({ ok: false, status: 503 }); await first;"
+            " tap(); tap();"
+            " process.stdout.write(JSON.stringify([during, sent.length]));"
+            "})();"
+        )
+        assert run_node(script) == [1, 2]
+
+    def test_the_failure_toast_blames_the_right_thing(self):
+        assert "Wi-Fi" in call("logic.careFailureToast(null)")
+        assert "Wi-Fi" not in call("logic.careFailureToast(503)")
+
+
 class TestOfflineRules:
     def test_banner_appears_only_after_three_misses(self):
         hidden = call("logic.offlineBanner(false, 2, null, 0)")

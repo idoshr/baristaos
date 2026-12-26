@@ -425,6 +425,7 @@ for name in ("p2.json", "t2.json", "s2.json", "r2.json", "b2.json"):
 # The app shut down: its writers are stopped, so a new build opens anew.
 serve.shot_history.close()
 serve.tank.close()
+serve.maintenance.close()
 _, _, _, fresh, _ = main.build_from_env(sim=False, environ={"WEB_PORT": "9000"})
 assert fresh is not serve, "a closed server was handed out again"
 assert fresh.port == 9000
@@ -1197,6 +1198,7 @@ for variable in ("REFERENCE_SHOTS_STATE", "BEAN_BAGS_STATE", "WATER_TANK_STATE")
 assert not os.path.exists(expand_state_path("~/.baristaos/json_shots.json"))
 serve.shot_history.close()
 serve.tank.close()
+serve.maintenance.close()
 # Closed: the next build opens the database again.
 _, _, _, fresh, _ = main.build_from_env(sim=False)
 assert fresh is not serve
@@ -1580,6 +1582,7 @@ except TimeoutError:
 else:
     raise AssertionError("the close did not time out")
 first.tank.close()
+first.maintenance.close()
 assert not database.closed
 for web in ("true", "false"):
     os.environ["WEB_ENABLE"] = web
@@ -1793,6 +1796,7 @@ class TestCalibrationClaims(unittest.TestCase):
             scale=SimpleNamespace(state_path=None),
             tank=SimpleNamespace(closed=False),
             shot_history=SimpleNamespace(closed=False),
+            maintenance=SimpleNamespace(released=True, state_path=None),
         )
         main._web_servers[("p", "t", str(account))] = server
         return server

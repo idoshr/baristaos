@@ -23,6 +23,7 @@ from baristaos.json_export import export_json
 from baristaos.machine_profile import DEFAULT_STATE_PATH as DEFAULT_MACHINE_PROFILE_PATH
 from baristaos.machine_profile import MachineProfileStore
 from baristaos.machine_state import MachineStateClassifier
+from baristaos.maintenance import Maintenance, limits_from_env, maintenance_path
 from baristaos.mqtt import DEFAULT_STATE_PATH as DEFAULT_MQTT_PATH
 from baristaos.mqtt import MqttPublisher, MqttSettings
 from baristaos.reference_shots import DEFAULT_STATE_PATH as DEFAULT_REFERENCE_PATH
@@ -370,8 +371,9 @@ def _check_dashboard_off_files(sim) -> None:
     Also refuses a bad ``STORAGE_BACKEND``.
     """
     profile_path, tank_path, shot_path = _state_paths(sim)
+    _check_maintenance_file(sim)
     if storage_backend() == SQLITE:
-        own = _state_names(profile_path, tank_path) | _calibration_claims()
+        own = _machine_names(profile_path, tank_path) | _calibration_claims()
         _check_json_files(own, _database_path(sim), _json_files(sim))
         _check_database_file(own, _database_path(sim))
     else:
@@ -380,6 +382,7 @@ def _check_dashboard_off_files(sim) -> None:
             (
                 ("MACHINE_PROFILE_STATE", profile_path),
                 ("WATER_TANK_STATE", tank_path),
+                ("WATER_TANK_STATE", maintenance_path(tank_path)),
                 *_json_files(sim),
                 ("MQTT_STATE", _mqtt_path(sim)),
                 ("SCALE_STATE", _scale_path(sim)),
@@ -388,15 +391,18 @@ def _check_dashboard_off_files(sim) -> None:
         )
         _check_saved_bag_file(sim)
         _check_open_databases(
-            _state_names(profile_path, tank_path, shot_path, _beans_path(sim))
+            _machine_names(profile_path, tank_path)
+            | _state_names(shot_path, _beans_path(sim))
         )
     # The MQTT settings and the scale are used without the dashboard too.
-    own = _state_names(
-        profile_path,
-        tank_path,
-        *(path for _, path in _json_files(sim)),
-        *(path for _, path in _calibration_files()),
-    ) | _database_names(_database_path(sim))
+    own = (
+        _machine_names(profile_path, tank_path)
+        | _state_names(
+            *(path for _, path in _json_files(sim)),
+            *(path for _, path in _calibration_files()),
+        )
+        | _database_names(_database_path(sim))
+    )
     _check_settings_file(own, _mqtt_path(sim), "mqtt")
     _check_settings_file(own, _scale_path(sim), "scale")
     _check_settings_files_differ(
@@ -432,6 +438,55 @@ def _check_off_the_database(path: str, files) -> None:
                 f"{_state_file(path)} or its -wal or -shm, counting each "
                 "file's .bak: it is kept for STORAGE_BACKEND=sqlite"
             )
+
+
+def _check_maintenance_file(sim) -> None:
+    """Refuse a state or calibration file that is the maintenance file.
+
+    The counters' file has no setting of its own: it is named after the
+    tank's. Checked with either backend, before anything is opened, and
+    against open dashboards both ways. Two dashboards on one tank file share
+    this file's name as they share the tank's.
+    """
+    profile_path, tank_path, _ = _state_paths(sim)
+    path = maintenance_path(tank_path)
+    names = _state_names(path)
+    files = (
+        ("MACHINE_PROFILE_STATE", profile_path),
+        # Only a link can make the tank's own file the one named after it.
+        ("WATER_TANK_STATE", tank_path),
+        *_json_files(sim),
+        *_calibration_files(),
+    )
+    for setting, other in files:
+        if names & _state_names(other):
+            raise ValueError(
+                f"{setting} {_state_file(other)} is also the maintenance file "
+                f"kept beside WATER_TANK_STATE, {_state_file(path)}, counting "
+                "each file's .bak"
+            )
+    if names & _calibration_names:
+        raise ValueError(
+            f"The maintenance file kept beside WATER_TANK_STATE, "
+            f"{_state_file(path)}, is a calibration file of sensors built in "
+            "this process, counting each file's .bak"
+        )
+    for server in _web_servers.values():
+        if _web_server_is_released(server):
+            continue
+        if names & _server_store_names(server):
+            raise ValueError(
+                f"The maintenance file kept beside WATER_TANK_STATE, "
+                f"{_state_file(path)}, is already open by a dashboard on other "
+                "state files, counting each file's .bak"
+            )
+        theirs = _state_names(server.maintenance.state_path)
+        for setting, other in files:
+            if theirs & _state_names(other):
+                raise ValueError(
+                    f"{setting} {_state_file(other)} is the maintenance file of "
+                    "an open dashboard, counting each file's .bak"
+                )
 
 
 def _check_saved_bag_file(sim) -> None:
@@ -480,10 +535,11 @@ def build_web_server(sim=False):
     so two tank or shot-history writers never share a file. A second call
     with a different STORAGE_BACKEND, WEB_HOST, WEB_PORT, SHOT_HISTORY_MAX
     (read with JSON only), REFERENCE_SHOTS_STATE, BEAN_BAGS_STATE,
-    VISUALIZER_STATE, MQTT_STATE, SCALE_STATE, CHANNELING_* threshold or
-    HEAT_SOAK_MINUTES raises ``ValueError`` rather than quietly returning a
-    server without them. So does a reference, bean bags or Visualizer file
-    that shares a name with a state file, this
+    VISUALIZER_STATE, MQTT_STATE, SCALE_STATE, CHANNELING_* threshold,
+    HEAT_SOAK_MINUTES, BACKFLUSH_AFTER_* or DESCALE_AFTER_* raises
+    ``ValueError`` rather than quietly returning a server without them. So
+    does a reference, bean bags or Visualizer file that shares a name with a
+    state file, this
     server's or another open one's, counting the ``.bak`` each store keeps
     beside its file: a write to one would replace the other. With SQLite,
     the database and its ``-wal`` and ``-shm`` count as state files, and so
@@ -513,6 +569,7 @@ def build_web_server(sim=False):
     max_shots = _shot_history_max(backend)
     channeling = channeling_from_env()
     heat_soak_minutes = heat_soak_from_env()
+    limits = limits_from_env()
     profile_path, tank_path, shot_path = _state_paths(sim)
     reference_path = _reference_path(sim)
     beans_path = _beans_path(sim)
@@ -539,6 +596,7 @@ def build_web_server(sim=False):
             (
                 ("MACHINE_PROFILE_STATE", profile_path),
                 ("WATER_TANK_STATE", tank_path),
+                ("WATER_TANK_STATE", maintenance_path(tank_path)),
                 *_json_files(sim),
                 ("VISUALIZER_STATE", visualizer_path),
                 ("MQTT_STATE", mqtt_path),
@@ -557,13 +615,7 @@ def build_web_server(sim=False):
     if cached is not None and _web_server_is_closed(cached):
         raise ValueError(
             "the dashboard on these state files shut down, but a write that "
-            "outlived it still has "
-            + (
-                f"the water tank file {_state_file(cached.tank.state_path)}"
-                if _tank_is_held(cached)
-                else f"the database {_state_file(cached.shot_history.state_path)}"
-            )
-            + " open"
+            f"outlived it still has {_held_file(cached)} open"
         )
     if cached is not None:
         # The shot log caches each shot's channeling flag, so other
@@ -580,6 +632,7 @@ def build_web_server(sim=False):
             scale_file,
             channeling,
             heat_soak_minutes,
+            limits,
         )
         held = (
             _server_backend(cached),
@@ -593,40 +646,44 @@ def build_web_server(sim=False):
             _state_file(cached.scale.state_path),
             cached.shot_history.channeling,
             cached.heat_soak_minutes,
+            cached.maintenance.limits,
         )
         if wanted != held:
             raise ValueError(
                 "a dashboard on these state files is already open with "
                 "STORAGE_BACKEND, WEB_HOST, WEB_PORT, SHOT_HISTORY_MAX, "
                 "REFERENCE_SHOTS_STATE, BEAN_BAGS_STATE, VISUALIZER_STATE, "
-                "MQTT_STATE, SCALE_STATE, CHANNELING_*, HEAT_SOAK_MINUTES = "
-                f"{held}, not {wanted}"
+                "MQTT_STATE, SCALE_STATE, CHANNELING_*, HEAT_SOAK_MINUTES, "
+                f"BACKFLUSH_AFTER_*, DESCALE_AFTER_* = {held}, not {wanted}"
             )
         return cached
+    _check_maintenance_file(sim)
     if db_path is not None:
         # The shot log, references and bags are one database. No profile,
         # tank or calibration file here, or in another open dashboard, may
         # be it, and none of them or the database may be a JSON file.
-        machine = _state_names(profile_path, tank_path) | _calibration_claims()
+        machine = _machine_names(profile_path, tank_path) | _calibration_claims()
         _check_json_files(machine, db_path, _json_files(sim))
         _check_database_file(machine, db_path)
         # The JSON files stay reserved: they are the way back.
-        own = _state_names(
-            profile_path, tank_path, shot_path, reference_path, beans_path
-        ) | _database_names(db_path)
+        own = (
+            _machine_names(profile_path, tank_path)
+            | _state_names(shot_path, reference_path, beans_path)
+            | _database_names(db_path)
+        )
     else:
         # One writer per file: no name the reference or bean bags store
         # writes is a name another store writes, here or in another open
         # dashboard.
         _check_dashboard_files(
-            _state_names(profile_path, tank_path, shot_path),
+            _machine_names(profile_path, tank_path) | _state_names(shot_path),
             (
                 ("REFERENCE_SHOTS_STATE", reference_path),
                 ("BEAN_BAGS_STATE", beans_path),
             ),
         )
-        own = _state_names(
-            profile_path, tank_path, shot_path, reference_path, beans_path
+        own = _machine_names(profile_path, tank_path) | _state_names(
+            shot_path, reference_path, beans_path
         )
         _check_open_databases(own)
     # The dashboard can delete the Visualizer, MQTT and scale settings files,
@@ -659,6 +716,8 @@ def build_web_server(sim=False):
             state_path=tank_path,
         )
         cleanup.callback(tank.close)
+        maintenance = Maintenance(maintenance_path(tank_path), limits)
+        cleanup.callback(maintenance.close)
         server = StatusServer(
             host=host,
             port=port,
@@ -669,6 +728,7 @@ def build_web_server(sim=False):
             mqtt=MqttSettings(state_path=mqtt_path),
             scale=_scale_service(scale_path),
             heat_soak_minutes=heat_soak_minutes,
+            maintenance=maintenance,
         )
         cleanup.pop_all()
     _web_servers[key] = server
@@ -834,7 +894,11 @@ def _claim_calibration_files() -> None:
     for other in _web_servers.values():
         if _web_server_is_released(other):
             continue
-        settings_files = _server_settings_names(other)
+        # The maintenance counters are written while the dashboard is open.
+        settings_files = {
+            **_server_settings_names(other),
+            "maintenance file": _state_names(other.maintenance.state_path),
+        }
         database = _server_database_names(other)
         for variable, path in files:
             for label, theirs in settings_files.items():
@@ -883,8 +947,18 @@ def _state_names(*paths: Optional[str]) -> FrozenSet[str]:
     return frozenset(names)
 
 
+def _machine_names(profile_path, tank_path) -> FrozenSet[str]:
+    """Every name the profile, the tank and the maintenance counters write."""
+    return _state_names(profile_path, tank_path, maintenance_path(tank_path))
+
+
 def _server_names(server: StatusServer) -> FrozenSet[str]:
     """Every name an open dashboard's stores write, its database included."""
+    return _server_store_names(server) | _state_names(server.maintenance.state_path)
+
+
+def _server_store_names(server: StatusServer) -> FrozenSet[str]:
+    """``_server_names`` without the maintenance counters' file."""
     names = _state_names(
         server.profiles.state_path,
         server.tank.state_path,
@@ -908,17 +982,28 @@ def _tank_is_held(server: StatusServer) -> bool:
     return not server.tank.closed or server.tank.writing
 
 
+def _held_file(server: StatusServer) -> str:
+    """What a dashboard that shut down still holds, for an error message."""
+    if _tank_is_held(server):
+        return f"the water tank file {_state_file(server.tank.state_path)}"
+    if not server.maintenance.released:
+        return f"the maintenance file {_state_file(server.maintenance.state_path)}"
+    return f"the database {_state_file(server.shot_history.state_path)}"
+
+
 def _web_server_is_released(server: StatusServer) -> bool:
     """True once a dashboard that shut down no longer holds its files.
 
     A SQLite writer still in a transaction when ``close()`` timed out keeps
     the database open and closes it when it stops. Until then the dashboard
     keeps its claims, so no other store opens its database. The same goes
-    for a tank that is still open, or whose writer outlived its ``close()``.
+    for a tank that is still open, or whose writer outlived its ``close()``,
+    and for the maintenance counters, which close after the tank: until then
+    a reset or a write would replace a newer file.
     """
     if not _web_server_is_closed(server):
         return False
-    if _tank_is_held(server):
+    if _tank_is_held(server) or not server.maintenance.released:
         return False
     history = server.shot_history
     return not isinstance(history, SqliteShotHistory) or history.database.closed
@@ -1209,6 +1294,7 @@ def export_json_files(sim, out=None) -> int:
             others=(
                 ("MACHINE_PROFILE_STATE", _state_paths(sim)[0]),
                 ("WATER_TANK_STATE", _state_paths(sim)[1]),
+                ("WATER_TANK_STATE", maintenance_path(_state_paths(sim)[1]) or ""),
                 ("VISUALIZER_STATE", _visualizer_path(sim)),
                 ("MQTT_STATE", _mqtt_path(sim)),
                 ("SCALE_STATE", _scale_path(sim)),
@@ -1334,6 +1420,8 @@ def main(argv=None):
                     state_path=tank_path,
                 )
                 cleanup.callback(tank.close)
+                maintenance = Maintenance(maintenance_path(tank_path))
+                cleanup.callback(maintenance.close)
                 backend = storage_backend()
                 # Linked to the saved bag, with the references only read.
                 history = open_headless_log(
@@ -1350,6 +1438,7 @@ def main(argv=None):
                 profiles.apply(tank)
             else:
                 tank = serve.tank
+                maintenance = serve.maintenance
                 history = serve.shot_history
                 classifier = serve.classifier
             se = BaristaOS(
@@ -1361,6 +1450,7 @@ def main(argv=None):
                 tank=tank,
                 shot_history=history,
                 classifier=classifier,
+                maintenance=maintenance,
                 # Idle, and paho-mqtt not imported, until a broker is set up.
                 mqtt=MqttPublisher(
                     serve.mqtt

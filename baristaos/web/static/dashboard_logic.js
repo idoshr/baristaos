@@ -186,6 +186,37 @@
     return "Warming up (" + Math.max(1, Math.ceil(left / 60)) + " min left)";
   }
 
+  // One maintenance reminder, or null while that care is not due. The Pi
+  // decides when it is due. Only measures with a limit are named.
+  function careReminder(kind, care, now) {
+    if (!care || care.due !== true) return null;
+    const names = { backflush: "backflush", descale: "descale" };
+    const name = names[kind];
+    if (!name) return null;
+    const used = [];
+    if (care.limit_shots) {
+      used.push(care.shots === 1 ? "1 shot" : care.shots + " shots");
+    }
+    if (care.limit_ml) used.push((care.ml / 1000).toFixed(1) + " L");
+    const day = bagDateText(String(care.last_reset || "").slice(0, 10), now);
+    return {
+      title: "Time to " + name,
+      detail: used.join(" and ") +
+        (day ? " since the last " + name + ", " + day : " since the count started"),
+    };
+  }
+
+  // The Done button. Its name says which care, also while it is armed.
+  function careButton(kind, armed) {
+    const text = armed ? "Tap to confirm" : "Done";
+    return { text: text, name: text + ", " + kind };
+  }
+
+  function careFailureToast(status) {
+    if (status) return "Couldn't save that. Try again in a moment.";
+    return "Couldn't save that. Check the Wi-Fi and try again.";
+  }
+
   function formatSpokenDuration(seconds) {
     const whole = Math.max(0, Math.floor(Number(seconds) || 0));
     const hours = Math.floor(whole / 3600);
@@ -2241,6 +2272,9 @@
     warmingProgress: warmingProgress,
     warmingEtaSeconds: warmingEtaSeconds,
     heatSoakLine: heatSoakLine,
+    careReminder: careReminder,
+    careButton: careButton,
+    careFailureToast: careFailureToast,
     formatEta: formatEta,
     heroDetail: heroDetail,
     liveVerdict: liveVerdict,

@@ -5,7 +5,7 @@ info:
   description: >
     The status and shot endpoints the dashboard already polls, the
     reference shot routes, the bean bag routes, the Visualizer routes,
-    the MQTT settings routes and the scale routes.
+    the MQTT settings routes, the scale routes and the maintenance reset.
     BaristaOS Lite will serve the same paths. This file is checked against the Pi server's
     responses in baristaos/test/test_contracts.py.
 paths:
@@ -412,6 +412,35 @@ paths:
           $ref: "#/components/responses/VisualizerFailed"
         "504":
           $ref: "#/components/responses/VisualizerFailed"
+  /api/maintenance/{kind}/reset:
+    parameters:
+      - name: kind
+        in: path
+        required: true
+        schema:
+          type: string
+          enum: [backflush, descale]
+    post:
+      summary: That care was done. Its shots and water start again from zero.
+      parameters:
+        - $ref: "#/components/parameters/DashboardHeader"
+      responses:
+        "200":
+          description: The counters after the reset. Empty when no limit is set.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [maintenance]
+                properties:
+                  maintenance:
+                    $ref: "#/components/schemas/Maintenance"
+        "403":
+          $ref: "#/components/responses/MissingHeader"
+        "404":
+          description: Not a kind of maintenance.
+        "503":
+          description: The reset could not be saved. The counter was not changed.
   /api/visualizer:
     get:
       summary: Whether a Visualizer account is saved on the Pi.
@@ -1372,6 +1401,43 @@ components:
         ready:
           type: boolean
           description: True once the target is reached.
+    Maintenance:
+      type: object
+      additionalProperties: false
+      description: >-
+        Shots and water since each care was last done. Only the kinds with a
+        limit are listed; the block is left out of the status when none has.
+      properties:
+        backflush:
+          $ref: "#/components/schemas/MaintenanceCount"
+        descale:
+          $ref: "#/components/schemas/MaintenanceCount"
+    MaintenanceCount:
+      type: object
+      additionalProperties: false
+      required: [shots, ml, limit_shots, limit_ml, last_reset, due]
+      properties:
+        shots:
+          type: integer
+          minimum: 0
+        ml:
+          type: number
+          minimum: 0
+        limit_shots:
+          type: integer
+          nullable: true
+          description: Null when shots are not a limit.
+        limit_ml:
+          type: number
+          nullable: true
+          description: Null when water is not a limit.
+        last_reset:
+          type: string
+          nullable: true
+          description: Null before the first reset, or when the clock was not set.
+        due:
+          type: boolean
+          description: True once either limit is reached.
     Status:
       type: object
       required: [pressure, flow, machine, shots]
@@ -1394,6 +1460,8 @@ components:
           $ref: "#/components/schemas/Machine"
         heat_soak:
           $ref: "#/components/schemas/HeatSoak"
+        maintenance:
+          $ref: "#/components/schemas/Maintenance"
         tank:
           type: object
         machine_profile:

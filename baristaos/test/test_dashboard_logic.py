@@ -152,16 +152,32 @@ class TestDialInHint:
         default = call("logic.shotGlobals(null)")
         assert (default["low"], default["high"]) == (25, 30)
         assert default["targetMl"] is None
-        shot = "{state:'brewing', since_seconds:1, shot:{seconds:3}}"
-        assert call(f"logic.heroDetail({shot}, null, 'Aiming for 28 to 35 s')") == (
-            "Aiming for 28 to 35 s"
-        )
 
     def test_the_page_uses_the_targets_everywhere(self):
         page = (LOGIC.parent / "index.html").read_text(encoding="utf-8")
         assert 'id="dial-in-hint" hidden' in page
         assert "SHOT_WINDOW" not in page
-        assert "heroDetail(detailMachine, boilerBar, shotGlobals.aim)" in page
+        assert "getElementById('shot-aim').textContent = shotGlobals.aim;" in page
+
+    def test_a_new_window_repaints_the_tiles_and_the_history(self):
+        page = (LOGIC.parent / "index.html").read_text(encoding="utf-8")
+        body = page.split("function setShotGlobals(globals)")[1].split("\n}\n")[0]
+        assert "pullsSig = '';" in body
+        assert "historySig = '';" in body
+
+    def test_an_older_cached_script_still_gets_the_configured_window(self):
+        page = (LOGIC.parent / "index.html").read_text(encoding="utf-8")
+        reader = page[page.index("function readShotGlobals(globals)") :]
+        reader = reader[: reader.index("\n}\n") + 3]
+        script = (
+            "const DashboardLogic = {shotGlobals: () => ({aim: 'old text'})};\n"
+            + reader
+            + "process.stdout.write(JSON.stringify([readShotGlobals("
+            "{shot_time_low_s: 28, shot_time_high_s: 35}), readShotGlobals(null)]));"
+        )
+        sent, unset = run_node(script)
+        assert (sent["low"], sent["high"], sent["targetMl"]) == (28, 35, None)
+        assert (unset["low"], unset["high"]) == (25, 30)
 
 
 class TestOfflineRules:

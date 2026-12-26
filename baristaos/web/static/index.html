@@ -2985,14 +2985,14 @@ function renderState(machine, pressure, recent) {
   const detailMachine = flushDisplay
     ? Object.assign({}, machine, { shot: null, state: 'flushing' })
     : machine;
-  const detail = DashboardLogic.heroDetail(detailMachine, boilerBar, shotGlobals.aim);
+  const detail = DashboardLogic.heroDetail(detailMachine, boilerBar);
   const detailEl = document.getElementById('state-detail');
   const sinceEl = document.getElementById('state-since');
   const sinceOnly = detail.indexOf('for ') === 0 && detail.indexOf('·') < 0;
   if (presentation.showShot) {
     detailEl.hidden = true;
     sinceEl.hidden = true;
-    document.getElementById('shot-aim').textContent = detail;
+    document.getElementById('shot-aim').textContent = shotGlobals.aim;
   } else if (sinceOnly) {
     sinceEl.hidden = false;
     sinceEl.textContent = detail;
@@ -4616,11 +4616,17 @@ async function shareShotCard(shot) {
 // ---- machine profile -----------------------------------------------------
 
 let activeProfile = null;
-// The page can run with the previous dashboard_logic.js from the cache,
-// which gives the texts but not the numbers.
-const readShotGlobals = globals => Object.assign(
-  { low: 25, high: 30, targetMl: null }, DashboardLogic.shotGlobals(globals)
-);
+// The page can run with the previous dashboard_logic.js from the cache, which
+// gives the texts but not the numbers. The numbers then come from the same
+// globals as the texts, so both name one window.
+function readShotGlobals(globals) {
+  const sent = globals || {};
+  return Object.assign({
+    low: typeof sent.shot_time_low_s === 'number' ? sent.shot_time_low_s : 25,
+    high: typeof sent.shot_time_high_s === 'number' ? sent.shot_time_high_s : 30,
+    targetMl: null,
+  }, DashboardLogic.shotGlobals(globals));
+}
 let shotGlobals = readShotGlobals(null);
 let machineState = null;
 let catalog = [];
@@ -4631,8 +4637,11 @@ let awaitToastFor = null;
 function setShotGlobals(globals) {
   if (!globals) return;
   const next = readShotGlobals(globals);
-  // BaristaOS restarted with another window: every saved row is judged anew.
-  if (next.low !== shotGlobals.low || next.high !== shotGlobals.high) historySig = '';
+  // BaristaOS restarted with another window: every tile and row is judged anew.
+  if (next.low !== shotGlobals.low || next.high !== shotGlobals.high) {
+    pullsSig = '';
+    historySig = '';
+  }
   shotGlobals = next;
 }
 

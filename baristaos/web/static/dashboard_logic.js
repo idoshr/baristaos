@@ -262,8 +262,8 @@
     return calibrationNotice(latest);
   }
 
-  function heroDetail(machine, boilerBar, aim) {
-    if (machine.shot) return aim || "Aiming for 25 to 30 s";
+  function heroDetail(machine, boilerBar) {
+    if (machine.shot) return "Aiming for 25 to 30 s";
     if (machine.state === "heating" && typeof boilerBar === "number") {
       const eta = formatEta(warmingEtaSeconds(boilerBar, machine.since_seconds));
       const base = boilerBar.toFixed(1) + " of 0.8 bar";

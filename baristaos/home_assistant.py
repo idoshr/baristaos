@@ -10,6 +10,7 @@ import threading
 from time import monotonic
 
 import requests
+from urllib3.exceptions import ReadTimeoutError
 
 from baristaos.alerts import Alert, PendingAlerts
 
@@ -18,6 +19,24 @@ DEFAULT_TIMEOUT = (2.0, 3.0)
 
 # The Home Assistant event an alert is fired as.
 ALERT_EVENT = "baristaos_alert"
+
+
+def _answer_cut_off(error: Exception) -> bool:
+    """True when the request was sent, but the answer didn't come in full.
+
+    Requests raises a timeout while it reads the body as a plain
+    ``ConnectionError``, with the urllib3 error as its first argument.
+    """
+    if isinstance(
+        error,
+        (requests.exceptions.ReadTimeout, requests.exceptions.ChunkedEncodingError),
+    ):
+        return True
+    return (
+        isinstance(error, requests.exceptions.ConnectionError)
+        and bool(error.args)
+        and isinstance(error.args[0], ReadTimeoutError)
+    )
 
 
 class State:
@@ -200,14 +219,14 @@ class HomeAssistantPublisher:
                 self.client.fire_event(
                     ALERT_EVENT, {"alert": alert.kind, **alert.body()}
                 )
-            except requests.exceptions.ReadTimeout as error:
-                # Home Assistant may have it already, and an alert is sent
-                # once, so it is not tried again. The states go before the
-                # next alert, which could wait as long.
-                print(f"Home Assistant alert {alert.kind} got no answer: {error}")
-                self._alerts.done(alert)
-                return
             except Exception as error:
+                if _answer_cut_off(error):
+                    # Home Assistant may have it already, and an alert is
+                    # sent once, so it is not tried again. The states go
+                    # before the next alert, which could wait as long.
+                    print(f"Home Assistant alert {alert.kind} got no answer: {error}")
+                    self._alerts.done(alert)
+                    return
                 print(f"Home Assistant alert {alert.kind} failed: {error}")
                 self._alert_retry_at = monotonic() + self._alert_backoff
                 self._alert_backoff = min(self._alert_backoff * 2.0, self._max_backoff)

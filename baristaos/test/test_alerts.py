@@ -6,6 +6,7 @@ import json
 import threading
 import time
 import unittest
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest import mock
 
 import requests
@@ -239,6 +240,45 @@ class TestRest(QuietCase):
         self.assertEqual(client.events[0][1]["alert"], TANK_LOW)
         self.assertIn("got no answer", self.output.getvalue())
 
+    def test_an_answer_that_stalls_or_breaks_off_is_not_sent_twice(self):
+        for stall in (True, False):
+            with self.subTest(stall=stall):
+                requests_seen = []
+                release = threading.Event()
+
+                class Handler(BaseHTTPRequestHandler):
+                    def do_POST(self):
+                        self.rfile.read(int(self.headers["Content-Length"]))
+                        requests_seen.append(self.path)
+                        self.send_response(200)
+                        self.send_header("Transfer-Encoding", "chunked")
+                        self.end_headers()
+                        self.wfile.write(b"5\r\nhe")
+                        self.wfile.flush()
+                        if stall:
+                            release.wait(5)
+                        self.close_connection = True
+
+                    def log_message(self, *args):
+                        pass
+
+                server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+                self.addCleanup(server.server_close)
+                self.addCleanup(server.shutdown)
+                self.addCleanup(release.set)
+                threading.Thread(target=server.serve_forever, daemon=True).start()
+                client = Client(
+                    f"http://127.0.0.1:{server.server_port}/api",
+                    "token",
+                    timeout=(1.0, 0.1),
+                )
+                publisher = self.publisher(client)
+                publisher.alert(Alert(READY, "t", "m"))
+                wait_for(lambda: "got no answer" in self.output.getvalue())
+                time.sleep(0.1)
+                self.assertEqual(len(requests_seen), 1)
+                self.output.truncate(0)
+
 
 class TestMqtt(QuietCase):
     def setUp(self):
@@ -462,6 +502,22 @@ class TestApp(QuietCase):
         tick("heating")
         tick("ready")
         self.assertEqual(tick("ready", 5), [READY])
+
+    def test_ready_right_after_a_shot_waits_for_the_head_sensor(self):
+        # "steaming": the sensor fails before the shot was ever seen.
+        for before in ("brewing", "steaming", "overpressure"):
+            with self.subTest(before=before):
+                tick = self.ticker(_pressure("Head"), _pressure("Boiler"))
+                tick(before)
+                tick("ready", Head=False)
+                tick("ready", 60)
+                self.assertEqual(tick("ready", Head=True), [])
+                self.assertEqual(tick("ready", 5), [READY])
+
+    def test_a_pressure_sensor_that_is_not_the_head_holds_nothing_back(self):
+        tick = self.ticker(_pressure("Head"), _pressure("Boiler"), _pressure("Inlet"))
+        tick("brewing", Inlet=False)
+        self.assertEqual(tick("ready"), [READY])
 
 
 if __name__ == "__main__":

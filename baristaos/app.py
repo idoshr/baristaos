@@ -297,16 +297,26 @@ class BaristaOS:
 
     def _ready_input_failed(self) -> bool:
         """True while a sensor that tells ready from another state is failing."""
-        in_shot = self._alerts is not None and self._alerts.state == (
-            MachineState.BREWING
+        # A shot can also start from steaming or a high boiler. If a sensor
+        # fails before that shot is seen, the last state is still that one.
+        maybe_shot = self._alerts is not None and self._alerts.state in (
+            MachineState.BREWING,
+            MachineState.STEAMING,
+            MachineState.OVERPRESSURE,
         )
+        head_seen = False
         for sensor in self.analog_devices:
-            if self._health[sensor.name].ok:
-                continue
+            ok = self._health[sensor.name].ok
             if isinstance(sensor, PressureAnalogSensor):
-                if in_shot or is_boiler(sensor.name):
-                    return True
-            elif in_shot and isinstance(sensor, WaterFlowAnalogSensor):
+                if is_boiler(sensor.name):
+                    matters = True
+                else:
+                    # Only the first one is read as the head.
+                    matters = maybe_shot and not head_seen
+                    head_seen = True
+            else:
+                matters = maybe_shot and isinstance(sensor, WaterFlowAnalogSensor)
+            if matters and not ok:
                 return True
         return False
 

@@ -815,8 +815,10 @@ or both. With neither, nothing is sent.
 
 A shot leaves `ready` too, so the ready alert also comes after each shot.
 `previous_state` is the state before `ready`: check for `heating` to hear
-only about the warm-up. A machine that is already ready, or a tank that is
-already low, when BaristaOS starts is not a change and sends nothing.
+only about the warm-up. While a sensor that tells whether the machine is
+ready can't be read, the ready alert waits until it is back. A machine
+that is already ready, or a tank that is already low, when BaristaOS
+starts is not a change and sends nothing.
 
 Home Assistant doesn't show an alert by itself. An automation decides what
 to do with it, such as sending it to your phone. Use your own phone's

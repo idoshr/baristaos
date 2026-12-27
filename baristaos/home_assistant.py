@@ -193,18 +193,20 @@ class HomeAssistantPublisher:
 
     def _send_alerts(self):
         """Fire what is waiting. A failure never holds up the states."""
-        waiting = self._alerts.current()
-        if not waiting or monotonic() < self._alert_retry_at:
+        if monotonic() < self._alert_retry_at:
             return
-        for alert in waiting:
+        while (alert := self._alerts.next()) is not None:
             try:
                 self.client.fire_event(
                     ALERT_EVENT, {"alert": alert.kind, **alert.body()}
                 )
             except requests.exceptions.ReadTimeout as error:
                 # Home Assistant may have it already, and an alert is sent
-                # once, so it is not tried again.
+                # once, so it is not tried again. The states go before the
+                # next alert, which could wait as long.
                 print(f"Home Assistant alert {alert.kind} got no answer: {error}")
+                self._alerts.done(alert)
+                return
             except Exception as error:
                 print(f"Home Assistant alert {alert.kind} failed: {error}")
                 self._alert_retry_at = monotonic() + self._alert_backoff

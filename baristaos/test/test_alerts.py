@@ -18,6 +18,7 @@ from baristaos.alerts import (
     PendingAlerts,
     alerts_from_env,
 )
+from baristaos.analog_sensor.water_flow_sensor import WaterFlowAnalogSensor
 from baristaos.app import BaristaOS
 from baristaos.home_assistant import Client, HomeAssistantPublisher, State
 from baristaos.mqtt import (
@@ -27,8 +28,8 @@ from baristaos.mqtt import (
     discovery_messages,
     state_messages,
 )
-from baristaos.test.test_home_assistant import _pressure
-from baristaos.test.test_mqtt import FakeClient, sample, wait_for
+from baristaos.test.test_home_assistant import SteadyADC, _pressure
+from baristaos.test.test_mqtt import AVAILABLE, FakeClient, sample, wait_for
 from baristaos.water_tank import WaterTank
 
 BOTH = AlertSettings(ready=True, tank_low=True)
@@ -137,8 +138,8 @@ class TestPending(QuietCase):
         fresh = Alert(TANK_LOW, "t", "m")
         pending.add(old)
         pending.add(fresh)
-        self.assertEqual(pending.current(), [fresh])
-        self.assertEqual(pending.current(), [fresh])
+        self.assertIs(pending.next(), fresh)
+        self.assertIs(pending.next(), fresh)
         self.assertEqual(self.output.getvalue().count("was not sent"), 1)
 
     def test_done_keeps_a_newer_alert_of_the_same_kind(self):
@@ -147,9 +148,9 @@ class TestPending(QuietCase):
         pending.add(first)
         pending.add(second)
         pending.done(first)
-        self.assertEqual(pending.current(), [second])
+        self.assertIs(pending.next(), second)
         pending.done(second)
-        self.assertEqual(pending.current(), [])
+        self.assertIsNone(pending.next())
 
 
 class EventClient:
@@ -160,11 +161,14 @@ class EventClient:
         self.tries = 0
         self.events = []
         self.states = []
+        self.order = []
 
     def set_state(self, state):
         self.states.append(state.state)
+        self.order.append("state")
 
     def fire_event(self, event_type, data):
+        self.order.append(data["alert"])
         self.tries += 1
         if self.errors:
             raise self.errors.pop(0)
@@ -221,12 +225,16 @@ class TestRest(QuietCase):
 
     def test_an_alert_with_no_answer_is_not_sent_twice(self):
         client = EventClient(requests.exceptions.ReadTimeout("slow"))
-        publisher = self.publisher(client)
+        publisher = HomeAssistantPublisher(client)
+        self.addCleanup(publisher.stop)
         publisher.alert(Alert(READY, "t", "m"))
         publisher.alert(Alert(TANK_LOW, "t", "m"))
+        publisher.submit([State("sensor.espresso_machine_state", "ready")])
+        publisher.start()
         wait_for(lambda: client.events)
         time.sleep(0.05)
-        self.assertEqual(client.tries, 2)
+        # The states don't wait for a second alert that could be as slow.
+        self.assertEqual(client.order, [READY, "state", TANK_LOW])
         self.assertEqual(client.events[0][1]["alert"], TANK_LOW)
         self.assertIn("got no answer", self.output.getvalue())
 
@@ -294,6 +302,26 @@ class TestMqtt(QuietCase):
         self.assertEqual(self.clients[0].values(TOPIC), [])
         self.assertIn("refused", self.output.getvalue())
 
+    def test_an_alert_after_a_change_goes_to_the_new_broker(self):
+        self.settings.save(MqttConfig("a.local"))
+        publisher = self.publisher()
+        publisher._interval = 60
+        publisher.start()
+        wait_for(lambda: self.clients and self.clients[0].values(AVAILABLE))
+        old = self.clients[0]
+        loop = old.loop
+
+        def change_during_the_wait(timeout):
+            old.loop = loop
+            publisher._interval = 0.01
+            self.settings.save(MqttConfig("b.local"))
+            publisher.alert(Alert(READY, "t", "m"))
+            return loop(timeout)
+
+        old.loop = change_during_the_wait
+        wait_for(lambda: len(self.clients) > 1 and self.clients[1].values(TOPIC))
+        self.assertEqual(old.values(TOPIC), [])
+
     def test_nothing_is_kept_without_a_broker(self):
         publisher = self.publisher()
         publisher.start()
@@ -355,35 +383,59 @@ class TestApp(QuietCase):
             app.classifier.state = state
             app._tick()
 
-    def test_a_failing_boiler_sensor_is_not_a_ready_machine(self):
-        # Without a boiler reading the classifier says ready, machine off
-        # or not. A failing head sensor holds nothing back.
-        clock = [1000.0]
-        head, boiler = _pressure("Head"), _pressure("Boiler")
-        app = self.app(BOTH, [head, boiler], client_ha=EventClient())
+    def ticker(self, *devices):
+        app = self.app(BOTH, list(devices), client_ha=EventClient())
         sent = self.queued(app)
-        seen = []
+        clock = [1000.0]
 
-        def tick(state, seconds):
+        def tick(state, seconds=0.1, **ok):
+            for name, value in ok.items():
+                app._health[name].ok = value
             clock[0] += seconds
             app.classifier.state = state
             app._send_alerts(clock[0])
-            seen.append(list(sent))
+            return sent
 
-        tick("off", 0)
-        app._health["Boiler"].ok = False
-        tick("ready", 0.1)
+        return tick
+
+    def test_a_failing_boiler_sensor_is_not_a_ready_machine(self):
+        # Without a boiler reading the classifier says ready, machine off
+        # or not, and the wrong state stays published for the dwell.
+        tick = self.ticker(_pressure("Head"), _pressure("Boiler"))
+        tick("off")
+        tick("ready", Boiler=False)
         tick("ready", 60)
-        app._health["Boiler"].ok = True
-        # The wrong state stays published for the dwell.
-        tick("ready", 0.1)
+        # The first good reading can come long after the last failed one.
+        tick("ready", 60, Boiler=True)
         tick("ready", 0.7)
-        tick("off", 0.1)
-        tick("off", 5)
-        self.assertEqual(seen[-1], [])
-        app._health["Head"].ok = False
-        tick("ready", 60)
-        self.assertEqual(seen[-1], [READY])
+        tick("off")
+        self.assertEqual(tick("off", 5), [])
+        # A failing head sensor doesn't hold back the warm-up.
+        tick("heating", Head=False)
+        self.assertEqual(tick("ready", 60), [READY])
+
+    def test_a_sensor_that_fails_during_a_shot_does_not_end_it(self):
+        for name in ("Head", "Brew"):
+            with self.subTest(sensor=name):
+                flow = WaterFlowAnalogSensor(
+                    adc=SteadyADC(), name="Brew", sample_interval=None
+                )
+                tick = self.ticker(_pressure("Head"), _pressure("Boiler"), flow)
+                tick("ready")
+                tick("brewing")
+                tick("ready", 5, **{name: False})
+                tick("ready", **{name: True})
+                self.assertEqual(tick("brewing"), [])
+                tick("brewing", 5)
+                self.assertEqual(tick("ready"), [READY])
+
+    def test_a_sensor_that_stays_broken_after_a_shot_ends_with_the_next_state(self):
+        tick = self.ticker(_pressure("Head"), _pressure("Boiler"))
+        tick("brewing")
+        self.assertEqual(tick("ready", 5, Head=False), [])
+        tick("heating")
+        tick("ready")
+        self.assertEqual(tick("ready", 5), [READY])
 
 
 if __name__ == "__main__":

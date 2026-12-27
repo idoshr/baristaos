@@ -722,11 +722,13 @@ class MqttPublisher:
             while monotonic() < due and not self._interrupted(stop, generation):
                 _check(client.loop(min(self.LOOP_SECONDS, self._interval)))
             # After the wait, so Home Assistant has seen a new discovery.
-            self._send_alerts(client, prefix)
+            # After a change they wait for the connection that replaces this.
+            if self._current()[1] == generation:
+                self._send_alerts(client, prefix)
 
     def _send_alerts(self, client, prefix: str) -> None:
         """Send what is waiting. One that fails stays for the next connection."""
-        for alert in self._alerts.current():
+        while (alert := self._alerts.next()) is not None:
             payload = json.dumps({"event_type": alert.kind, **alert.body()})
             # Not retained: a restarted Home Assistant must not see it again.
             _check(client.publish(alert_topic(prefix), payload, qos=0, retain=False).rc)

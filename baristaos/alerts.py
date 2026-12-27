@@ -7,9 +7,10 @@ their own threads. Nothing here controls the machine.
 """
 import os
 import threading
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from time import monotonic
-from typing import Dict, List, Mapping, Optional, Tuple
+from typing import Optional
 
 from baristaos.machine_state import MachineState
 from baristaos.utils import strtobool
@@ -30,7 +31,7 @@ class AlertSettings:
     tank_low: bool = False
 
     @property
-    def kinds(self) -> Tuple[str, ...]:
+    def kinds(self) -> tuple[str, ...]:
         """The alerts that are on."""
         chosen = ((READY, self.ready), (TANK_LOW, self.tank_low))
         return tuple(kind for kind, on in chosen if on)
@@ -87,7 +88,12 @@ class AlertWatcher:
         self._state: Optional[str] = None
         self._low: Optional[bool] = None
 
-    def update(self, state: Optional[str], tank: Optional[dict]) -> List[Alert]:
+    @property
+    def state(self) -> Optional[str]:
+        """The last known machine state."""
+        return self._state
+
+    def update(self, state: Optional[str], tank: Optional[dict]) -> list[Alert]:
         """The alerts due now.
 
         Args:
@@ -139,23 +145,25 @@ class PendingAlerts:
     def __init__(self, publisher: str):
         self._publisher = publisher
         self._lock = threading.Lock()
-        self._alerts: Dict[str, Alert] = {}
+        self._alerts: dict[str, Alert] = {}
 
     def add(self, alert: Alert) -> None:
         with self._lock:
             self._alerts[alert.kind] = alert
 
-    def current(self) -> List[Alert]:
-        """What is waiting. Too old alerts are logged and dropped here."""
-        with self._lock:
-            now = monotonic()
-            waiting = list(self._alerts.values())
-            expired = [item for item in waiting if now - item.created > self.MAX_AGE]
-            for alert in expired:
+    def next(self) -> Optional[Alert]:
+        """The alert to send now, or None. It stays until ``done()``.
+
+        Asked before each send, so one that got too old during the send
+        before it is logged and dropped too.
+        """
+        while True:
+            with self._lock:
+                alert = next(iter(self._alerts.values()), None)
+                if alert is None or monotonic() - alert.created <= self.MAX_AGE:
+                    return alert
                 del self._alerts[alert.kind]
-        for alert in expired:
             print(f"{self._publisher} alert {alert.kind} was not sent: too old now")
-        return [alert for alert in waiting if alert not in expired]
 
     def done(self, alert: Alert) -> None:
         """Forget ``alert``, unless a newer one took its place."""

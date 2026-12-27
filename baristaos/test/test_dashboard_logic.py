@@ -262,7 +262,8 @@ class TestMaintenanceReminder:
 
     # What renderCare uses of the page. A kind with a block is due.
     PAGE = (
-        "let memoryClock = 0; const CARE_KINDS = ['backflush', 'descale'];"
+        "let memoryClock = 0; const nextRead = () => ++memoryClock;"
+        "const CARE_KINDS = ['backflush', 'descale'];"
         "const careAt = { backflush: 0, descale: 0 }, rows = {}, shownCare = {};"
         "const document = { getElementById: id => rows[id] ||= { hidden: true } };"
         "const DashboardLogic = { careReminder: (kind, care) => care || null };"
@@ -413,12 +414,15 @@ class TestAlertBanners:
             assert read(text) == {}
 
     def test_a_snooze_ends_once_its_cause_is_gone(self):
-        def lift(tank, care):
+        end = self.NOW + 8 * 60 * 60 * 1000
+
+        def lift(tank, care, tank_at=self.NOW + 1, care_at=self.NOW + 1):
             snoozed = {
-                "tank-low": {"until": 5, "cycle": 2},
-                "care-descale": {"until": 6, "cycle": "2026-10-02"},
+                "tank-low": {"until": end, "cycle": 2},
+                "care-descale": {"until": end, "cycle": "2026-10-02"},
             }
-            args = ", ".join(json.dumps(arg) for arg in (snoozed, tank, care))
+            seen = {"tank": tank_at, "backflush": 0, "descale": care_at}
+            args = ", ".join(json.dumps(arg) for arg in (snoozed, tank, care, seen))
             return list(call(f"logic.liftSnoozes({args})"))
 
         assert lift(None, None) == ["tank-low", "care-descale"]
@@ -431,6 +435,28 @@ class TestAlertBanners:
         assert lift({**low, "refills": 3}, {}) == ["care-descale"]
         again = {"due": True, "last_reset": "2026-12-27"}
         assert lift(low, {"descale": again}) == ["tank-low"]
+        # Read before the snooze, as in another tab that has gone offline.
+        gone = ({"low": False, "refills": 3}, {"descale": {**again, "due": False}})
+        assert lift(*gone) == []
+        assert lift(*gone, tank_at=self.NOW) == ["tank-low"]
+        assert lift(*gone, care_at=self.NOW) == ["care-descale"]
+
+    def test_an_older_tank_read_does_not_replace_a_newer_one(self):
+        page = self._page()
+        clock = _page_function(page, "nextRead")
+        guard = page.split("sent before a refill was saved", 1)[1].split("\n", 1)[1]
+        guard = guard.split("renderCare(", 1)[0]
+        script = (
+            "let memoryClock = 0, tankAt = 0; const shown = [];"
+            + clock
+            + "const renderTank = tank => shown.push(tank);"
+            "const read = (data, readAt) => {" + guard + "};"
+            "const before = Date.now(), slow = nextRead(), quick = nextRead();"
+            "read({ tank: 'new' }, quick); read({ tank: 'old' }, slow);"
+            "read({ tank: 'next' }, nextRead());"
+            "process.stdout.write(JSON.stringify([shown, slow >= before]));"
+        )
+        assert run_node(script) == [["new", "next"], True]
 
     def test_the_actions_ask_for_a_second_tap(self):
         assert call('logic.alertAction("refill", false)') == {
@@ -3221,7 +3247,7 @@ class TestShotDetailRefresh:
         for head in ("async function poll(", "async function refreshStatus("):
             body = _page_function(page, head[head.index("function ") + 9 : -1])
             assert (
-                body.index("const readAt = ++memoryClock;")
+                body.index("const readAt = nextRead();")
                 < body.index("fetch('/api/status'")
                 < body.index(", readAt);")
             )

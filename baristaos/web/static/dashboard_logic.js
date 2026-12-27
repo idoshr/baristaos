@@ -326,17 +326,22 @@
 
   // A snooze ends early once a reading says its cause is gone, or that the
   // refill or the Done came while this page was closed. A missing reading
-  // says nothing.
-  function liftSnoozes(snoozed, tank, maintenance) {
+  // says nothing, and neither does one sent before the snooze: another tab may
+  // have saved it since. seen: when each was read, { tank, backflush, descale }
+  function liftSnoozes(snoozed, tank, maintenance, seen) {
+    const newer = function (entry, readAt) {
+      return readAt > entry.until - SNOOZE_MS;
+    };
     const kept = Object.assign({}, snoozed);
     const low = kept["tank-low"];
-    if (low && tank && (tank.low === false || tankCycle(tank) !== low.cycle)) {
+    if (low && tank && newer(low, seen.tank) && (tank.low === false || tankCycle(tank) !== low.cycle)) {
       delete kept["tank-low"];
     }
     ["backflush", "descale"].forEach(function (kind) {
       const care = maintenance && maintenance[kind];
       const entry = kept["care-" + kind];
-      if (entry && care && (care.due === false || careCycle(care) !== entry.cycle)) {
+      if (entry && care && newer(entry, seen[kind]) &&
+          (care.due === false || careCycle(care) !== entry.cycle)) {
         delete kept["care-" + kind];
       }
     });

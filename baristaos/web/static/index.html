@@ -3501,6 +3501,12 @@ let shotMemory = {};
 // can start before a save's answer and come after it.
 let memoryClock = 0;
 let memoryAt = 0;
+// Orders the reads, as the time each was sent, so a read can also be told
+// from a snooze saved before or after it. Never the same twice.
+function nextRead() {
+  memoryClock = Math.max(memoryClock + 1, Date.now());
+  return memoryClock;
+}
 let selectedShotId = null;
 const shotCache = new Map();
 let shotLoadToken = 0;
@@ -4954,8 +4960,11 @@ function render(data, readAt) {
 
   const tankCard = document.getElementById('tank-card');
   tankCard.hidden = !DashboardLogic.sensorCardVisible(true, !!data.tank);
-  // A poll sent before a refill was saved still has the old level.
-  if (data.tank && !(readAt < tankAt)) renderTank(data.tank);
+  // A read sent before a refill was saved, or before the one on screen, is older.
+  if (data.tank && !(readAt < tankAt)) {
+    tankAt = readAt;
+    renderTank(data.tank);
+  }
   renderCare(data.maintenance, readAt);
   alertsLive = true;
   paintAlerts();
@@ -5094,7 +5103,7 @@ async function saveRefill() {
       return;
     }
     const tank = await res.json();
-    tankAt = ++memoryClock;
+    tankAt = nextRead();
     renderTank(tank);
     paintAlerts();
   } catch (err) {
@@ -5163,7 +5172,7 @@ const careAt = { backflush: 0, descale: 0 };
 const shownCare = {};
 
 // A reset answers for its own kind only: another reset may have ended since.
-function renderCare(maintenance, readAt = ++memoryClock, kinds = CARE_KINDS) {
+function renderCare(maintenance, readAt = nextRead(), kinds = CARE_KINDS) {
   // An older cached script has no formatter: leave the card out.
   if (typeof DashboardLogic.careReminder !== 'function') return;
   kinds.forEach(kind => {
@@ -5267,7 +5276,7 @@ async function confirmRefill() {
     showToast(DashboardLogic.resetFailureToast(res.status, error));
     return;
   }
-  tankAt = ++memoryClock;
+  tankAt = nextRead();
   // The banner goes now, also when the read below fails.
   shownTank = Object.assign({}, shownTank, { low: false, empty: false });
   paintAlerts();
@@ -5325,7 +5334,9 @@ function paintAlerts() {
   // An older cached script has no banners: the cards still show it all.
   if (typeof DashboardLogic.alertBanners !== 'function') return;
   const stored = loadSnoozes();
-  const snoozed = DashboardLogic.liftSnoozes(stored, shownTank, shownCare);
+  const snoozed = DashboardLogic.liftSnoozes(
+    stored, shownTank, shownCare, { tank: tankAt, ...careAt }
+  );
   if (Object.keys(snoozed).length < Object.keys(stored).length) saveSnoozes(snoozed);
   const banners = DashboardLogic.alertBanners({
     machine: lastMachine, tank: shownTank, maintenance: shownCare,
@@ -5816,7 +5827,7 @@ async function dismissUpgrade() {
 }
 
 async function refreshStatus() {
-  const readAt = ++memoryClock;
+  const readAt = nextRead();
   const res = await fetch('/api/status', { cache: 'no-store' });
   if (!res.ok) return;
   render(await res.json(), readAt);
@@ -6762,7 +6773,7 @@ async function poll() {
   // second polling loop that doubles the machine's load forever.
   if (pollInFlight) return;
   pollInFlight = true;
-  const readAt = ++memoryClock;
+  const readAt = nextRead();
   try {
     const res = await fetch('/api/status', { cache: 'no-store' });
     if (!res.ok) throw new Error(res.status);

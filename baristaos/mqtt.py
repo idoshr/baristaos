@@ -722,17 +722,23 @@ class MqttPublisher:
             while monotonic() < due and not self._interrupted(stop, generation):
                 _check(client.loop(min(self.LOOP_SECONDS, self._interval)))
             # After the wait, so Home Assistant has seen a new discovery.
-            # After a change they wait for the connection that replaces this.
-            if self._current()[1] == generation:
-                self._send_alerts(client, prefix)
+            self._send_alerts(client, prefix, generation)
 
-    def _send_alerts(self, client, prefix: str) -> None:
-        """Send what is waiting. One that fails stays for the next connection."""
-        while (alert := self._alerts.next()) is not None:
-            payload = json.dumps({"event_type": alert.kind, **alert.body()})
-            # Not retained: a restarted Home Assistant must not see it again.
-            _check(client.publish(alert_topic(prefix), payload, qos=0, retain=False).rc)
-            self._alerts.done(alert)
+    def _send_alerts(self, client, prefix: str, generation: int) -> None:
+        """Send what is waiting. One that fails stays for the next connection.
+
+        So does everything after a settings change. The lock keeps one out
+        until the send is over.
+        """
+        with self._lock:
+            if self._generation != generation:
+                return
+            while (alert := self._alerts.next()) is not None:
+                payload = json.dumps({"event_type": alert.kind, **alert.body()})
+                # Not retained: a restarted Home Assistant must not see it again.
+                topic = alert_topic(prefix)
+                _check(client.publish(topic, payload, qos=0, retain=False).rc)
+                self._alerts.done(alert)
 
     def _states(self, prefix: str) -> Dict[str, str]:
         """The current states. A snapshot that fails is logged and skipped."""

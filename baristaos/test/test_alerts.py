@@ -3,6 +3,7 @@
 import contextlib
 import io
 import json
+import threading
 import time
 import unittest
 from unittest import mock
@@ -321,6 +322,31 @@ class TestMqtt(QuietCase):
         old.loop = change_during_the_wait
         wait_for(lambda: len(self.clients) > 1 and self.clients[1].values(TOPIC))
         self.assertEqual(old.values(TOPIC), [])
+
+    def test_a_change_just_before_a_send_does_not_use_the_old_broker(self):
+        self.settings.save(MqttConfig("a.local"))
+        publisher = self.publisher()
+        real = publisher._alerts.next
+        changes = []
+
+        def change():
+            self.settings.save(MqttConfig("b.local"))
+            publisher.alert(Alert(READY, "t", "m"))
+
+        def change_first():
+            # The change has to wait for a send that has already started.
+            if not changes:
+                changes.append(threading.Thread(target=change))
+                changes[0].start()
+                changes[0].join(0.2)
+            return real()
+
+        publisher._alerts.next = change_first
+        publisher.start()
+        wait_for(lambda: any(client.values(TOPIC) for client in self.clients))
+        changes[0].join()
+        self.assertEqual(self.clients[0].values(TOPIC), [])
+        self.assertEqual(len(self.clients[1].values(TOPIC)), 1)
 
     def test_nothing_is_kept_without_a_broker(self):
         publisher = self.publisher()

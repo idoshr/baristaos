@@ -103,6 +103,8 @@ class FakeClient:
         self.published = []
         self.answered = False
         self.lost = False
+        # True while the socket takes nothing: a message stays in the buffer.
+        self.blocked = False
         self.disconnected = False
 
     def will_set(self, topic, payload, qos, retain):
@@ -125,7 +127,9 @@ class FakeClient:
 
     def publish(self, topic, payload, qos, retain):
         self.published.append((topic, payload, retain))
-        return types.SimpleNamespace(rc=7 if self.lost else 0)
+        return types.SimpleNamespace(
+            rc=7 if self.lost else 0, is_published=lambda: not self.blocked
+        )
 
     def disconnect(self):
         self.disconnected = True

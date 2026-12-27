@@ -33,7 +33,7 @@ import threading
 import weakref
 from dataclasses import asdict, dataclass, field
 from time import monotonic
-from typing import Any, Callable, Dict, NamedTuple, Optional, Tuple
+from typing import Any, Callable, Dict, List, NamedTuple, Optional, Tuple
 
 from baristaos.alerts import Alert, PendingAlerts
 from baristaos.state_home import expand_state_path
@@ -588,7 +588,9 @@ class MqttPublisher:
                 return
             self._config = self.settings.config()
             if self._config is None:
-                self._alerts.clear()
+                # A new queue, not an emptied one: ``alert()`` runs without
+                # the lock and may be about to add to this one.
+                self._alerts = PendingAlerts("MQTT")
             self._generation += 1
             self._wake.set()
             if self._config is None or self._thread is not None:
@@ -624,8 +626,11 @@ class MqttPublisher:
         Called by the render loop, so without the lock: ``reload()`` holds
         it while it reads the settings file.
         """
+        # Before the check: if the broker is removed in between, the alert
+        # goes into the queue that was dropped with it.
+        pending = self._alerts
         if self._running and self._config is not None:
-            self._alerts.add(alert)
+            pending.add(alert)
 
     def _current(self):
         with self._lock:
@@ -674,6 +679,8 @@ class MqttPublisher:
         client = self._client_factory(config)
         available = availability_topic(config.topic_prefix)
         answers: list = []
+        # The alert paho has taken but may still hold, with its message info.
+        sending: List[Tuple[Alert, Any]] = []
 
         def on_connect(client, userdata, flags, reason_code, properties=None):
             answers.append(reason_code)
@@ -696,16 +703,20 @@ class MqttPublisher:
                 raise MqttError(f"the broker refused the login: {answers[0]}")
             print(f"Connected to the MQTT broker at {config.host}:{config.port}")
             self._logged.clear()
-            self._publish_until_interrupted(client, config, generation, stop)
+            self._publish_until_interrupted(client, config, generation, stop, sending)
             _check(client.publish(available, OFFLINE, qos=0, retain=True).rc)
             client.disconnect()
             self._drain(client)
         finally:
+            with self._lock:
+                self._forget_sent(sending)
             # A lost connection is closed without a goodbye, so the broker
             # still sends the last will.
             _close(client)
 
-    def _publish_until_interrupted(self, client, config, generation, stop) -> None:
+    def _publish_until_interrupted(
+        self, client, config, generation, stop, sending
+    ) -> None:
         sent: Dict[str, str] = {}
         prefix = config.topic_prefix
         discovery = discovery_messages(prefix, software_version(), self.alert_kinds)
@@ -722,23 +733,32 @@ class MqttPublisher:
             while monotonic() < due and not self._interrupted(stop, generation):
                 _check(client.loop(min(self.LOOP_SECONDS, self._interval)))
             # After the wait, so Home Assistant has seen a new discovery.
-            self._send_alerts(client, prefix, generation)
+            self._send_alerts(client, prefix, generation, sending)
 
-    def _send_alerts(self, client, prefix: str, generation: int) -> None:
+    def _send_alerts(self, client, prefix: str, generation: int, sending) -> None:
         """Send what is waiting. One that fails stays for the next connection.
 
         So does everything after a settings change. The lock keeps one out
-        until the send is over.
+        until the send is over. An alert the connection still holds in its
+        buffer is not sent yet, and the next one waits for it.
         """
         with self._lock:
+            self._forget_sent(sending)
             if self._generation != generation:
                 return
-            while (alert := self._alerts.next()) is not None:
+            while not sending and (alert := self._alerts.next()) is not None:
                 payload = json.dumps({"event_type": alert.kind, **alert.body()})
                 # Not retained: a restarted Home Assistant must not see it again.
                 topic = alert_topic(prefix)
-                _check(client.publish(topic, payload, qos=0, retain=False).rc)
-                self._alerts.done(alert)
+                info = client.publish(topic, payload, qos=0, retain=False)
+                _check(info.rc)
+                sending.append((alert, info))
+                self._forget_sent(sending)
+
+    def _forget_sent(self, sending) -> None:
+        """Drop the alert in ``sending`` from the queue once it has left."""
+        if sending and sending[0][1].is_published():
+            self._alerts.done(sending.pop()[0])
 
     def _states(self, prefix: str) -> Dict[str, str]:
         """The current states. A snapshot that fails is logged and skipped."""

@@ -170,7 +170,3 @@ class PendingAlerts:
         with self._lock:
             if self._alerts.get(alert.kind) is alert:
                 del self._alerts[alert.kind]
-
-    def clear(self) -> None:
-        with self._lock:
-            self._alerts.clear()

@@ -388,6 +388,61 @@ class TestMqtt(QuietCase):
         self.assertEqual(self.clients[0].values(TOPIC), [])
         self.assertEqual(len(self.clients[1].values(TOPIC)), 1)
 
+    def blocked(self):
+        """A publisher whose first connection holds an alert in its buffer."""
+        self.settings.save(MqttConfig("a.local"))
+        first = FakeClient()
+        first.blocked = True
+        publisher = self.publisher(first)
+        publisher.start()
+        publisher.alert(Alert(READY, "t", "m"))
+        publisher.alert(Alert(TANK_LOW, "t", "m"))
+        wait_for(lambda: first.values(TOPIC))
+        time.sleep(0.05)
+        # Not sent twice, and the next one waits.
+        self.assertEqual(len(first.values(TOPIC)), 1)
+        return publisher, first
+
+    def test_an_alert_still_in_the_buffer_is_sent_again_after_a_drop(self):
+        _, first = self.blocked()
+        first.lost = True
+        wait_for(lambda: len(self.clients) > 1)
+        wait_for(lambda: len(self.clients[1].values(TOPIC)) == 2)
+        self.assertEqual(self.clients[1].values(TOPIC)[0], first.values(TOPIC)[0])
+
+    def test_an_alert_that_left_the_buffer_is_not_sent_again(self):
+        publisher, first = self.blocked()
+        first.blocked = False
+        wait_for(lambda: len(first.values(TOPIC)) == 2)
+        # The same when it leaves with the last bytes of a connection.
+        first.blocked = True
+        publisher.alert(Alert(READY, "t", "m"))
+        wait_for(lambda: len(first.values(TOPIC)) == 3)
+        first.disconnect = lambda: setattr(first, "blocked", False)
+        self.settings.save(MqttConfig("b.local"))
+        wait_for(lambda: len(self.clients) > 1 and self.clients[1].values(AVAILABLE))
+        time.sleep(0.05)
+        self.assertEqual(self.clients[1].values(TOPIC), [])
+
+    def test_an_alert_does_not_outlive_a_broker_removed_as_it_is_queued(self):
+        self.settings.save(MqttConfig("a.local"))
+        publisher = self.publisher()
+        publisher.start()
+        wait_for(lambda: self.clients and self.clients[0].values(AVAILABLE))
+        old = publisher._alerts
+        add = old.add
+
+        def remove_first(alert):
+            self.settings.clear()
+            add(alert)
+
+        old.add = remove_first
+        publisher.alert(Alert(READY, "t", "m"))
+        self.settings.save(MqttConfig("b.local"))
+        wait_for(lambda: len(self.clients) > 1 and self.clients[1].values(AVAILABLE))
+        time.sleep(0.05)
+        self.assertEqual([c.values(TOPIC) for c in self.clients], [[], []])
+
     def test_nothing_is_kept_without_a_broker(self):
         publisher = self.publisher()
         publisher.start()

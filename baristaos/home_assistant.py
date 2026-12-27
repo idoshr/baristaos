@@ -10,9 +10,33 @@ import threading
 from time import monotonic
 
 import requests
+from urllib3.exceptions import ReadTimeoutError
+
+from baristaos.alerts import Alert, PendingAlerts
 
 # (connect, read) seconds. A black-holed HA host must not block forever.
 DEFAULT_TIMEOUT = (2.0, 3.0)
+
+# The Home Assistant event an alert is fired as.
+ALERT_EVENT = "baristaos_alert"
+
+
+def _answer_cut_off(error: Exception) -> bool:
+    """True when the request was sent, but the answer didn't come in full.
+
+    Requests raises a timeout while it reads the body as a plain
+    ``ConnectionError``, with the urllib3 error as its first argument.
+    """
+    if isinstance(
+        error,
+        (requests.exceptions.ReadTimeout, requests.exceptions.ChunkedEncodingError),
+    ):
+        return True
+    return (
+        isinstance(error, requests.exceptions.ConnectionError)
+        and bool(error.args)
+        and isinstance(error.args[0], ReadTimeoutError)
+    )
 
 
 class State:
@@ -25,7 +49,7 @@ class State:
 
 
 class Client:
-    """POST ``/api/states/<entity_id>`` with a long-lived access token."""
+    """POST states and events with a long-lived access token."""
 
     def __init__(self, api_url, token, verify_ssl=True, timeout=DEFAULT_TIMEOUT):
         if not api_url:
@@ -46,9 +70,19 @@ class Client:
 
     def set_state(self, state):
         """Publish ``state`` and raise if Home Assistant rejects it."""
+        return self._post(
+            f"states/{state.entity_id}",
+            {"state": state.state, "attributes": state.attributes},
+        )
+
+    def fire_event(self, event_type, data):
+        """Fire an event and raise if Home Assistant rejects it."""
+        return self._post(f"events/{event_type}", data)
+
+    def _post(self, path, body):
         response = self._session.post(
-            f"{self.api_url}/states/{state.entity_id}",
-            json={"state": state.state, "attributes": state.attributes},
+            f"{self.api_url}/{path}",
+            json=body,
             timeout=self.timeout,
             verify=self.verify_ssl,
         )
@@ -114,6 +148,9 @@ class HomeAssistantPublisher:
     already pushed means Home Assistant restarted and lost its states, and
     everything is sent again at once. A failed push forgets what was sent,
     and ``refresh_interval`` re-sends everything as a backstop.
+
+    Alerts are events, not states: each is sent once, and tried again on its
+    own backoff until Home Assistant takes it or it is too old.
     """
 
     REFRESH_INTERVAL = 60.0
@@ -141,6 +178,9 @@ class HomeAssistantPublisher:
         self._stop = threading.Event()
         self._thread = None
         self._last_log = None
+        self._alerts = PendingAlerts("Home Assistant")
+        self._alert_retry_at = 0.0
+        self._alert_backoff = min_backoff
 
     def start(self):
         if self._thread is not None:
@@ -165,9 +205,39 @@ class HomeAssistantPublisher:
             self._latest = (self._generation, list(states))
         self._wake.set()
 
+    def alert(self, alert: Alert) -> None:
+        """Queue one alert. Never waits for Home Assistant."""
+        self._alerts.add(alert)
+        self._wake.set()
+
+    def _send_alerts(self):
+        """Fire what is waiting. A failure never holds up the states."""
+        if monotonic() < self._alert_retry_at:
+            return
+        while (alert := self._alerts.next()) is not None:
+            try:
+                self.client.fire_event(
+                    ALERT_EVENT, {"alert": alert.kind, **alert.body()}
+                )
+            except Exception as error:
+                if _answer_cut_off(error):
+                    # Home Assistant may have it already, and an alert is
+                    # sent once, so it is not tried again. The states go
+                    # before the next alert, which could wait as long.
+                    print(f"Home Assistant alert {alert.kind} got no answer: {error}")
+                    self._alerts.done(alert)
+                    return
+                print(f"Home Assistant alert {alert.kind} failed: {error}")
+                self._alert_retry_at = monotonic() + self._alert_backoff
+                self._alert_backoff = min(self._alert_backoff * 2.0, self._max_backoff)
+                return
+            self._alerts.done(alert)
+        self._alert_backoff = self._min_backoff
+
     def _run(self):
         backoff = self._min_backoff
         while not self._stop.is_set():
+            self._send_alerts()
             with self._lock:
                 item = self._latest
             if item is None or item[0] == self._pushed:

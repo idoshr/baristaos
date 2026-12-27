@@ -1352,6 +1352,11 @@ def _rounded_hz(sample_hz: Optional[float]):
     return round(sample_hz, 1)
 
 
+def is_boiler(name: str) -> bool:
+    """True for the pressure sensor that reads the boiler, by its name."""
+    return "boiler" in name.lower() or "steam" in name.lower()
+
+
 def collect_sensor_readings(sensors, health) -> dict:
     """Turn one render tick into classifier and tank inputs.
 
@@ -1385,10 +1390,10 @@ def collect_sensor_readings(sensors, health) -> dict:
                 }
             )
             if not ok:
-                if "boiler" in name.lower() or "steam" in name.lower():
+                if is_boiler(name):
                     boiler_bar = None
                 continue
-            if "boiler" in name.lower() or "steam" in name.lower():
+            if is_boiler(name):
                 boiler_bar = bar
             elif head_bar is None:
                 head_bar = bar

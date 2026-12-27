@@ -4942,7 +4942,8 @@ function renderToday(machine) {
   document.getElementById('tagline').textContent = text;
 }
 
-// When the status on screen was read.
+// The status on screen, and when it was read.
+let renderedStatus = null;
 let renderedAt = 0;
 
 function render(data, readAt) {
@@ -4979,6 +4980,7 @@ function render(data, readAt) {
 
   hasPayload = true;
   document.getElementById('skeletons').hidden = true;
+  renderedStatus = data;
   renderedAt = readAt;
 }
 
@@ -6790,7 +6792,8 @@ async function poll() {
     // failures may count as misses or flip the connection lamp.
     try {
       render(data, readAt);
-      await refreshHeroCurve(data);
+      // Not `data`: render() skips it when a newer read is on screen.
+      await refreshHeroCurve(renderedStatus);
       missed = 0;
       backoff = 0;
       lastSeenAt = Date.now();

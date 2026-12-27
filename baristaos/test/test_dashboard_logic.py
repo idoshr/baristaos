@@ -477,6 +477,40 @@ class TestAlertBanners:
         )
         assert run_node(script) == ["ready", "overpressure", "ready"]
 
+    def test_the_hero_curve_follows_the_status_on_screen(self):
+        names = (
+            "applyMachineChrome renderState renderScale paintHeatSoak renderBeans "
+            "renderMeters renderRecent renderToday renderTank renderCare paintAlerts "
+            "renderRoom setConnected"
+        ).split()
+        page = self._page()
+        poll = "async function poll(" + page.split("async function poll(", 1)[1]
+        script = (
+            "let machineState, renderedAt = 0, tankAt = 0, alertsLive, hasPayload;"
+            "let renderedStatus = null, memoryClock = 0, pollInFlight = false;"
+            "let pollTimer, missed = 0, backoff = 0, lastSeenAt, answer;"
+            "const painted = [], document = { getElementById: () => ({}) };"
+            "const setTimeout = () => {}, clearTimeout = () => {};"
+            "const DashboardLogic = { sensorCardVisible: () => false,"
+            " nextPollDelay: () => 0, OFFLINE_AFTER_MISSES: 3 };"
+            "const refreshHeroCurve = async data => painted.push(data.machine.state);"
+            "const fetch = () => new Promise(done => { answer = done; });"
+            + "".join(f"const {name} = () => {{}};" for name in names)
+            + _page_function(page, "nextRead")
+            + _page_function(page, "render")
+            + poll.split("\n}\n", 1)[0]
+            + "\n}\n"
+            "const status = state => ({ machine: { state }, flow: [] });"
+            "const reply = state => answer({ ok: true, json: async () => status(state) });"
+            "(async () => {"
+            " const slow = poll(); render(status('overpressure'), nextRead());"
+            " reply('ready'); await slow;"
+            " const next = poll(); reply('heating'); await next;"
+            " process.stdout.write(JSON.stringify(painted));"
+            "})();"
+        )
+        assert run_node(script) == ["overpressure", "heating"]
+
     def test_the_actions_ask_for_a_second_tap(self):
         assert call('logic.alertAction("refill", false)') == {
             "text": "I refilled it",
@@ -2739,7 +2773,7 @@ class TestReferenceShot:
         assert "renderBeans(data.beans," in block("render")
         poll = block("poll")
         assert poll.index("render(data, readAt);") < poll.index(
-            "await refreshHeroCurve(data);"
+            "await refreshHeroCurve(renderedStatus);"
         )
 
     def test_actions_toast_and_setting_copy(self):

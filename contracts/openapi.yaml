@@ -1365,6 +1365,9 @@ components:
         ready_min_bar:
           type: number
           description: Bottom of the boiler's ready band. Heating ends here.
+        brew_head_bar:
+          type: number
+          description: Head pressure a shot needs. Below it, water is just running.
         shot:
           nullable: true
         last_shot:

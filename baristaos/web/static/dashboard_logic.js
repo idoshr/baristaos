@@ -629,13 +629,14 @@
   }
 
   // A flush is water moving without brew-band head pressure. It must not
-  // wear the shot label, the 25–30 s target, or the ratio.
+  // wear the shot label, the 25–30 s target, or the ratio. The Pi sends its
+  // own brew threshold; this is the default, for a status without one.
   const BREW_HEAD_BAR = 2;
 
   function isFlush(machine, headBar) {
     if (!machine || machine.state !== "brewing") return false;
     if (typeof headBar !== "number" || !isFinite(headBar)) return false;
-    return headBar < BREW_HEAD_BAR;
+    return headBar < (machine.brew_head_bar || BREW_HEAD_BAR);
   }
 
   function livePresentation(machine, headBar) {

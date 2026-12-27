@@ -1186,6 +1186,8 @@ class MachineStateClassifier:
                 # What the page counts the warm-up between.
                 "off_bar": self.off_bar,
                 "ready_min_bar": self.ready_min_bar,
+                # Below this the page calls it water running, not a shot.
+                "brew_head_bar": self.brew_head_bar,
                 "shot": shot,
                 "last_shot": self._last_shot,
                 "history": [dict(entry) for entry in self._shot_history],

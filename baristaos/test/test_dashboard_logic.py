@@ -518,6 +518,14 @@ class TestGlance:
         assert shot["label"] == "Shot running"
         assert shot["showShot"] is True
         assert shot["showTarget"] is True
+        # The Pi's own brew threshold decides, when it is not 2 bar.
+        for threshold, label in ((1.5, "Shot running"), (3, "Water running")):
+            live = call(
+                "logic.livePresentation({state:'brewing', label:'Shot running',"
+                " shot:{seconds:12, ml:18}, brew_head_bar:%s}, 1.7)" % threshold
+            )
+            assert live["label"] == label
+            assert live["showShot"] is (label == "Shot running")
 
     def test_offline_hides_the_last_live_state(self):
         ready = call(

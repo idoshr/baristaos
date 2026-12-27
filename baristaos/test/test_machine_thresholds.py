@@ -170,9 +170,11 @@ class TestConfiguredClassifier(unittest.TestCase):
                     self._state(*reading, **env), getattr(MachineState, after)
                 )
 
-    def test_the_status_carries_what_the_warm_up_line_counts_between(self):
+    def test_the_status_carries_the_thresholds_the_page_uses(self):
         history = ShotHistory(state_path=None)
-        thresholds = replace(DEFAULT_THRESHOLDS, off_bar=0.1, ready_min_bar=1.1)
+        thresholds = replace(
+            DEFAULT_THRESHOLDS, off_bar=0.1, ready_min_bar=1.1, brew_head_bar=1.5
+        )
         server = StatusServer(
             tank=WaterTank(state_path=None),
             shot_history=history,
@@ -182,6 +184,7 @@ class TestConfiguredClassifier(unittest.TestCase):
         jsonschema.validate(status, _response_schema("/api/status"))
         self.assertEqual(status["machine"]["off_bar"], 0.1)
         self.assertEqual(status["machine"]["ready_min_bar"], 1.1)
+        self.assertEqual(status["machine"]["brew_head_bar"], 1.5)
 
 
 class TestMainWiring(unittest.TestCase):

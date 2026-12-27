@@ -814,11 +814,16 @@ or both. With neither, nothing is sent.
 | `tank_low` | The tank drops to 15% or less | After a refill, when it runs low again |
 
 A shot leaves `ready` too, so the ready alert also comes after each shot.
-`previous_state` is the state before `ready`: check for `heating` to hear
-only about the warm-up. While a sensor that tells whether the machine is
-ready can't be read, the ready alert waits until it is back. A machine
-that is already ready, or a tank that is already low, when BaristaOS
-starts is not a change and sends nothing.
+`previous_state` is the state before `ready`. Check for `heating` to hear
+about the warm-up and not after most shots. A shot that leaves the boiler
+below its ready pressure goes through `heating` too, so that alert still
+comes.
+
+While the boiler sensor can't be read, the ready alert waits until it is
+back. If the head or flow sensor fails during a shot, the alert waits until
+that sensor is back or the machine has gone through `heating` or `off`. A
+machine that is already ready, or a tank that is already low, when
+BaristaOS starts is not a change and sends nothing.
 
 Home Assistant doesn't show an alert by itself. An automation decides what
 to do with it, such as sending it to your phone. Use your own phone's
@@ -832,7 +837,7 @@ triggers:
     event_type: baristaos_alert
     event_data:
       alert: machine_ready
-      previous_state: heating   # Leave out to hear after each shot too
+      previous_state: heating   # Leave out to hear after every shot
 actions:
   - action: notify.mobile_app_your_phone
     data:

@@ -5339,6 +5339,12 @@ function saveSnoozes(snoozed) {
   }
 }
 
+function muteCritical(muted) {
+  const region = document.getElementById('alerts-critical');
+  if (muted) region.setAttribute('aria-live', 'off');
+  else region.removeAttribute('aria-live');
+}
+
 function paintAlerts() {
   // An older cached script has no banners: the cards still show it all.
   if (typeof DashboardLogic.alertBanners !== 'function') return;
@@ -5358,6 +5364,8 @@ function paintAlerts() {
     refocus = refocus || item.root.contains(document.activeElement);
     item.root.remove();
     alertItems.delete(id);
+    // The next time the pressure is high is read out again.
+    if (id === 'overpressure') muteCritical(false);
   });
   if (refocus) document.getElementById('alerts').focus({ preventScroll: true });
   const allowed = DashboardLogic.tankPostAllowed(connected);
@@ -5375,6 +5383,8 @@ function paintAlerts() {
         .find(later => later && later.root.parentNode === region);
       region.insertBefore(item.root, next ? next.root : null);
     }
+    // Going offline or coming back rewords a warning that was already read out.
+    if (banner.critical && item.title.textContent !== banner.title) muteCritical(true);
     if (item.title.textContent !== banner.title) item.title.textContent = banner.title;
     if (item.detail.textContent !== banner.detail) item.detail.textContent = banner.detail;
     item.cycle = banner.cycle;

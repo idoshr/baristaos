@@ -537,6 +537,39 @@ class TestAlertBanners:
         pill = page.split("function applyPill(", 1)[1].split("\n}\n")[0]
         assert "'aria-live', kind === 'alert'" in pill
 
+    def test_a_pressure_warning_is_read_out_once_through_an_outage(self):
+        page = self._page()
+        script = (
+            "const DashboardLogic = require(%s);" % json.dumps(str(LOGIC))
+            + "const element = () => ({ textContent: '', children: [], live: null,"
+            " setAttribute(name, value) { this.live = value; },"
+            " removeAttribute() { this.live = null; }, contains: () => false,"
+            " insertBefore(el) { this.children.push(el); region.heard(); } });"
+            "const heard = [], region = element();"
+            "region.heard = () => { if (region.live !== 'off') heard.push(state); };"
+            "const document = { getElementById: () => region };"
+            "const text = () => { let now = ''; return {"
+            " get textContent() { return now; },"
+            " set textContent(value) { now = value; region.heard(); } }; };"
+            "const buildAlert = banner => { const item = { title: text(),"
+            " detail: text(), root: { contains: () => false, remove() {} } };"
+            " region.live = 'off'; item.title.textContent = banner.title;"
+            " item.detail.textContent = banner.detail; region.live = live;"
+            " return item; };"
+            "const alertItems = new Map(), loadSnoozes = () => ({});"
+            "const shownTank = null, shownCare = {}, tankAt = 0, careAt = {};"
+            "const connected = true; let lastMachine, alertsLive, state, live;"
+            + _page_function(page, "muteCritical")
+            + _page_function(page, "paintAlerts")
+            + "const show = (machine, on, name) => { live = region.live; state = name;"
+            " lastMachine = { state: machine }; alertsLive = on; paintAlerts(); };"
+            "show('overpressure', true, 'first'); show('overpressure', false, 'offline');"
+            "show('overpressure', true, 'back'); show('ready', true, 'fine');"
+            "show('overpressure', true, 'again');"
+            "process.stdout.write(JSON.stringify(heard));"
+        )
+        assert run_node(script) == ["first", "again"]
+
     def test_a_refill_is_sent_once_at_a_time(self):
         page = self._page()
         for name in ("saveRefill", "confirmRefill"):

@@ -3180,7 +3180,7 @@ function paintWarm(machine, boilerBar) {
   const heating = machine.state === 'heating' && typeof boilerBar === 'number';
   warm.hidden = !heating;
   if (!heating) return;
-  const progress = DashboardLogic.warmingProgress(boilerBar);
+  const progress = DashboardLogic.warmingProgress(boilerBar, machine.ready_min_bar);
   document.getElementById('warm-fill').style.width = `${Math.round(progress * 100)}%`;
   document.getElementById('warm-eta').textContent = '';
 }

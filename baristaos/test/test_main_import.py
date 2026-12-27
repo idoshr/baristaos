@@ -17,6 +17,7 @@ from pathlib import Path
 from unittest import mock
 
 from baristaos.channeling_guard import ENV_NAMES as CHANNELING_NAMES
+from baristaos.machine_thresholds import ENV_NAMES as THRESHOLD_NAMES
 from baristaos.shot_targets import ENV_NAMES as TARGET_NAMES
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -50,6 +51,7 @@ CLEARED = (
     "WATER_TANK_STATE",
     "WEB_HOST",
     *TARGET_NAMES,
+    *THRESHOLD_NAMES,
 ) + CHANNELING_NAMES
 
 # Hardware sensor builders that record the call instead of opening drivers.
@@ -271,9 +273,21 @@ except ValueError as error:
     assert "SHOT_TARGET_ML" in str(error), error
 else:
     raise AssertionError("another volume target got the first server back")
+# The open server classifies with its own thresholds.
+try:
+    main.build_from_env(sim=False, environ={"THRESHOLD_READY_MIN_BAR": "0.9"})
+except ValueError as error:
+    assert "THRESHOLD_*" in str(error), error
+else:
+    raise AssertionError("another ready band got the first server back")
 # The same thresholds written another way are the same thresholds.
 _, _, _, same, _ = main.build_from_env(
-    sim=False, environ={"CHANNELING_DROP_BAR": "1.50", "CHANNELING_TAIL_SECONDS": ""}
+    sim=False,
+    environ={
+        "CHANNELING_DROP_BAR": "1.50",
+        "CHANNELING_TAIL_SECONDS": "",
+        "THRESHOLD_READY_MIN_BAR": "0.80",
+    },
 )
 assert same is serve, "the default thresholds did not get the open server"
 import os

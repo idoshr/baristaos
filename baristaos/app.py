@@ -5,9 +5,12 @@ from contextlib import nullcontext
 from time import localtime, monotonic
 from typing import Any, Optional
 
+from baristaos.alerts import AlertSettings, AlertWatcher
 from baristaos.analog_sensor.analog_sensor import AnalogSensor
+from baristaos.analog_sensor.pressure_analog_sensor import PressureAnalogSensor
+from baristaos.analog_sensor.water_flow_sensor import WaterFlowAnalogSensor
 from baristaos.home_assistant import HomeAssistantPublisher, machine_states
-from baristaos.machine_state import MachineStateClassifier
+from baristaos.machine_state import MachineState, MachineStateClassifier
 from baristaos.maintenance import Maintenance
 from baristaos.mqtt import MqttPublisher
 from baristaos.scale import ScaleService
@@ -19,6 +22,7 @@ from baristaos.web.status_server import (
     StatusServer,
     collect_sensor_readings,
     flow_total_ml,
+    is_boiler,
     sensor_text,
 )
 
@@ -76,6 +80,7 @@ class BaristaOS:
         maintenance: Optional[Maintenance] = None,
         mqtt: Optional[MqttPublisher] = None,
         scale: Optional[ScaleService] = None,
+        alerts: Optional[AlertSettings] = None,
     ):
         """
         Initialize BaristaOS monitoring system.
@@ -100,6 +105,8 @@ class BaristaOS:
                 on its own thread, and stays idle until a broker is set up.
             scale: Bluetooth scale. Same rule as ``tank``. It stays idle until
                 one is set up.
+            alerts: Which alerts the Home Assistant publishers send. None is
+                none of them.
         """
         self.analog_devices: list[AnalogSensor] = analog_devices or []
         self.digital_sensors: list = digital_sensors or []
@@ -150,6 +157,13 @@ class BaristaOS:
         self._mqtt = mqtt
         if mqtt is not None:
             mqtt.source = self._mqtt_snapshot
+        self._alerts: Optional[AlertWatcher] = None
+        self._alert_input_failed = False
+        self._alert_input_back_at: Optional[float] = None
+        if alerts is not None and alerts.kinds:
+            self._alerts = AlertWatcher(alerts)
+            if mqtt is not None:
+                mqtt.alert_kinds = alerts.kinds
         self._health = {
             sensor.name: SensorHealth(sensor.name) for sensor in self.all_sensors
         }
@@ -224,6 +238,7 @@ class BaristaOS:
         else:
             self._feed_headless(health)
         self._observe_pressure_zeros()
+        self._send_alerts(loop_start)
 
         # Queue the newest snapshot for the publisher thread. The HTTP push
         # runs there, so a slow Home Assistant cannot stall sampling, the
@@ -246,6 +261,64 @@ class BaristaOS:
         # Event.wait returns as soon as SIGTERM sets the stop flag, so
         # shutdown is not stuck for the rest of the render interval.
         self._stop.wait(max(0.0, self.render_interval - elapsed))
+
+    def _send_alerts(self, now: float) -> None:
+        """Queue the alerts that are due. The publishers' threads send them."""
+        watcher = self._alerts
+        if watcher is None:
+            return
+        for alert in watcher.update(self._alert_state(now), self.tank.snapshot()):
+            for publisher in (self._publisher, self._mqtt):
+                if publisher is not None:
+                    publisher.alert(alert)
+
+    def _alert_state(self, now: float) -> Optional[str]:
+        """The published machine state, or None for a ``ready`` that may be wrong.
+
+        A boiler sensor that fails to read is classified like a machine
+        without one, which is ready even when it is switched off. A head or
+        flow sensor that fails during a shot ends it, which reads as ready
+        too. That state outlives the failure by the classifier's dwell, so
+        wait twice that from the first good reading.
+        """
+        state = getattr(self.classifier, "state", None)
+        if self._ready_input_failed():
+            self._alert_input_failed = True
+            self._alert_input_back_at = None
+        elif self._alert_input_failed:
+            if self._alert_input_back_at is None:
+                self._alert_input_back_at = now
+            dwell = getattr(self.classifier, "dwell_seconds", 0.0)
+            if now - self._alert_input_back_at > 2.0 * dwell:
+                self._alert_input_failed = False
+        if self._alert_input_failed and state == MachineState.READY:
+            return None
+        return state
+
+    def _ready_input_failed(self) -> bool:
+        """True while a sensor that tells ready from another state is failing."""
+        # A shot can also start from steaming or a high boiler. If a sensor
+        # fails before that shot is seen, the last state is still that one.
+        maybe_shot = self._alerts is not None and self._alerts.state in (
+            MachineState.BREWING,
+            MachineState.STEAMING,
+            MachineState.OVERPRESSURE,
+        )
+        head_seen = False
+        for sensor in self.analog_devices:
+            ok = self._health[sensor.name].ok
+            if isinstance(sensor, PressureAnalogSensor):
+                if is_boiler(sensor.name):
+                    matters = True
+                else:
+                    # Only the first one is read as the head.
+                    matters = maybe_shot and not head_seen
+                    head_seen = True
+            else:
+                matters = maybe_shot and isinstance(sensor, WaterFlowAnalogSensor)
+            if matters and not ok:
+                return True
+        return False
 
     def _feed_headless(self, health) -> None:
         """Advance state, tank and history when no web server is running."""

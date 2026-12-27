@@ -52,6 +52,7 @@ Built for your home network. Beta, and still a work in progress.
 - Machine profiles: pick your model for its tank size and pressure target,
   or enter your own tank size
 - Home Assistant integration, over REST or MQTT with discovery
+- Optional alerts through Home Assistant: machine ready, and tank low
 - Optional Bluetooth scale: live cup weight, and the yield on saved shots
 - Extensible sensor architecture
 
@@ -537,12 +538,20 @@ export SHOT_TIME_LOW_S="25"   # The shot time window, in seconds
 export SHOT_TIME_HIGH_S="30"
 export SHOT_TARGET_ML=""      # Target volume in ml. Unset or 0 uses time only
 
+# How the readings become a machine state. See "Machine state thresholds".
+export THRESHOLD_READY_MIN_BAR="0.8"   # Boiler pressure that reads as ready
+export THRESHOLD_READY_MAX_BAR="1.6"   # Above this it reads as too high
+
 # Maintenance reminders: how much until one is due. 0 or unset is off.
 # See "Maintenance reminders" under Web Dashboard.
 export BACKFLUSH_AFTER_SHOTS="0"   # Whole shots
 export BACKFLUSH_AFTER_LITERS="0"
 export DESCALE_AFTER_SHOTS="0"
 export DESCALE_AFTER_LITERS="0"
+
+# Alerts through Home Assistant, off by default. See "Alerts".
+export ALERT_READY="False"      # The machine became ready
+export ALERT_TANK_LOW="False"   # The tank dropped to its low level
 
 # Possible channeling. See "Possible channeling" under Shot history.
 export CHANNELING_BREW_BAR="6"         # Extraction starts at this head pressure
@@ -552,6 +561,42 @@ export CHANNELING_WINDOW_SECONDS="1.5" # A change counts within this many second
 export CHANNELING_DROP_BAR="1.5"       # Head pressure falls by at least this
 export CHANNELING_FLOW_RISE_MLS="1"    # or flow rises by this, pressure flat or falling
 ```
+
+### Machine state thresholds
+
+These set how sensor readings are classified, for a machine that runs
+different pressures. They do not control the machine. Unset or blank is the
+default. See [Machine State](#machine-state) for how they work together.
+
+| Setting | Default | What it changes |
+| --- | --- | --- |
+| `THRESHOLD_OFF_BAR` | `0.15` | Boiler pressure below which the machine is off |
+| `THRESHOLD_ON_HEAD_BAR` | `0.5` | Head pressure that reads as on (heating) while the boiler is still cold |
+| `THRESHOLD_READY_MIN_BAR` | `0.8` | Bottom of the ready band. Below it is heating, and no shot can start |
+| `THRESHOLD_READY_MAX_BAR` | `1.6` | Top of the ready band. Above it is `overpressure` |
+| `THRESHOLD_STEAM_DROP_BAR_PER_S` | `0.02` | How fast the boiler pressure falls, in bar per second, while steaming |
+| `THRESHOLD_DWELL_SECONDS` | `0.8` | How long a new state must hold before it shows, up to 10. A shot shows at once |
+| `THRESHOLD_BREW_HEAD_BAR` | `2` | Head pressure a shot needs, to start and to be saved |
+| `THRESHOLD_BREW_FLOW_MLS` | `0.3` | Flow, in ml/s, that counts as water moving |
+| `THRESHOLD_BREW_FLOW_SECONDS` | `1` | How long that flow must last to start a shot, when no flow meter passes its pulses |
+| `THRESHOLD_BREW_PULSES` | `2` | Flow meter pulses that count as water moving. A whole number |
+| `THRESHOLD_BREW_PULSE_SECONDS` | `1` | The time those pulses must arrive within, up to 10. The shot also shows as running for about this long after the water stops |
+| `THRESHOLD_FLOW_GAP_SECONDS` | `1` | A longer gap between pulses is left out of the shot time |
+| `THRESHOLD_MIN_SHOT_ML` | `5` | Volume a shot needs to be saved |
+| `THRESHOLD_SHOT_VENT_BAR` | `0.5` | Head pressure at or below which the group has vented, so the next flow is a new shot |
+| `THRESHOLD_SHOT_MERGE_SECONDS` | `10` | How long a pause can last and still be the same shot, up to 60 |
+
+- A value that is not a number, or is out of range, is logged once at startup
+  and that setting's default is used.
+- `THRESHOLD_OFF_BAR` must be below `THRESHOLD_READY_MIN_BAR`, which must be
+  below `THRESHOLD_READY_MAX_BAR`. `THRESHOLD_SHOT_VENT_BAR` must be below
+  `THRESHOLD_BREW_HEAD_BAR`. If not, it is logged once and that whole group
+  goes back to its defaults. An unset setting counts with its default, so a
+  ready band under 0.8 bar needs both ends set.
+- Keep `THRESHOLD_OFF_BAR` close to zero. The boiler sensor learns its zero
+  while the machine reads as off, so a high value can teach it a wrong zero.
+  That can shift the boiler reading by up to 3% of the sensor's range, about
+  0.15 bar on the 5 bar sensor, and it is kept across restarts.
 
 ### Storage
 
@@ -789,6 +834,75 @@ refuses the login is tried again, from every second up to every minute.
 Neither that nor a missing `paho-mqtt` stops BaristaOS or the dashboard,
 and the log never holds the password.
 
+### Alerts
+
+BaristaOS can tell Home Assistant when the machine becomes ready and when
+the water tank runs low, with no dashboard open. Both alerts are off by
+default. Turn on the ones you want in `/etc/baristaos.env` and restart:
+
+```bash
+ALERT_READY=true
+ALERT_TANK_LOW=true
+```
+
+They go out over whichever Home Assistant publisher is set up, REST, MQTT
+or both. With neither, nothing is sent.
+
+| Alert | Sent when | Sent again |
+| --- | --- | --- |
+| `machine_ready` | The machine state changes to `ready` | After it has left `ready` and is ready again |
+| `tank_low` | The tank drops to 15% or less | After a refill, when it runs low again |
+
+A shot leaves `ready` too, so the ready alert also comes after each shot.
+`previous_state` is the state before `ready`. Check for `heating` to hear
+about the warm-up and not after most shots. A shot that leaves the boiler
+below its ready pressure goes through `heating` too, so that alert still
+comes.
+
+While the boiler sensor can't be read, the ready alert waits until it is
+back. If the head or flow sensor fails during a shot, the alert waits until
+that sensor is back or the machine has gone through `heating` or `off`. A
+machine that is already ready, or a tank that is already low, when
+BaristaOS starts is not a change and sends nothing.
+
+Home Assistant doesn't show an alert by itself. An automation decides what
+to do with it, such as sending it to your phone. Use your own phone's
+`notify` action here.
+
+Over REST, each alert is a `baristaos_alert` event:
+
+```yaml
+triggers:
+  - trigger: event
+    event_type: baristaos_alert
+    event_data:
+      alert: machine_ready
+      previous_state: heating   # Leave out to hear after every shot
+actions:
+  - action: notify.mobile_app_your_phone
+    data:
+      title: "{{ trigger.event.data.title }}"
+      message: "{{ trigger.event.data.message }}"
+```
+
+Over MQTT, each alert is a message on `<prefix>/alert`. It is not retained.
+Discovery also adds an **Alert** event entity to the BaristaOS device.
+
+```yaml
+triggers:
+  - trigger: mqtt
+    topic: baristaos/alert
+actions:
+  - action: notify.mobile_app_your_phone
+    data:
+      title: "{{ trigger.payload_json.title }}"
+      message: "{{ trigger.payload_json.message }}"
+```
+
+If Home Assistant or the broker can't be reached, that is logged and the
+alert is tried again for 5 minutes, then dropped. Turning the alerts off
+again leaves the **Alert** entity in Home Assistant.
+
 ## Simulator
 
 No Pi is required. `ADC_TYPE=SIM` builds fake head, boiler, flow, DHT and
@@ -1003,9 +1117,9 @@ from the live readings, in this priority order:
 
 A state must hold for 0.8 s before it is published, so one noisy ADC sample
 cannot make the dashboard flicker; `brewing` is the exception and is published
-as soon as flow has held for 1 s, so the shot timer starts on time. Every
-threshold is a constructor argument on `MachineStateClassifier` if your
-machine runs different pressures.
+as soon as flow has held for 1 s, so the shot timer starts on time. The
+numbers here are the defaults. If your machine runs different pressures, set
+the [`THRESHOLD_*` variables](#machine-state-thresholds).
 
 While brewing, the classifier times the shot and measures its volume. With
 a flow meter, water is moving when 2 pulses arrive within 1 s. That does
@@ -1688,8 +1802,9 @@ protect a password already sent: it has crossed the network in clear (see
 - **Dashboard unreachable**: Check the Pi's IP (`hostname -I`), confirm
   port 8080 is not firewalled, and that `WEB_ENABLE` is not `False`
 - **State stuck on `heating` or `overpressure`**: The boiler is outside
-  the default 0.8-1.6 bar band. Pass `ready_min_bar` and `ready_max_bar`
-  to `MachineStateClassifier`
+  the default 0.8-1.6 bar band. If that is normal for your machine, set
+  `THRESHOLD_READY_MIN_BAR` and `THRESHOLD_READY_MAX_BAR` (see
+  [Machine state thresholds](#machine-state-thresholds))
 - **Tank count looks wrong**: It counts measured water only. Delete
   `WATER_TANK_STATE` to start over, and press _I refilled the tank_ at every refill
 - **Shot history looks wrong**: A saved shot flowed for at least 2 s, reached
@@ -1711,6 +1826,7 @@ baristaos/
 │   ├── water_flow_sensor.py       # Water flow meter (pulse) sensor
 │   └── dht22_sensor.py            # DHT22 temp/humidity sensor
 ├── machine_state.py               # Machine state classifier + shot timer
+├── machine_thresholds.py          # Classifier thresholds from the environment
 ├── heat_soak.py                   # Heat-soak timer target and status block
 ├── shot_targets.py                # Shot time window and volume target
 ├── maintenance.py                 # Shots and water since backflush and descale
@@ -1725,6 +1841,7 @@ baristaos/
 ├── scale.py                       # Bluetooth scale: settings, connection
 ├── scale_protocols.py             # What each scale sends and expects
 ├── water_tank.py                  # Tank counter (persisted across reboots)
+├── alerts.py                      # Machine ready and tank low alerts
 ├── mqtt.py                        # Optional MQTT publisher and its settings
 ├── web/
 │   ├── status_server.py           # Flask status API + dashboard server

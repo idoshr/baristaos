@@ -600,6 +600,17 @@ class TestGlance:
             "logic.heroDetail({state:'heating', since_seconds:30, shot:null}, 0.3)"
         )
         assert heating == "0.3 of 0.8 bar · about 2 min to go"
+        # The Pi's own thresholds: 0.2 bar climbed in 30 s, 0.9 to go.
+        heating = call(
+            "logic.heroDetail({state:'heating', since_seconds:30, shot:null,"
+            " ready_min_bar:1.2, off_bar:0.1}, 0.3)"
+        )
+        assert heating == "0.3 of 1.2 bar · about 2 min to go"
+        heating = call(
+            "logic.heroDetail({state:'heating', since_seconds:3, shot:null,"
+            " ready_min_bar:0.75, off_bar:0.1}, 0.72)"
+        )
+        assert heating == "0.72 of 0.75 bar"
 
     def test_each_state_has_its_own_pill_class(self):
         assert call("logic.pillKind('Off')") == "off"
@@ -681,6 +692,7 @@ class TestGlance:
     def test_warming_bar_and_eta_need_a_real_slope(self):
         assert call("logic.warmingProgress(0.4)") == 0.5
         assert call("logic.warmingProgress(2)") == 1
+        assert call("logic.warmingProgress(0.6, 1.2)") == 0.5
         assert call("logic.warmingEtaSeconds(0.2, 3)") is None
         assert call("logic.warmingEtaSeconds(0.16, 200)") is None
         eta = call("logic.warmingEtaSeconds(0.6, 150)")
@@ -708,6 +720,14 @@ class TestGlance:
         assert shot["label"] == "Shot running"
         assert shot["showShot"] is True
         assert shot["showTarget"] is True
+        # The Pi's own brew threshold decides, when it is not 2 bar.
+        for threshold, label in ((1.5, "Shot running"), (3, "Water running")):
+            live = call(
+                "logic.livePresentation({state:'brewing', label:'Shot running',"
+                " shot:{seconds:12, ml:18}, brew_head_bar:%s}, 1.7)" % threshold
+            )
+            assert live["label"] == label
+            assert live["showShot"] is (label == "Shot running")
 
     def test_offline_hides_the_last_live_state(self):
         ready = call(

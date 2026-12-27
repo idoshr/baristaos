@@ -39,8 +39,8 @@ and does not rewrite it. To check it, take the portafilter out, run
 the pump into a jug for about ten seconds and weigh all the water that
 came out (1 g of water is about 1 ml). Do not weigh an espresso: the
 puck keeps part of the water that passed the meter. A run is saved
-only when the group reaches the 2 bar brew threshold. Longer than five
-seconds only skips the short-flush rule. Read the meter before and
+only when the group reaches the brew threshold (2 bar unless
+<code>THRESHOLD_BREW_HEAD_BAR</code> is set). Longer than five seconds only skips the short-flush rule. Read the meter before and
 after the run: open <code>/api/status</code> and note
 <code>total_ml</code> under <code>flow</code>. That total counts every
 pulse, whether or not the run is saved as a shot, and it stays a

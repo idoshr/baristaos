@@ -457,6 +457,10 @@ write_env_file() {
 # SHOT_TIME_LOW_S=25
 # SHOT_TIME_HIGH_S=30
 # SHOT_TARGET_ML=36
+# Boiler pressures, in bar, that read as ready. See Configuration in the
+# README for the other THRESHOLD_* settings.
+# THRESHOLD_READY_MIN_BAR=0.8
+# THRESHOLD_READY_MAX_BAR=1.6
 # Maintenance reminders: shots or litres until one is due. 0 is off.
 # BACKFLUSH_AFTER_SHOTS=0
 # BACKFLUSH_AFTER_LITERS=0

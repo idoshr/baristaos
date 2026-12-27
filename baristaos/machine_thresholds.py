@@ -57,11 +57,14 @@ _ENV = {
     "brew_flow_mls": ("THRESHOLD_BREW_FLOW_MLS", 0.0, 20.0, False),
     "flow_brew_debounce_seconds": ("THRESHOLD_BREW_FLOW_SECONDS", 0.0, 60.0, True),
     "brew_pulse_count": ("THRESHOLD_BREW_PULSES", 1, 1000, True),
-    "brew_pulse_window": ("THRESHOLD_BREW_PULSE_SECONDS", 0.0, 60.0, False),
+    # "Shot running" stays up this long after the last pulses.
+    "brew_pulse_window": ("THRESHOLD_BREW_PULSE_SECONDS", 0.0, 10.0, False),
     "flow_gap_seconds": ("THRESHOLD_FLOW_GAP_SECONDS", 0.0, 60.0, False),
     "min_shot_ml": ("THRESHOLD_MIN_SHOT_ML", 0.0, 1000.0, True),
     "shot_vent_bar": ("THRESHOLD_SHOT_VENT_BAR", 0.0, 20.0, False),
-    "shot_merge_seconds": ("THRESHOLD_SHOT_MERGE_SECONDS", 0.0, 600.0, True),
+    # A shot is measured from its pulse times, and the meter keeps those for
+    # ten minutes: a pause must stay well inside that.
+    "shot_merge_seconds": ("THRESHOLD_SHOT_MERGE_SECONDS", 0.0, 60.0, True),
 }
 
 ENV_NAMES = tuple(spec[0] for spec in _ENV.values())

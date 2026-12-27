@@ -575,11 +575,11 @@ default. See [Machine State](#machine-state) for how they work together.
 | `THRESHOLD_BREW_FLOW_MLS` | `0.3` | Flow, in ml/s, that counts as water moving |
 | `THRESHOLD_BREW_FLOW_SECONDS` | `1` | How long that flow must last to start a shot, when no flow meter passes its pulses |
 | `THRESHOLD_BREW_PULSES` | `2` | Flow meter pulses that count as water moving. A whole number |
-| `THRESHOLD_BREW_PULSE_SECONDS` | `1` | The time those pulses must arrive within |
+| `THRESHOLD_BREW_PULSE_SECONDS` | `1` | The time those pulses must arrive within, up to 10. The shot also shows as running for about this long after the water stops |
 | `THRESHOLD_FLOW_GAP_SECONDS` | `1` | A longer gap between pulses is left out of the shot time |
 | `THRESHOLD_MIN_SHOT_ML` | `5` | Volume a shot needs to be saved |
 | `THRESHOLD_SHOT_VENT_BAR` | `0.5` | Head pressure at or below which the group has vented, so the next flow is a new shot |
-| `THRESHOLD_SHOT_MERGE_SECONDS` | `10` | How long a pause can last and still be the same shot |
+| `THRESHOLD_SHOT_MERGE_SECONDS` | `10` | How long a pause can last and still be the same shot, up to 60 |
 
 - A value that is not a number, or is out of range, is logged once at startup
   and that setting's default is used.
@@ -590,6 +590,8 @@ default. See [Machine State](#machine-state) for how they work together.
   ready band under 0.8 bar needs both ends set.
 - Keep `THRESHOLD_OFF_BAR` close to zero. The boiler sensor learns its zero
   while the machine reads as off, so a high value can teach it a wrong zero.
+  That can shift the boiler reading by up to 3% of the sensor's range, about
+  0.15 bar on the 5 bar sensor, and it is kept across restarts.
 
 ### Storage
 

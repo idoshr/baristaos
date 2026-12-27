@@ -115,6 +115,8 @@ class MachineStateClassifier:
     # Still accepted by the constructor. Head pressure after flow stops is
     # not a shot, so this window no longer keeps "Shot running" up.
     PRESSURE_HOLD_SECONDS = 5.0
+    # How long a new state has to hold before it is published.
+    DWELL_SECONDS = 0.8
     # Steam boiler idle band for a heat-exchanger machine.
     READY_MIN_BAR = 0.8
     READY_MAX_BAR = 1.6
@@ -162,7 +164,7 @@ class MachineStateClassifier:
         ready_min_bar: float = READY_MIN_BAR,
         ready_max_bar: float = READY_MAX_BAR,
         steam_drop_bar_per_s: float = STEAM_DROP_BAR_PER_S,
-        dwell_seconds: float = 0.8,
+        dwell_seconds: float = DWELL_SECONDS,
         pressure_hold_seconds: float = PRESSURE_HOLD_SECONDS,
         max_flowless_brew_seconds: float = MAX_FLOWLESS_BREW_SECONDS,
         shot_history: Optional[ShotHistory] = None,
@@ -1181,6 +1183,9 @@ class MachineStateClassifier:
                 "severity": MachineState.SEVERITY[state],
                 "since_seconds": round(monotonic() - self._state_since, 1),
                 "boiler_rate": round(self._boiler_rate, 3),
+                # What the page counts the warm-up between.
+                "off_bar": self.off_bar,
+                "ready_min_bar": self.ready_min_bar,
                 "shot": shot,
                 "last_shot": self._last_shot,
                 "history": [dict(entry) for entry in self._shot_history],

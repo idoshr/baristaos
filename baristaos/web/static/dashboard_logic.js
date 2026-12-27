@@ -296,8 +296,13 @@
   function heroDetail(machine, boilerBar) {
     if (machine.shot) return "Aiming for 25 to 30 s";
     if (machine.state === "heating" && typeof boilerBar === "number") {
-      const eta = formatEta(warmingEtaSeconds(boilerBar, machine.since_seconds));
-      const base = boilerBar.toFixed(1) + " of 0.8 bar";
+      const eta = formatEta(warmingEtaSeconds(
+        boilerBar, machine.since_seconds, machine.ready_min_bar, machine.off_bar
+      ));
+      // A goal such as 0.75 needs its second decimal on both numbers.
+      const goal = machine.ready_min_bar || READY_MIN_BAR;
+      const digits = Math.abs(goal * 10 - Math.round(goal * 10)) < 1e-6 ? 1 : 2;
+      const base = boilerBar.toFixed(digits) + " of " + goal.toFixed(digits) + " bar";
       return eta ? base + " · " + eta + " to go" : base;
     }
     if (machine.state === "overpressure") {

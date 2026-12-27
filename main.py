@@ -22,7 +22,9 @@ from baristaos.json_export import default_folder as default_export_folder
 from baristaos.json_export import export_json
 from baristaos.machine_profile import DEFAULT_STATE_PATH as DEFAULT_MACHINE_PROFILE_PATH
 from baristaos.machine_profile import MachineProfileStore
-from baristaos.machine_state import MachineStateClassifier
+from baristaos.machine_thresholds import build_classifier
+from baristaos.machine_thresholds import thresholds_from_env as machine_from_env
+from baristaos.machine_thresholds import thresholds_of
 from baristaos.maintenance import Maintenance, limits_from_env, maintenance_path
 from baristaos.mqtt import DEFAULT_STATE_PATH as DEFAULT_MQTT_PATH
 from baristaos.mqtt import MqttPublisher, MqttSettings
@@ -536,7 +538,7 @@ def build_web_server(sim=False):
     so two tank or shot-history writers never share a file. A second call
     with a different STORAGE_BACKEND, WEB_HOST, WEB_PORT, SHOT_HISTORY_MAX
     (read with JSON only), REFERENCE_SHOTS_STATE, BEAN_BAGS_STATE,
-    VISUALIZER_STATE, MQTT_STATE, SCALE_STATE, CHANNELING_* threshold,
+    VISUALIZER_STATE, MQTT_STATE, SCALE_STATE, CHANNELING_* or THRESHOLD_*,
     HEAT_SOAK_MINUTES, SHOT_TIME_LOW_S, SHOT_TIME_HIGH_S, SHOT_TARGET_ML,
     BACKFLUSH_AFTER_* or DESCALE_AFTER_* raises ``ValueError`` rather than
     quietly returning a server without them. So does a reference, bean bags
@@ -569,6 +571,7 @@ def build_web_server(sim=False):
     port = int(os.environ.get("WEB_PORT", 8080))
     max_shots = _shot_history_max(backend)
     channeling = channeling_from_env()
+    thresholds = machine_from_env()
     heat_soak_minutes = heat_soak_from_env()
     shot_targets = targets_from_env()
     limits = limits_from_env()
@@ -633,6 +636,7 @@ def build_web_server(sim=False):
             mqtt_file,
             scale_file,
             channeling,
+            thresholds,
             heat_soak_minutes,
             shot_targets,
             limits,
@@ -648,6 +652,7 @@ def build_web_server(sim=False):
             _state_file(cached.mqtt.state_path),
             _state_file(cached.scale.state_path),
             cached.shot_history.channeling,
+            thresholds_of(cached.classifier),
             cached.heat_soak_minutes,
             cached.shot_targets,
             cached.maintenance.limits,
@@ -657,7 +662,8 @@ def build_web_server(sim=False):
                 "a dashboard on these state files is already open with "
                 "STORAGE_BACKEND, WEB_HOST, WEB_PORT, SHOT_HISTORY_MAX, "
                 "REFERENCE_SHOTS_STATE, BEAN_BAGS_STATE, VISUALIZER_STATE, "
-                "MQTT_STATE, SCALE_STATE, CHANNELING_*, HEAT_SOAK_MINUTES, "
+                "MQTT_STATE, SCALE_STATE, CHANNELING_*, THRESHOLD_*, "
+                "HEAT_SOAK_MINUTES, "
                 "SHOT_TIME_LOW_S / SHOT_TIME_HIGH_S / SHOT_TARGET_ML, "
                 f"BACKFLUSH_AFTER_*, DESCALE_AFTER_* = {held}, not {wanted}"
             )
@@ -729,6 +735,7 @@ def build_web_server(sim=False):
             tank=tank,
             profiles=profiles,
             stores=stores,
+            classifier=build_classifier(thresholds, stores.shot_history),
             visualizer=VisualizerSettings(state_path=visualizer_path),
             mqtt=MqttSettings(state_path=mqtt_path),
             scale=_scale_service(scale_path),
@@ -1440,7 +1447,7 @@ def main(argv=None):
                     channeling=channeling_from_env(),
                 )
                 cleanup.callback(history.close)
-                classifier = MachineStateClassifier(shot_history=history)
+                classifier = build_classifier(machine_from_env(), history)
                 profiles.apply(tank)
             else:
                 tank = serve.tank

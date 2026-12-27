@@ -1359,6 +1359,12 @@ components:
           type: number
         boiler_rate:
           type: number
+        off_bar:
+          type: number
+          description: Boiler pressure below which the machine is off.
+        ready_min_bar:
+          type: number
+          description: Bottom of the boiler's ready band. Heating ends here.
         shot:
           nullable: true
         last_shot:

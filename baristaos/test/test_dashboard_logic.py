@@ -379,7 +379,7 @@ class TestAlertBanners:
 
     def test_overpressure_has_words_and_cannot_be_snoozed(self):
         ids = ("overpressure", "tank-empty")
-        snoozed = {name: self.NOW + 1000 for name in ids}
+        snoozed = {name: {"until": self.NOW + 1000} for name in ids}
         high, empty = self._banners(machine=self.HOT, tank=self.EMPTY, snoozed=snoozed)
         assert high["critical"] is True
         assert high["title"] == "Pressure high"
@@ -391,9 +391,9 @@ class TestAlertBanners:
 
     def test_a_snoozed_banner_gives_its_place_to_the_next(self):
         view = {"tank": self.LOW, "maintenance": self.DUE}
-        snoozed = {"tank-low": self.NOW + 1000}
+        snoozed = {"tank-low": {"until": self.NOW + 1000}}
         assert self._ids(snoozed=snoozed, **view) == ["care-backflush", "care-descale"]
-        over = {"tank-low": self.NOW}
+        over = {"tank-low": {"until": self.NOW}}
         assert self._ids(snoozed=over, **view)[0] == "tank-low"
 
     def test_stored_snoozes_are_read_with_care(self):
@@ -402,25 +402,35 @@ class TestAlertBanners:
         def read(text):
             return call("logic.readSnoozes(%s, %d)" % (json.dumps(text), self.NOW))
 
-        assert read(json.dumps({"tank-low": end})) == {"tank-low": end}
+        entry = {"until": end, "cycle": 3}
+        assert read(json.dumps({"tank-low": entry})) == {"tank-low": entry}
         # Over, not a time, or further off than a snooze lasts.
         far = self.NOW + 9 * 60 * 60 * 1000
         for value in (self.NOW, "soon", None, far):
-            assert read(json.dumps({"tank-low": value})) == {}
-        assert read(json.dumps({"overpressure": end})) == {}
+            assert read(json.dumps({"tank-low": {"until": value}})) == {}
+        assert read(json.dumps({"overpressure": entry})) == {}
         for text in ("", "null", "[]", "7", "{"):
             assert read(text) == {}
 
     def test_a_snooze_ends_once_its_cause_is_gone(self):
         def lift(tank, care):
-            snoozed = {"tank-low": 5, "care-descale": 6}
+            snoozed = {
+                "tank-low": {"until": 5, "cycle": 2},
+                "care-descale": {"until": 6, "cycle": "2026-10-02"},
+            }
             args = ", ".join(json.dumps(arg) for arg in (snoozed, tank, care))
             return list(call(f"logic.liftSnoozes({args})"))
 
         assert lift(None, None) == ["tank-low", "care-descale"]
-        assert lift({"low": None}, {}) == ["tank-low", "care-descale"]
-        assert lift({"low": False}, {}) == ["care-descale"]
-        assert lift(self.LOW, {"descale": {"due": False}}) == ["tank-low"]
+        same = {"due": True, "last_reset": "2026-10-02"}
+        low = {**self.LOW, "refills": 2}
+        assert lift(low, {"descale": same}) == ["tank-low", "care-descale"]
+        assert lift({"low": False, "refills": 2}, {}) == ["care-descale"]
+        assert lift(low, {"descale": {**same, "due": False}}) == ["tank-low"]
+        # Refilled, or done, and due again while the page was closed.
+        assert lift({**low, "refills": 3}, {}) == ["care-descale"]
+        again = {"due": True, "last_reset": "2026-12-27"}
+        assert lift(low, {"descale": again}) == ["tank-low"]
 
     def test_the_actions_ask_for_a_second_tap(self):
         assert call('logic.alertAction("refill", false)') == {
@@ -441,9 +451,34 @@ class TestAlertBanners:
         assert page.index("</header>") < critical < status
         assert status < page.index('<div class="card state" id="state"')
         # Read out by the banner only, not by the card or the state as well.
-        assert 'id="care-card" hidden' in page
+        # With an older cached script there is no banner, and the card does it.
+        assert 'id="care-card" role="status" hidden' in page
+        quiet = page.split("if (DashboardLogic.alertBanners) {", 1)[1][:90]
+        assert "getElementById('care-card').removeAttribute('role')" in quiet
         pill = page.split("function applyPill(", 1)[1].split("\n}\n")[0]
         assert "'aria-live', kind === 'alert'" in pill
+
+    def test_a_refill_is_sent_once_at_a_time(self):
+        page = self._page()
+        for name in ("saveRefill", "confirmRefill"):
+            source = page.split(f"async function {name}()", 1)[1].split("\n}\n")[0]
+            script = (
+                "let refillPending = false, connected = true, tankAt = 0;"
+                "let memoryClock = 0, shownTank = { low: true }, answer;"
+                "const sent = [], DashboardLogic = {"
+                " tankPostAllowed: () => true, resetFailureToast() {} };"
+                "const showToast = () => {}, disarmReset = () => {};"
+                "const fetch = url => { sent.push(url);"
+                " return new Promise(done => { answer = done; }); };"
+                "async function send()" + source + "\n}\n"
+                "(async () => {"
+                " const first = send(); send(); const during = sent.length;"
+                " answer({ ok: false, status: 503, json: async () => ({}) });"
+                " await first; send();"
+                " process.stdout.write(JSON.stringify([during, sent.length]));"
+                "})();"
+            )
+            assert run_node(script) == [1, 2]
 
     def test_a_snooze_survives_a_reload_and_a_blocked_storage(self):
         source = self._page().split("let snoozeText = '{}';", 1)[1]
@@ -452,18 +487,21 @@ class TestAlertBanners:
             "const DashboardLogic = require(%s);" % json.dumps(str(LOGIC))
             + "const SNOOZE_KEY = 'k', store = {}; let blocked = false;"
             "const check = () => { if (blocked) throw new Error('blocked'); };"
-            "const localStorage = {"
+            "let full = false; const localStorage = {"
             " getItem: key => { check(); return store[key] || null; },"
-            " setItem: (key, text) => { check(); store[key] = text; } };"
+            " setItem: (key, text) => { check();"
+            " if (full) throw new Error('full'); store[key] = text; } };"
             "let snoozeText = '{}';" + source + "\n"
-            "const end = Date.now() + 60000;"
+            "const end = { until: Date.now() + 60000, cycle: 1 };"
+            "const kept = () => Object.keys(loadSnoozes());"
             "saveSnoozes({ 'tank-low': end });"
-            "snoozeText = '{}'; const reloaded = loadSnoozes();"
-            "blocked = true; saveSnoozes({ 'care-descale': end });"
-            "process.stdout.write(JSON.stringify("
-            " [Object.keys(reloaded), Object.keys(loadSnoozes())]));"
+            "snoozeText = '{}'; const seen = [kept()];"
+            # Readable but full: the stored text is the older one.
+            "full = true; saveSnoozes({ 'care-backflush': end }); seen.push(kept());"
+            "blocked = true; saveSnoozes({ 'care-descale': end }); seen.push(kept());"
+            "process.stdout.write(JSON.stringify(seen));"
         )
-        assert run_node(script) == [["tank-low"], ["care-descale"]]
+        assert run_node(script) == [["tank-low"], ["care-backflush"], ["care-descale"]]
 
 
 class TestOfflineRules:

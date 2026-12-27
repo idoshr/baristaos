@@ -230,6 +230,15 @@
     return tank.low === true ? "tank-low" : null;
   }
 
+  // What changes with a refill or a Done, so a snooze is for one of them only.
+  function tankCycle(tank) {
+    return typeof tank.refills === "number" ? tank.refills : null;
+  }
+
+  function careCycle(care) {
+    return care.last_reset || null;
+  }
+
   // At most two, the most severe first. A snoozed one leaves its place to
   // the next. Overpressure and an empty tank cannot be snoozed.
   // view: { machine, tank, maintenance, live, snoozed, now }
@@ -262,6 +271,7 @@
           : typeof shots === "number" ? tankLead(shots) : "Time to refill",
         action: "refill",
         snooze: !empty,
+        cycle: tankCycle(view.tank),
       });
     }
     ["backflush", "descale"].forEach(function (kind) {
@@ -277,11 +287,13 @@
         detail: care.detail,
         action: kind,
         snooze: true,
+        cycle: careCycle(view.maintenance[kind]),
       });
     });
     const snoozed = view.snoozed || {};
     return found.filter(function (item) {
-      return !(item.snooze && snoozed[item.id] > view.now);
+      const kept = item.snooze && snoozed[item.id];
+      return !(kept && kept.until > view.now);
     }).slice(0, MAX_ALERTS);
   }
 
@@ -292,7 +304,7 @@
     return { text: "I refilled it", name: refillControl(false).name };
   }
 
-  // The stored snoozes, { id: end }. Anything unreadable, over, or further
+  // The stored snoozes, { id: { until, cycle } }. Anything unreadable, over, or further
   // off than a snooze lasts (the clock was changed) is left out.
   function readSnoozes(text, now) {
     let stored = null;
@@ -303,22 +315,30 @@
     }
     const kept = {};
     ["tank-low", "care-backflush", "care-descale"].forEach(function (id) {
-      const end = stored && stored[id];
-      if (typeof end === "number" && end > now && end <= now + SNOOZE_MS) {
-        kept[id] = end;
+      const entry = stored && stored[id];
+      const until = entry && entry.until;
+      if (typeof until === "number" && until > now && until <= now + SNOOZE_MS) {
+        kept[id] = { until: until, cycle: entry.cycle == null ? null : entry.cycle };
       }
     });
     return kept;
   }
 
-  // A snooze ends early once a reading says its cause is gone, so the next
-  // time shows a banner again. A missing reading says nothing.
+  // A snooze ends early once a reading says its cause is gone, or that the
+  // refill or the Done came while this page was closed. A missing reading
+  // says nothing.
   function liftSnoozes(snoozed, tank, maintenance) {
     const kept = Object.assign({}, snoozed);
-    if (tank && tank.low === false) delete kept["tank-low"];
+    const low = kept["tank-low"];
+    if (low && tank && (tank.low === false || tankCycle(tank) !== low.cycle)) {
+      delete kept["tank-low"];
+    }
     ["backflush", "descale"].forEach(function (kind) {
       const care = maintenance && maintenance[kind];
-      if (care && care.due === false) delete kept["care-" + kind];
+      const entry = kept["care-" + kind];
+      if (entry && care && (care.due === false || careCycle(care) !== entry.cycle)) {
+        delete kept["care-" + kind];
+      }
     });
     return kept;
   }

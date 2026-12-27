@@ -1543,6 +1543,7 @@
   .alert-actions .reset { padding: 10px 14px; }
   .alert-actions .alert-snooze { background: transparent; border-color: var(--mute); }
   #alerts:focus { outline: none; }
+  #alerts:focus-visible { outline: 2px solid var(--ink-soft); outline-offset: 2px; }
   @media (min-width: 1000px) {
     #alerts, #alerts-status { display: flex; }
     #alerts { flex: 0 0 auto; }
@@ -2698,7 +2699,7 @@
   </div>
 
   <div class="desk-col" id="desk-side">
-  <div class="card" id="care-card" hidden>
+  <div class="card" id="care-card" role="status" hidden>
       <div class="pair-label">Maintenance</div>
       <div class="care-row" id="care-backflush" hidden>
         <div class="care-text">
@@ -5239,6 +5240,9 @@ async function confirmRefill() {
     showToast(DashboardLogic.resetFailureToast(null, null));
     return;
   }
+  // Shared with saveRefill: a second one would wipe what was used since.
+  if (refillPending) return;
+  refillPending = true;
   let res;
   try {
     res = await fetch('/api/machine-profile/refilled', {
@@ -5248,6 +5252,8 @@ async function confirmRefill() {
   } catch (err) {
     showToast(DashboardLogic.resetFailureToast(null, null));
     return;
+  } finally {
+    refillPending = false;
   }
   if (!res.ok) {
     // Same toast as Tank filled: this is a refill, not a machine switch.
@@ -5262,6 +5268,9 @@ async function confirmRefill() {
     return;
   }
   tankAt = ++memoryClock;
+  // The banner goes now, also when the read below fails.
+  shownTank = Object.assign({}, shownTank, { low: false, empty: false });
+  paintAlerts();
   try {
     await refreshStatus();
   } catch (err) {
@@ -5280,14 +5289,21 @@ const SNOOZE_KEY = 'baristaos.alerts.snoozed';
 // The banners in the page, by id. They are updated in place, so a poll does
 // not announce them again or take the focus.
 const alertItems = new Map();
+// The banner reads a reminder out, so the card must not do it as well. An
+// older cached script has no banners: the card keeps its role then.
+if (DashboardLogic.alertBanners) {
+  document.getElementById('care-card').removeAttribute('role');
+}
 // False once the readings are from before an outage.
 let alertsLive = true;
-// Used as is when the browser blocks localStorage.
+// Used as is when the browser blocks localStorage or it is full.
 let snoozeText = '{}';
+let snoozeStored = true;
 
 function loadSnoozes() {
   try {
-    snoozeText = localStorage.getItem(SNOOZE_KEY) || '{}';
+    // After a failed write, what is stored is older than this page's copy.
+    if (snoozeStored) snoozeText = localStorage.getItem(SNOOZE_KEY) || '{}';
   } catch (err) {
     // Blocked: this page's own copy still counts.
   }
@@ -5298,7 +5314,9 @@ function saveSnoozes(snoozed) {
   snoozeText = JSON.stringify(snoozed);
   try {
     localStorage.setItem(SNOOZE_KEY, snoozeText);
+    snoozeStored = true;
   } catch (err) {
+    snoozeStored = false;
     // Blocked or full: the snooze lasts until the page is reloaded.
   }
 }
@@ -5339,6 +5357,7 @@ function paintAlerts() {
     }
     if (item.title.textContent !== banner.title) item.title.textContent = banner.title;
     if (item.detail.textContent !== banner.detail) item.detail.textContent = banner.detail;
+    item.cycle = banner.cycle;
     if (item.button) {
       item.button.setAttribute('aria-disabled', allowed ? 'false' : 'true');
       if (!allowed) armAlert(item, false);
@@ -5353,7 +5372,7 @@ function buildAlert(banner) {
     if (parent) parent.append(el);
     return el;
   };
-  const item = { action: banner.action, armed: false, timer: null, button: null };
+  const item = { id: banner.id, cycle: banner.cycle, action: banner.action, armed: false, timer: null, button: null };
   item.root = part('div', banner.critical ? 'alert-item critical' : 'alert-item');
   item.root.innerHTML = '<svg class="alert-icon" viewBox="0 0 24 24" aria-hidden="true">' +
     ALERT_ICONS[banner.icon] + '</svg>';
@@ -5373,7 +5392,7 @@ function buildAlert(banner) {
     snooze.type = 'button';
     snooze.textContent = 'Snooze';
     snooze.setAttribute('aria-label', `Snooze for 8 hours, ${banner.title}`);
-    snooze.addEventListener('click', () => snoozeAlert(banner.id));
+    snooze.addEventListener('click', () => snoozeAlert(item));
   }
   return item;
 }
@@ -5411,9 +5430,9 @@ async function runAlert(item) {
   }
 }
 
-function snoozeAlert(id) {
+function snoozeAlert(item) {
   const until = Date.now() + DashboardLogic.SNOOZE_MS;
-  saveSnoozes(Object.assign(loadSnoozes(), { [id]: until }));
+  saveSnoozes(Object.assign(loadSnoozes(), { [item.id]: { until, cycle: item.cycle } }));
   paintAlerts();
   showToast('Snoozed for 8 hours');
 }

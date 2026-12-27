@@ -133,11 +133,12 @@ class AlertWatcher:
 
 
 class PendingAlerts:
-    """The alerts one publisher still has to send, at most one of each kind.
+    """The alerts one publisher still has to send, oldest first.
 
-    Put in by the render loop, sent by the publisher's thread. An alert that
-    can't be sent for ``MAX_AGE`` seconds is dropped: news that late would
-    mislead.
+    Put in by the render loop, sent by the publisher's thread. A later alert
+    of the same kind waits its turn: each is a change of its own. An alert
+    that can't be sent for ``MAX_AGE`` seconds is dropped: news that late
+    would mislead.
     """
 
     MAX_AGE = 300.0
@@ -145,11 +146,14 @@ class PendingAlerts:
     def __init__(self, publisher: str):
         self._publisher = publisher
         self._lock = threading.Lock()
-        self._alerts: dict[str, Alert] = {}
+        self._alerts: list[Alert] = []
 
     def add(self, alert: Alert) -> None:
         with self._lock:
-            self._alerts[alert.kind] = alert
+            # Here too: a publisher with no connection never asks for the next.
+            dropped = self._drop_old()
+            self._alerts.append(alert)
+        self._log_dropped(dropped)
 
     def next(self) -> Optional[Alert]:
         """The alert to send now, or None. It stays until ``done()``.
@@ -157,16 +161,25 @@ class PendingAlerts:
         Asked before each send, so one that got too old during the send
         before it is logged and dropped too.
         """
-        while True:
-            with self._lock:
-                alert = next(iter(self._alerts.values()), None)
-                if alert is None or monotonic() - alert.created <= self.MAX_AGE:
-                    return alert
-                del self._alerts[alert.kind]
-            print(f"{self._publisher} alert {alert.kind} was not sent: too old now")
+        with self._lock:
+            dropped = self._drop_old()
+            alert = self._alerts[0] if self._alerts else None
+        self._log_dropped(dropped)
+        return alert
 
     def done(self, alert: Alert) -> None:
-        """Forget ``alert``, unless a newer one took its place."""
+        """Forget ``alert``. The others stay."""
         with self._lock:
-            if self._alerts.get(alert.kind) is alert:
-                del self._alerts[alert.kind]
+            if alert in self._alerts:
+                self._alerts.remove(alert)
+
+    def _drop_old(self) -> list[Alert]:
+        """Take out what is too old. Called with the lock held."""
+        oldest = monotonic() - self.MAX_AGE
+        dropped = [alert for alert in self._alerts if alert.created < oldest]
+        self._alerts = [alert for alert in self._alerts if alert.created >= oldest]
+        return dropped
+
+    def _log_dropped(self, dropped: list[Alert]) -> None:
+        for alert in dropped:
+            print(f"{self._publisher} alert {alert.kind} was not sent: too old now")

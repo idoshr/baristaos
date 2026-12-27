@@ -33,7 +33,7 @@ import threading
 import weakref
 from dataclasses import asdict, dataclass, field
 from time import monotonic
-from typing import Any, Callable, Dict, List, NamedTuple, Optional, Tuple
+from typing import Any, Callable, Dict, NamedTuple, Optional
 
 from baristaos.alerts import Alert, PendingAlerts
 from baristaos.state_home import expand_state_path
@@ -419,7 +419,7 @@ def software_version() -> Optional[str]:
 def discovery_messages(
     prefix: str,
     sw_version: Optional[str] = None,
-    alert_kinds: Tuple[str, ...] = (),
+    alert_kinds: tuple[str, ...] = (),
 ) -> Dict[str, str]:
     """Topic -> payload that makes Home Assistant create every entity.
 
@@ -572,7 +572,7 @@ class MqttPublisher:
         self._thread: Optional[threading.Thread] = None
         self._logged: Dict[str, float] = {}
         # The alerts turned on, for discovery. Set before ``start()``.
-        self.alert_kinds: Tuple[str, ...] = ()
+        self.alert_kinds: tuple[str, ...] = ()
         self._alerts = PendingAlerts("MQTT")
         settings.on_change = self.reload
 
@@ -680,7 +680,7 @@ class MqttPublisher:
         available = availability_topic(config.topic_prefix)
         answers: list = []
         # The alert paho has taken but may still hold, with its message info.
-        sending: List[Tuple[Alert, Any]] = []
+        sending: list[tuple[Alert, Any]] = []
 
         def on_connect(client, userdata, flags, reason_code, properties=None):
             answers.append(reason_code)

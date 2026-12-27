@@ -144,15 +144,23 @@ class TestPending(QuietCase):
         self.assertIs(pending.next(), fresh)
         self.assertEqual(self.output.getvalue().count("was not sent"), 1)
 
-    def test_done_keeps_a_newer_alert_of_the_same_kind(self):
+    def test_alerts_of_one_kind_are_all_kept_oldest_first(self):
         pending = PendingAlerts("MQTT")
         first, second = Alert(READY, "t", "m"), Alert(READY, "t", "m")
         pending.add(first)
         pending.add(second)
+        self.assertIs(pending.next(), first)
         pending.done(first)
         self.assertIs(pending.next(), second)
         pending.done(second)
         self.assertIsNone(pending.next())
+
+    def test_old_alerts_do_not_pile_up_while_nothing_is_sent(self):
+        pending = PendingAlerts("MQTT")
+        for _ in range(3):
+            pending.add(Alert(READY, "t", "m", created=time.monotonic() - 301))
+        self.assertEqual(len(pending._alerts), 1)
+        self.assertEqual(self.output.getvalue().count("was not sent"), 2)
 
 
 class EventClient:
@@ -183,6 +191,19 @@ class TestRest(QuietCase):
         self.addCleanup(publisher.stop)
         publisher.start()
         return publisher
+
+    def test_a_later_ready_does_not_replace_the_warm_up_alert(self):
+        client = EventClient()
+        publisher = HomeAssistantPublisher(client, min_backoff=0.01, max_backoff=0.02)
+        self.addCleanup(publisher.stop)
+        for previous in ("heating", "brewing"):
+            publisher.alert(Alert(READY, "t", "m", {"previous_state": previous}))
+        publisher.start()
+        wait_for(lambda: len(client.events) == 2)
+        self.assertEqual(
+            [data["previous_state"] for _, data in client.events],
+            ["heating", "brewing"],
+        )
 
     def test_the_client_posts_an_event(self):
         client = Client("http://ha.local:8123/api", "token")

@@ -186,6 +186,12 @@ class TestConfiguredClassifier(unittest.TestCase):
         self.assertEqual(status["machine"]["ready_min_bar"], 1.1)
         self.assertEqual(status["machine"]["brew_head_bar"], 1.5)
 
+    def test_the_served_brew_threshold_is_rounded_as_the_reading_is(self):
+        # The page compares the two: 2.124 bar is a shot, and is served as 2.12.
+        thresholds = replace(DEFAULT_THRESHOLDS, brew_head_bar=2.123)
+        served = build_classifier(thresholds).snapshot()["brew_head_bar"]
+        self.assertGreaterEqual(round(2.124, 2), served)
+
 
 class TestMainWiring(unittest.TestCase):
     def _run(self, script, **env):

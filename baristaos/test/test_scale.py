@@ -20,6 +20,7 @@ from baristaos import sqlite_store
 from baristaos.app import BaristaOS
 from baristaos.json_export import export_json
 from baristaos.machine_state import MachineStateClassifier
+from baristaos.machine_thresholds import _ENV
 from baristaos.scale import (
     MISSING_BLEAK,
     ScaleConfig,
@@ -416,6 +417,16 @@ class TestYield(ServiceCase):
     def test_a_cup_swapped_as_the_last_drops_fall(self):
         self.pour()
         self.weigh((121.0, -180.0), (121.2, -180.0), (122.0, 200.0), (122.2, 200.0))
+        self.assertEqual(self.svc.yield_between(100.0, 120.0), 36.0)
+
+    def test_the_yield_outlives_the_longest_wait_for_the_save(self):
+        # The pulse window, the dwell and the pause all pass before the save.
+        longest = sum(
+            _ENV[field][2]
+            for field in ("brew_pulse_window", "dwell_seconds", "shot_merge_seconds")
+        )
+        self.pour()
+        self.weigh(*((120.0 + n / 5, 36.0) for n in range(1, int(longest) * 5 + 50)))
         self.assertEqual(self.svc.yield_between(100.0, 120.0), 36.0)
 
     def test_weights_only_after_the_water_stopped_give_no_yield(self):

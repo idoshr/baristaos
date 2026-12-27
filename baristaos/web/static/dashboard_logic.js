@@ -636,7 +636,8 @@
   function isFlush(machine, headBar) {
     if (!machine || machine.state !== "brewing") return false;
     if (typeof headBar !== "number" || !isFinite(headBar)) return false;
-    return headBar < (machine.brew_head_bar || BREW_HEAD_BAR);
+    const served = machine.brew_head_bar;
+    return headBar < (typeof served === "number" ? served : BREW_HEAD_BAR);
   }
 
   function livePresentation(machine, headBar) {

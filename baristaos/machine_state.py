@@ -1187,7 +1187,8 @@ class MachineStateClassifier:
                 "off_bar": self.off_bar,
                 "ready_min_bar": self.ready_min_bar,
                 # Below this the page calls it water running, not a shot.
-                "brew_head_bar": self.brew_head_bar,
+                # Rounded as the head reading it is compared with is.
+                "brew_head_bar": round(self.brew_head_bar, 2),
                 "shot": shot,
                 "last_shot": self._last_shot,
                 "history": [dict(entry) for entry in self._shot_history],

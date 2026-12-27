@@ -34,9 +34,10 @@ DEFAULT_STATE_PATH = "~/.baristaos/scale.json"
 FILE_VERSION = 1
 _ADDRESS = re.compile(r"(?:[0-9A-F]{2}:){5}[0-9A-F]{2}")
 
-# How long weights are kept. A shot is saved at most a pause (10 s) after
-# its last water.
-KEEP_SECONDS = 60.0
+# How long weights are kept. A shot is saved after its last water has left the
+# pulse window, a new state has held, and a pause has run out: 130 s with the
+# longest THRESHOLD_* settings.
+KEEP_SECONDS = 180.0
 # After the water stops the cup still fills for a moment. Weights later than
 # this are of a cup that has been moved.
 DRIP_SECONDS = 5.0

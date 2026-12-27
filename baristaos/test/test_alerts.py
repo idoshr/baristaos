@@ -1,0 +1,390 @@
+"""Alerts for the machine becoming ready and the tank running low (#20)."""
+
+import contextlib
+import io
+import json
+import time
+import unittest
+from unittest import mock
+
+import requests
+
+from baristaos.alerts import (
+    READY,
+    TANK_LOW,
+    Alert,
+    AlertSettings,
+    AlertWatcher,
+    PendingAlerts,
+    alerts_from_env,
+)
+from baristaos.app import BaristaOS
+from baristaos.home_assistant import Client, HomeAssistantPublisher, State
+from baristaos.mqtt import (
+    MqttConfig,
+    MqttPublisher,
+    MqttSettings,
+    discovery_messages,
+    state_messages,
+)
+from baristaos.test.test_home_assistant import _pressure
+from baristaos.test.test_mqtt import FakeClient, sample, wait_for
+from baristaos.water_tank import WaterTank
+
+BOTH = AlertSettings(ready=True, tank_low=True)
+TOPIC = "baristaos/alert"
+DISCOVERY = "homeassistant/event/baristaos/alert/config"
+
+
+def kinds(alerts):
+    return [alert.kind for alert in alerts]
+
+
+class QuietCase(unittest.TestCase):
+    def setUp(self):
+        self.output = io.StringIO()
+        redirect = contextlib.redirect_stdout(self.output)
+        redirect.__enter__()
+        self.addCleanup(redirect.__exit__, None, None, None)
+
+
+class TestSettings(QuietCase):
+    def test_both_are_off_by_default(self):
+        for env in ({}, {"ALERT_READY": "", "ALERT_TANK_LOW": "  "}):
+            self.assertEqual(alerts_from_env(env), AlertSettings(False, False))
+        self.assertEqual(AlertSettings().kinds, ())
+        self.assertEqual(self.output.getvalue(), "")
+
+    def test_each_has_its_own_setting(self):
+        ready = alerts_from_env({"ALERT_READY": " True "})
+        self.assertEqual(ready.kinds, (READY,))
+        tank = alerts_from_env({"ALERT_TANK_LOW": "on", "ALERT_READY": "off"})
+        self.assertEqual(tank.kinds, (TANK_LOW,))
+
+    def test_a_bad_value_warns_and_stays_off(self):
+        self.assertEqual(alerts_from_env({"ALERT_READY": "maybe"}), AlertSettings())
+        self.assertEqual(self.output.getvalue().count("ALERT_READY='maybe'"), 1)
+
+
+class TestWatcher(unittest.TestCase):
+    def states(self, *states, settings=BOTH):
+        watcher = AlertWatcher(settings)
+        return [kinds(watcher.update(state, None)) for state in states]
+
+    def test_ready_is_sent_once_per_change(self):
+        self.assertEqual(
+            self.states("off", "heating", "ready", "ready", "brewing", "ready"),
+            [[], [], [READY], [], [], [READY]],
+        )
+
+    def test_ready_names_the_state_before_it(self):
+        watcher = AlertWatcher(BOTH)
+        watcher.update("heating", None)
+        (alert,) = watcher.update("ready", None)
+        self.assertEqual(alert.body()["previous_state"], "heating")
+
+    def test_a_start_beside_a_ready_machine_is_not_a_change(self):
+        self.assertEqual(self.states("unknown", "ready", "ready"), [[], [], []])
+
+    def test_a_sensor_gap_is_not_a_change(self):
+        self.assertEqual(
+            self.states("heating", "ready", "unknown", None, "ready"),
+            [[], [READY], [], [], []],
+        )
+
+    def test_low_is_sent_once_until_a_refill(self):
+        tank = WaterTank(capacity_ml=1000, state_path=None)
+        watcher = AlertWatcher(BOTH)
+        sent = []
+
+        def use(total):
+            tank.update(total)
+            sent.extend(watcher.update(None, tank.snapshot()))
+
+        for total in (0, 800, 849):
+            use(total)
+        self.assertEqual(sent, [])
+        for total in (850, 900, 990):
+            use(total)
+        self.assertEqual(kinds(sent), [TANK_LOW])
+        self.assertEqual(sent[0].body()["percent"], 15.0)
+        self.assertIn("15% left", sent[0].message)
+        tank.reset()
+        use(1000)
+        use(1900)
+        self.assertEqual(kinds(sent), [TANK_LOW, TANK_LOW])
+
+    def test_a_start_with_a_low_tank_or_no_size_sends_nothing(self):
+        low = {"low": True, "percent": 3.0, "remaining_ml": 30.0}
+        unknown = {"low": None, "percent": None, "remaining_ml": None}
+        watcher = AlertWatcher(BOTH)
+        for tank in (unknown, low, unknown, low):
+            self.assertEqual(watcher.update(None, tank), [])
+
+    def test_an_alert_that_is_off_is_not_sent(self):
+        only_tank = AlertSettings(tank_low=True)
+        self.assertEqual(self.states("off", "ready", settings=only_tank), [[], []])
+        watcher = AlertWatcher(AlertSettings(ready=True))
+        for low in (False, True):
+            tank = {"low": low, "percent": 10.0, "remaining_ml": 100.0}
+            self.assertEqual(watcher.update(None, tank), [])
+
+
+class TestPending(QuietCase):
+    def test_an_old_alert_is_dropped_and_logged(self):
+        pending = PendingAlerts("MQTT")
+        old = Alert(READY, "t", "m", created=time.monotonic() - 301)
+        fresh = Alert(TANK_LOW, "t", "m")
+        pending.add(old)
+        pending.add(fresh)
+        self.assertEqual(pending.current(), [fresh])
+        self.assertEqual(pending.current(), [fresh])
+        self.assertEqual(self.output.getvalue().count("was not sent"), 1)
+
+    def test_done_keeps_a_newer_alert_of_the_same_kind(self):
+        pending = PendingAlerts("MQTT")
+        first, second = Alert(READY, "t", "m"), Alert(READY, "t", "m")
+        pending.add(first)
+        pending.add(second)
+        pending.done(first)
+        self.assertEqual(pending.current(), [second])
+        pending.done(second)
+        self.assertEqual(pending.current(), [])
+
+
+class EventClient:
+    """A Home Assistant client that records events and can fail them."""
+
+    def __init__(self, *errors):
+        self.errors = list(errors)
+        self.tries = 0
+        self.events = []
+        self.states = []
+
+    def set_state(self, state):
+        self.states.append(state.state)
+
+    def fire_event(self, event_type, data):
+        self.tries += 1
+        if self.errors:
+            raise self.errors.pop(0)
+        self.events.append((event_type, data))
+
+
+class TestRest(QuietCase):
+    def publisher(self, client):
+        publisher = HomeAssistantPublisher(client, min_backoff=0.01, max_backoff=0.02)
+        self.addCleanup(publisher.stop)
+        publisher.start()
+        return publisher
+
+    def test_the_client_posts_an_event(self):
+        client = Client("http://ha.local:8123/api", "token")
+        with mock.patch.object(client._session, "post") as post:
+            client.fire_event("baristaos_alert", {"alert": READY})
+        self.assertEqual(
+            post.call_args.args, ("http://ha.local:8123/api/events/baristaos_alert",)
+        )
+        self.assertEqual(post.call_args.kwargs["json"], {"alert": READY})
+        post.return_value.raise_for_status.assert_called_once_with()
+
+    def test_an_alert_is_fired_once(self):
+        client = EventClient()
+        publisher = self.publisher(client)
+        publisher.alert(Alert(READY, "Machine ready", "Text", {"previous_state": "x"}))
+        wait_for(lambda: client.events)
+        time.sleep(0.05)
+        self.assertEqual(
+            client.events,
+            [
+                (
+                    "baristaos_alert",
+                    {
+                        "alert": READY,
+                        "title": "Machine ready",
+                        "message": "Text",
+                        "previous_state": "x",
+                    },
+                )
+            ],
+        )
+
+    def test_a_failure_is_logged_and_tried_again_beside_the_states(self):
+        client = EventClient(*[ConnectionError("down")] * 3)
+        publisher = self.publisher(client)
+        publisher.alert(Alert(READY, "t", "m"))
+        publisher.submit([State("sensor.espresso_machine_state", "ready")])
+        wait_for(lambda: client.events and client.states)
+        self.assertEqual(client.tries, 4)
+        self.assertEqual(len(client.events), 1)
+        self.assertIn("alert machine_ready failed: down", self.output.getvalue())
+
+    def test_an_alert_with_no_answer_is_not_sent_twice(self):
+        client = EventClient(requests.exceptions.ReadTimeout("slow"))
+        publisher = self.publisher(client)
+        publisher.alert(Alert(READY, "t", "m"))
+        publisher.alert(Alert(TANK_LOW, "t", "m"))
+        wait_for(lambda: client.events)
+        time.sleep(0.05)
+        self.assertEqual(client.tries, 2)
+        self.assertEqual(client.events[0][1]["alert"], TANK_LOW)
+        self.assertIn("got no answer", self.output.getvalue())
+
+
+class TestMqtt(QuietCase):
+    def setUp(self):
+        super().setUp()
+        self.settings = MqttSettings(state_path=None)
+        self.clients = []
+
+    def publisher(self, *queued):
+        queue = list(queued)
+
+        def factory(config):
+            self.clients.append(queue.pop(0) if queue else FakeClient())
+            return self.clients[-1]
+
+        publisher = MqttPublisher(
+            self.settings,
+            sample,
+            client_factory=factory,
+            interval=0.01,
+            min_backoff=0.01,
+        )
+        publisher.alert_kinds = BOTH.kinds
+        self.addCleanup(publisher.stop)
+        return publisher
+
+    def test_discovery_has_the_entity_only_with_an_alert_on(self):
+        self.assertNotIn(DISCOVERY, discovery_messages("baristaos"))
+        messages = discovery_messages("baristaos", alert_kinds=(TANK_LOW,))
+        config = json.loads(messages[DISCOVERY])
+        self.assertEqual(config["event_types"], [TANK_LOW])
+        self.assertEqual(config["state_topic"], TOPIC)
+        self.assertNotIn(TOPIC, state_messages("baristaos", sample()))
+
+    def test_an_alert_is_published_once_and_not_retained(self):
+        self.settings.save(MqttConfig("broker.local"))
+        publisher = self.publisher()
+        publisher.start()
+        publisher.alert(Alert(TANK_LOW, "Water tank low", "Text", {"percent": 15.0}))
+        wait_for(lambda: self.clients and self.clients[0].values(TOPIC))
+        time.sleep(0.05)
+        client = self.clients[0]
+        ((_, payload, retain),) = [m for m in client.published if m[0] == TOPIC]
+        self.assertFalse(retain)
+        self.assertEqual(
+            json.loads(payload),
+            {
+                "event_type": TANK_LOW,
+                "title": "Water tank low",
+                "message": "Text",
+                "percent": 15.0,
+            },
+        )
+        topics = [topic for topic, _, _ in client.published]
+        self.assertLess(topics.index(DISCOVERY), topics.index(TOPIC))
+
+    def test_an_alert_waits_for_a_broker_that_is_down(self):
+        self.settings.save(MqttConfig("broker.local"))
+        publisher = self.publisher(FakeClient(connect_error=OSError("refused")))
+        publisher.start()
+        publisher.alert(Alert(READY, "t", "m"))
+        wait_for(lambda: len(self.clients) > 1 and self.clients[1].values(TOPIC))
+        self.assertEqual(self.clients[0].values(TOPIC), [])
+        self.assertIn("refused", self.output.getvalue())
+
+    def test_nothing_is_kept_without_a_broker(self):
+        publisher = self.publisher()
+        publisher.start()
+        publisher.alert(Alert(READY, "t", "m"))
+        self.settings.save(MqttConfig("broker.local"))
+        wait_for(lambda: self.clients and len(self.clients[0].published) > 5)
+        time.sleep(0.05)
+        self.assertEqual(self.clients[0].values(TOPIC), [])
+
+
+class TestApp(QuietCase):
+    def app(self, alerts, devices=None, **options):
+        self.tank = WaterTank(capacity_ml=1000, state_path=None)
+        app = BaristaOS(
+            analog_devices=devices or [_pressure("Boiler")],
+            tank=self.tank,
+            render_interval=0,
+            alerts=alerts,
+            **options,
+        )
+        return app
+
+    def queued(self, app):
+        """Record what the app hands its Home Assistant publisher."""
+        sent = []
+        app._publisher.alert = lambda alert: sent.append(alert.kind)
+        return sent
+
+    def test_both_publishers_get_each_alert(self):
+        mqtt = mock.Mock(spec=MqttPublisher)
+        app = self.app(BOTH, client_ha=EventClient(), mqtt=mqtt)
+        sent = self.queued(app)
+        self.assertEqual(mqtt.alert_kinds, BOTH.kinds)
+        # Each value is what the classifier would have published.
+        app.classifier.update = lambda *args, **kwargs: None
+        for state, total in (("heating", 0), ("ready", 0), ("ready", 900)):
+            app.classifier.state = state
+            self.tank.update(total)
+            app._tick()
+        self.assertEqual(sent, [READY, TANK_LOW])
+        self.assertEqual(
+            [call.args[0].kind for call in mqtt.alert.call_args_list], sent
+        )
+
+    def test_off_or_not_configured_sends_nothing(self):
+        for alerts in (None, AlertSettings()):
+            mqtt = mock.Mock(spec=MqttPublisher)
+            app = self.app(alerts, client_ha=EventClient(), mqtt=mqtt)
+            sent = self.queued(app)
+            app.classifier.update = lambda *args, **kwargs: None
+            for state in ("heating", "ready"):
+                app.classifier.state = state
+                app._tick()
+            self.assertEqual((sent, mqtt.method_calls), ([], []))
+        # On, with no publisher at all.
+        app = self.app(BOTH)
+        app.classifier.update = lambda *args, **kwargs: None
+        for state in ("heating", "ready"):
+            app.classifier.state = state
+            app._tick()
+
+    def test_a_failing_boiler_sensor_is_not_a_ready_machine(self):
+        # Without a boiler reading the classifier says ready, machine off
+        # or not. A failing head sensor holds nothing back.
+        clock = [1000.0]
+        head, boiler = _pressure("Head"), _pressure("Boiler")
+        app = self.app(BOTH, [head, boiler], client_ha=EventClient())
+        sent = self.queued(app)
+        seen = []
+
+        def tick(state, seconds):
+            clock[0] += seconds
+            app.classifier.state = state
+            app._send_alerts(clock[0])
+            seen.append(list(sent))
+
+        tick("off", 0)
+        app._health["Boiler"].ok = False
+        tick("ready", 0.1)
+        tick("ready", 60)
+        app._health["Boiler"].ok = True
+        # The wrong state stays published for the dwell.
+        tick("ready", 0.1)
+        tick("ready", 0.7)
+        tick("off", 0.1)
+        tick("off", 5)
+        self.assertEqual(seen[-1], [])
+        app._health["Head"].ok = False
+        tick("ready", 60)
+        self.assertEqual(seen[-1], [READY])
+
+
+if __name__ == "__main__":
+    unittest.main()

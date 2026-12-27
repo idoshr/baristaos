@@ -5,7 +5,9 @@ from contextlib import nullcontext
 from time import localtime, monotonic
 from typing import Any, Optional
 
+from baristaos.alerts import AlertSettings, AlertWatcher
 from baristaos.analog_sensor.analog_sensor import AnalogSensor
+from baristaos.analog_sensor.pressure_analog_sensor import PressureAnalogSensor
 from baristaos.home_assistant import HomeAssistantPublisher, machine_states
 from baristaos.machine_state import MachineStateClassifier
 from baristaos.maintenance import Maintenance
@@ -19,6 +21,7 @@ from baristaos.web.status_server import (
     StatusServer,
     collect_sensor_readings,
     flow_total_ml,
+    is_boiler,
     sensor_text,
 )
 
@@ -76,6 +79,7 @@ class BaristaOS:
         maintenance: Optional[Maintenance] = None,
         mqtt: Optional[MqttPublisher] = None,
         scale: Optional[ScaleService] = None,
+        alerts: Optional[AlertSettings] = None,
     ):
         """
         Initialize BaristaOS monitoring system.
@@ -100,6 +104,8 @@ class BaristaOS:
                 on its own thread, and stays idle until a broker is set up.
             scale: Bluetooth scale. Same rule as ``tank``. It stays idle until
                 one is set up.
+            alerts: Which alerts the Home Assistant publishers send. None is
+                none of them.
         """
         self.analog_devices: list[AnalogSensor] = analog_devices or []
         self.digital_sensors: list = digital_sensors or []
@@ -150,6 +156,12 @@ class BaristaOS:
         self._mqtt = mqtt
         if mqtt is not None:
             mqtt.source = self._mqtt_snapshot
+        self._alerts: Optional[AlertWatcher] = None
+        self._boiler_failed_at: Optional[float] = None
+        if alerts is not None and alerts.kinds:
+            self._alerts = AlertWatcher(alerts)
+            if mqtt is not None:
+                mqtt.alert_kinds = alerts.kinds
         self._health = {
             sensor.name: SensorHealth(sensor.name) for sensor in self.all_sensors
         }
@@ -224,6 +236,7 @@ class BaristaOS:
         else:
             self._feed_headless(health)
         self._observe_pressure_zeros()
+        self._send_alerts(loop_start)
 
         # Queue the newest snapshot for the publisher thread. The HTTP push
         # runs there, so a slow Home Assistant cannot stall sampling, the
@@ -246,6 +259,37 @@ class BaristaOS:
         # Event.wait returns as soon as SIGTERM sets the stop flag, so
         # shutdown is not stuck for the rest of the render interval.
         self._stop.wait(max(0.0, self.render_interval - elapsed))
+
+    def _send_alerts(self, now: float) -> None:
+        """Queue the alerts that are due. The publishers' threads send them."""
+        watcher = self._alerts
+        if watcher is None:
+            return
+        for alert in watcher.update(self._alert_state(now), self.tank.snapshot()):
+            for publisher in (self._publisher, self._mqtt):
+                if publisher is not None:
+                    publisher.alert(alert)
+
+    def _alert_state(self, now: float) -> Optional[str]:
+        """The published machine state, or None while it can't be trusted.
+
+        A boiler sensor that fails to read is classified like a machine
+        without one, which is ready even when it is switched off. That state
+        outlives the failure by the classifier's dwell, so wait twice that.
+        """
+        if any(
+            isinstance(sensor, PressureAnalogSensor)
+            and is_boiler(sensor.name)
+            and not self._health[sensor.name].ok
+            for sensor in self.analog_devices
+        ):
+            self._boiler_failed_at = now
+        if self._boiler_failed_at is not None:
+            dwell = getattr(self.classifier, "dwell_seconds", 0.0)
+            if now - self._boiler_failed_at <= 2.0 * dwell:
+                return None
+            self._boiler_failed_at = None
+        return getattr(self.classifier, "state", None)
 
     def _feed_headless(self, health) -> None:
         """Advance state, tank and history when no web server is running."""

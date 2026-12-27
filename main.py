@@ -4,6 +4,7 @@ import sys
 from contextlib import ExitStack, contextmanager
 from typing import TYPE_CHECKING, Dict, FrozenSet, Optional, Set, Tuple
 
+from baristaos.alerts import alerts_from_env
 from baristaos.analog_sensor.analog_sensor import MedianFilterADC
 from baristaos.analog_sensor.pressure_analog_sensor import (
     PressureAnalogSensor,
@@ -1468,6 +1469,7 @@ def main(argv=None):
                     if serve is not None
                     else ScaleService(ScaleSettings(state_path=_scale_path(sim)))
                 ),
+                alerts=alerts_from_env(),
             )
             cleanup.pop_all()
         se.run()

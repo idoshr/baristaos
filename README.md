@@ -52,6 +52,7 @@ Built for your home network. Beta, and still a work in progress.
 - Machine profiles: pick your model for its tank size and pressure target,
   or enter your own tank size
 - Home Assistant integration, over REST or MQTT with discovery
+- Optional alerts through Home Assistant: machine ready, and tank low
 - Optional Bluetooth scale: live cup weight, and the yield on saved shots
 - Extensible sensor architecture
 
@@ -544,6 +545,10 @@ export BACKFLUSH_AFTER_LITERS="0"
 export DESCALE_AFTER_SHOTS="0"
 export DESCALE_AFTER_LITERS="0"
 
+# Alerts through Home Assistant, off by default. See "Alerts".
+export ALERT_READY="False"      # The machine became ready
+export ALERT_TANK_LOW="False"   # The tank dropped to its low level
+
 # Possible channeling. See "Possible channeling" under Shot history.
 export CHANNELING_BREW_BAR="6"         # Extraction starts at this head pressure
 export CHANNELING_SETTLE_SECONDS="2"   # ...this long after it is first reached
@@ -788,6 +793,68 @@ MQTT stays off: fix or remove it on the Pi. A broker that is down or
 refuses the login is tried again, from every second up to every minute.
 Neither that nor a missing `paho-mqtt` stops BaristaOS or the dashboard,
 and the log never holds the password.
+
+### Alerts
+
+BaristaOS can tell Home Assistant when the machine becomes ready and when
+the water tank runs low, with no dashboard open. Both alerts are off by
+default. Turn on the ones you want in `/etc/baristaos.env` and restart:
+
+```bash
+ALERT_READY=true
+ALERT_TANK_LOW=true
+```
+
+They go out over whichever Home Assistant publisher is set up, REST, MQTT
+or both. With neither, nothing is sent.
+
+| Alert | Sent when | Sent again |
+| --- | --- | --- |
+| `machine_ready` | The machine state changes to `ready` | After it has left `ready` and is ready again |
+| `tank_low` | The tank drops to 15% or less | After a refill, when it runs low again |
+
+A shot leaves `ready` too, so the ready alert also comes after each shot.
+`previous_state` is the state before `ready`: check for `heating` to hear
+only about the warm-up. A machine that is already ready, or a tank that is
+already low, when BaristaOS starts is not a change and sends nothing.
+
+Home Assistant doesn't show an alert by itself. An automation decides what
+to do with it, such as sending it to your phone. Use your own phone's
+`notify` action here.
+
+Over REST, each alert is a `baristaos_alert` event:
+
+```yaml
+triggers:
+  - trigger: event
+    event_type: baristaos_alert
+    event_data:
+      alert: machine_ready
+      previous_state: heating   # Leave out to hear after each shot too
+actions:
+  - action: notify.mobile_app_your_phone
+    data:
+      title: "{{ trigger.event.data.title }}"
+      message: "{{ trigger.event.data.message }}"
+```
+
+Over MQTT, each alert is a message on `<prefix>/alert`. It is not retained.
+Discovery also adds an **Alert** event entity to the BaristaOS device.
+
+```yaml
+triggers:
+  - trigger: mqtt
+    topic: baristaos/alert
+actions:
+  - action: notify.mobile_app_your_phone
+    data:
+      title: "{{ trigger.payload_json.title }}"
+      message: "{{ trigger.payload_json.message }}"
+```
+
+If Home Assistant or the broker can't be reached, that is logged and the
+alert is tried again for 5 minutes, then dropped. Turning the alerts off
+again leaves the **Alert** entity in Home Assistant.
 
 ## Simulator
 
@@ -1699,6 +1766,7 @@ baristaos/
 ├── scale.py                       # Bluetooth scale: settings, connection
 ├── scale_protocols.py             # What each scale sends and expects
 ├── water_tank.py                  # Tank counter (persisted across reboots)
+├── alerts.py                      # Machine ready and tank low alerts
 ├── mqtt.py                        # Optional MQTT publisher and its settings
 ├── web/
 │   ├── status_server.py           # Flask status API + dashboard server

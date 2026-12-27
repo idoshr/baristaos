@@ -15,6 +15,11 @@ Topics, all retained, under the topic prefix (``baristaos`` by default)::
     <prefix>/<object>/state        the entity's value, "None" when unknown
     <prefix>/<object>/attributes   JSON
     homeassistant/sensor/baristaos/<object>/config    discovery, JSON
+
+With an alert turned on (``alerts.py``), also one event entity::
+
+    <prefix>/alert                                    JSON, not retained
+    homeassistant/event/baristaos/alert/config        discovery, JSON
 """
 
 import hashlib
@@ -28,8 +33,9 @@ import threading
 import weakref
 from dataclasses import asdict, dataclass, field
 from time import monotonic
-from typing import Any, Callable, Dict, NamedTuple, Optional
+from typing import Any, Callable, Dict, NamedTuple, Optional, Tuple
 
+from baristaos.alerts import Alert, PendingAlerts
 from baristaos.state_home import expand_state_path
 from baristaos.visualizer import make_private, redact, remove_private, write_private
 
@@ -397,6 +403,10 @@ def availability_topic(prefix: str) -> str:
     return f"{prefix}/availability"
 
 
+def alert_topic(prefix: str) -> str:
+    return f"{prefix}/alert"
+
+
 def software_version() -> Optional[str]:
     from importlib.metadata import PackageNotFoundError, version
 
@@ -406,8 +416,16 @@ def software_version() -> Optional[str]:
         return None
 
 
-def discovery_messages(prefix: str, sw_version: Optional[str] = None) -> Dict[str, str]:
-    """Topic -> payload that makes Home Assistant create every entity."""
+def discovery_messages(
+    prefix: str,
+    sw_version: Optional[str] = None,
+    alert_kinds: Tuple[str, ...] = (),
+) -> Dict[str, str]:
+    """Topic -> payload that makes Home Assistant create every entity.
+
+    ``alert_kinds`` are the alerts turned on. With none there is no entity
+    for them.
+    """
     device: Dict[str, Any] = {
         "identifiers": ["baristaos"],
         "name": "BaristaOS",
@@ -415,6 +433,17 @@ def discovery_messages(prefix: str, sw_version: Optional[str] = None) -> Dict[st
     }
     if sw_version:
         device["sw_version"] = sw_version
+    common = {
+        "availability": [
+            {
+                "topic": availability_topic(prefix),
+                "payload_available": ONLINE,
+                "payload_not_available": OFFLINE,
+            }
+        ],
+        "device": device,
+        "origin": {"name": "BaristaOS"},
+    }
     messages = {}
     for key, entity in ENTITIES.items():
         messages[f"{DISCOVERY_PREFIX}/sensor/baristaos/{key}/config"] = json.dumps(
@@ -423,16 +452,19 @@ def discovery_messages(prefix: str, sw_version: Optional[str] = None) -> Dict[st
                 "unique_id": f"baristaos_{key}",
                 "state_topic": f"{prefix}/{key}/state",
                 "json_attributes_topic": f"{prefix}/{key}/attributes",
-                "availability": [
-                    {
-                        "topic": availability_topic(prefix),
-                        "payload_available": ONLINE,
-                        "payload_not_available": OFFLINE,
-                    }
-                ],
-                "device": device,
-                "origin": {"name": "BaristaOS"},
+                **common,
                 **entity.discovery,
+            }
+        )
+    if alert_kinds:
+        messages[f"{DISCOVERY_PREFIX}/event/baristaos/alert/config"] = json.dumps(
+            {
+                "name": "Alert",
+                "unique_id": "baristaos_alert",
+                "state_topic": alert_topic(prefix),
+                "event_types": list(alert_kinds),
+                "icon": "mdi:bell",
+                **common,
             }
         )
     return messages
@@ -539,6 +571,9 @@ class MqttPublisher:
         self._stop = threading.Event()
         self._thread: Optional[threading.Thread] = None
         self._logged: Dict[str, float] = {}
+        # The alerts turned on, for discovery. Set before ``start()``.
+        self.alert_kinds: Tuple[str, ...] = ()
+        self._alerts = PendingAlerts("MQTT")
         settings.on_change = self.reload
 
     def start(self) -> None:
@@ -552,6 +587,8 @@ class MqttPublisher:
             if not self._running:
                 return
             self._config = self.settings.config()
+            if self._config is None:
+                self._alerts.clear()
             self._generation += 1
             self._wake.set()
             if self._config is None or self._thread is not None:
@@ -580,6 +617,15 @@ class MqttPublisher:
             self._wake.set()
         if thread is not None:
             thread.join(timeout=2.0)
+
+    def alert(self, alert: Alert) -> None:
+        """Queue one alert. Nothing is kept while no broker is set up.
+
+        Called by the render loop, so without the lock: ``reload()`` holds
+        it while it reads the settings file.
+        """
+        if self._running and self._config is not None:
+            self._alerts.add(alert)
 
     def _current(self):
         with self._lock:
@@ -662,7 +708,8 @@ class MqttPublisher:
     def _publish_until_interrupted(self, client, config, generation, stop) -> None:
         sent: Dict[str, str] = {}
         prefix = config.topic_prefix
-        self._send(client, discovery_messages(prefix, software_version()), sent)
+        discovery = discovery_messages(prefix, software_version(), self.alert_kinds)
+        self._send(client, discovery, sent)
         while True:
             # Read first: a stop still sends the newest values once.
             last = self._interrupted(stop, generation)
@@ -674,6 +721,16 @@ class MqttPublisher:
             due = monotonic() + self._interval
             while monotonic() < due and not self._interrupted(stop, generation):
                 _check(client.loop(min(self.LOOP_SECONDS, self._interval)))
+            # After the wait, so Home Assistant has seen a new discovery.
+            self._send_alerts(client, prefix)
+
+    def _send_alerts(self, client, prefix: str) -> None:
+        """Send what is waiting. One that fails stays for the next connection."""
+        for alert in self._alerts.current():
+            payload = json.dumps({"event_type": alert.kind, **alert.body()})
+            # Not retained: a restarted Home Assistant must not see it again.
+            _check(client.publish(alert_topic(prefix), payload, qos=0, retain=False).rc)
+            self._alerts.done(alert)
 
     def _states(self, prefix: str) -> Dict[str, str]:
         """The current states. A snapshot that fails is logged and skipped."""

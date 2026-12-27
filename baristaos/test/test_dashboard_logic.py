@@ -263,7 +263,7 @@ class TestMaintenanceReminder:
     # What renderCare uses of the page. A kind with a block is due.
     PAGE = (
         "let memoryClock = 0; const CARE_KINDS = ['backflush', 'descale'];"
-        "const careAt = { backflush: 0, descale: 0 }, rows = {};"
+        "const careAt = { backflush: 0, descale: 0 }, rows = {}, shownCare = {};"
         "const document = { getElementById: id => rows[id] ||= { hidden: true } };"
         "const DashboardLogic = { careReminder: (kind, care) => care || null };"
         "const armCare = () => {}, setText = () => {};"
@@ -326,6 +326,144 @@ class TestMaintenanceReminder:
     def test_the_failure_toast_blames_the_right_thing(self):
         assert "Wi-Fi" in call("logic.careFailureToast(null)")
         assert "Wi-Fi" not in call("logic.careFailureToast(503)")
+
+
+class TestAlertBanners:
+    NOW = 1_800_000_000_000
+    HOT = {"state": "overpressure"}
+    LOW = {"low": True, "empty": False, "shots_left": 6}
+    EMPTY = {"low": True, "empty": True, "shots_left": 0}
+    DUE = {
+        kind: {"shots": 101, "ml": 0, "limit_shots": 100, "due": True}
+        for kind in ("backflush", "descale")
+    }
+
+    def _banners(self, **view):
+        view = {"live": True, "now": self.NOW, **view}
+        return call("logic.alertBanners(%s)" % json.dumps(view))
+
+    def _ids(self, **view):
+        return [banner["id"] for banner in self._banners(**view)]
+
+    def _page(self):
+        return (LOGIC.parent / "index.html").read_text(encoding="utf-8")
+
+    def test_the_most_severe_two_are_shown(self):
+        everything = {"machine": self.HOT, "tank": self.EMPTY, "maintenance": self.DUE}
+        assert self._ids(**everything) == ["overpressure", "tank-empty"]
+        assert self._ids(tank=self.LOW, maintenance=self.DUE) == [
+            "tank-low",
+            "care-backflush",
+        ]
+        assert self._ids(maintenance=self.DUE) == ["care-backflush", "care-descale"]
+
+    def test_nothing_to_say_is_no_banner(self):
+        assert self._ids() == []
+        fine = {"low": False, "empty": False, "shots_left": 40}
+        unset = {"low": None, "empty": None, "shots_left": None}
+        idle = {"backflush": {"due": False}}
+        assert self._ids(machine={"state": "ready"}, tank=fine, maintenance=idle) == []
+        assert self._ids(tank=unset) == []
+
+    def test_tank_low_follows_the_flag_not_the_percentage(self):
+        assert self._ids(tank={"low": False, "percent": 1, "shots_left": 1}) == []
+        banner = self._banners(tank={"low": True, "percent": 90, "shots_left": 6})[0]
+        assert (banner["id"], banner["detail"]) == ("tank-low", "About 6 shots left")
+
+    def test_under_one_shot_reads_empty_like_the_tank_card(self):
+        tank = {"low": True, "empty": False, "shots_left": 0}
+        assert self._ids(tank=tank) == ["tank-empty"]
+        # After a machine switch the shots are not known.
+        tank["shots_left"] = None
+        assert self._banners(tank=tank)[0]["detail"] == "Time to refill"
+
+    def test_overpressure_has_words_and_cannot_be_snoozed(self):
+        ids = ("overpressure", "tank-empty")
+        snoozed = {name: self.NOW + 1000 for name in ids}
+        high, empty = self._banners(machine=self.HOT, tank=self.EMPTY, snoozed=snoozed)
+        assert high["critical"] is True
+        assert high["title"] == "Pressure high"
+        assert high["icon"] == "warning"
+        assert (high["action"], high["snooze"]) == (None, False)
+        assert (empty["critical"], empty["snooze"]) == (False, False)
+        stale = self._banners(machine=self.HOT, live=False)[0]
+        assert stale["title"] == "Pressure was high"
+
+    def test_a_snoozed_banner_gives_its_place_to_the_next(self):
+        view = {"tank": self.LOW, "maintenance": self.DUE}
+        snoozed = {"tank-low": self.NOW + 1000}
+        assert self._ids(snoozed=snoozed, **view) == ["care-backflush", "care-descale"]
+        over = {"tank-low": self.NOW}
+        assert self._ids(snoozed=over, **view)[0] == "tank-low"
+
+    def test_stored_snoozes_are_read_with_care(self):
+        end = self.NOW + 1000
+
+        def read(text):
+            return call("logic.readSnoozes(%s, %d)" % (json.dumps(text), self.NOW))
+
+        assert read(json.dumps({"tank-low": end})) == {"tank-low": end}
+        # Over, not a time, or further off than a snooze lasts.
+        far = self.NOW + 9 * 60 * 60 * 1000
+        for value in (self.NOW, "soon", None, far):
+            assert read(json.dumps({"tank-low": value})) == {}
+        assert read(json.dumps({"overpressure": end})) == {}
+        for text in ("", "null", "[]", "7", "{"):
+            assert read(text) == {}
+
+    def test_a_snooze_ends_once_its_cause_is_gone(self):
+        def lift(tank, care):
+            snoozed = {"tank-low": 5, "care-descale": 6}
+            args = ", ".join(json.dumps(arg) for arg in (snoozed, tank, care))
+            return list(call(f"logic.liftSnoozes({args})"))
+
+        assert lift(None, None) == ["tank-low", "care-descale"]
+        assert lift({"low": None}, {}) == ["tank-low", "care-descale"]
+        assert lift({"low": False}, {}) == ["care-descale"]
+        assert lift(self.LOW, {"descale": {"due": False}}) == ["tank-low"]
+
+    def test_the_actions_ask_for_a_second_tap(self):
+        assert call('logic.alertAction("refill", false)') == {
+            "text": "I refilled it",
+            "name": "I refilled the tank",
+        }
+        for action in ("refill", "descale"):
+            armed = call(f'logic.alertAction("{action}", true)')
+            assert armed["text"] == "Tap to confirm"
+        run = self._page().split("async function runAlert", 1)[1].split("\n}\n")[0]
+        assert run.index("tankPostAllowed") < run.index("item.armed")
+        assert run.index("return;\n  }\n  armAlert") < run.index("saveCare(")
+
+    def test_the_banners_sit_between_the_header_and_the_state_card(self):
+        page = self._page()
+        critical = page.index('id="alerts-critical" role="alert"')
+        status = page.index('id="alerts-status" role="status"')
+        assert page.index("</header>") < critical < status
+        assert status < page.index('<div class="card state" id="state"')
+        # Read out by the banner only, not by the card or the state as well.
+        assert 'id="care-card" hidden' in page
+        pill = page.split("function applyPill(", 1)[1].split("\n}\n")[0]
+        assert "'aria-live', kind === 'alert'" in pill
+
+    def test_a_snooze_survives_a_reload_and_a_blocked_storage(self):
+        source = self._page().split("let snoozeText = '{}';", 1)[1]
+        source = source.split("function paintAlerts", 1)[0]
+        script = (
+            "const DashboardLogic = require(%s);" % json.dumps(str(LOGIC))
+            + "const SNOOZE_KEY = 'k', store = {}; let blocked = false;"
+            "const check = () => { if (blocked) throw new Error('blocked'); };"
+            "const localStorage = {"
+            " getItem: key => { check(); return store[key] || null; },"
+            " setItem: (key, text) => { check(); store[key] = text; } };"
+            "let snoozeText = '{}';" + source + "\n"
+            "const end = Date.now() + 60000;"
+            "saveSnoozes({ 'tank-low': end });"
+            "snoozeText = '{}'; const reloaded = loadSnoozes();"
+            "blocked = true; saveSnoozes({ 'care-descale': end });"
+            "process.stdout.write(JSON.stringify("
+            " [Object.keys(reloaded), Object.keys(loadSnoozes())]));"
+        )
+        assert run_node(script) == [["tank-low"], ["care-descale"]]
 
 
 class TestOfflineRules:

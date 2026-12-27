@@ -928,6 +928,9 @@ It shows:
   the average shot time and volume, and a CSV download of the shot history
 - **Water tank level**: how much of the 2 L tank is left, roughly how many
   shots that is, and an _I refilled the tank_ button to reset the count after a refill
+- **Alert banners** above the state card, for pressure that is too high, an
+  empty or low tank, and maintenance that is due (see
+  [Alert banners](#alert-banners))
 - **Maintenance reminders**, once you set a limit: "Time to backflush" or
   "Time to descale", with a **Done** button
   (see [Maintenance reminders](#maintenance-reminders))
@@ -960,6 +963,29 @@ failed reset explains why in a toast. To add your own badge,
 drop `logo.svg` into `baristaos/web/static/` and put an
 `<img src="/logo.svg">` in the header of
 [`index.html`](baristaos/web/static/index.html).
+
+### Alert banners
+
+What needs you is shown under the header, above the state card, so you see it
+without scrolling. At most two banners show at once, in this order:
+
+1. **Pressure high**: the machine state is `overpressure`. It has no buttons
+   and cannot be snoozed.
+2. **Water tank probably empty**: less than one shot is left. It cannot be
+   snoozed; confirm the refill to clear it.
+3. **Water tank low**: 15% or less is left, the same `low` flag as on the
+   tank card.
+4. **Time to backflush** or **Time to descale**, once the limit you set is
+   reached.
+
+**I refilled it** and **Done** do the same as the buttons on the cards, and
+ask for the same second tap. **Snooze** hides a banner for 8 hours in that
+browser, also after a reload, and lets the next one show. A snooze ends early
+once the tank is refilled or the maintenance is done. The cards further down
+still show a snoozed reminder.
+
+While the machine cannot be reached, the banners show the last reading, and
+the pressure banner says **Pressure was high**.
 
 ### Machine State
 

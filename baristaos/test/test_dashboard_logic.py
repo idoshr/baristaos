@@ -458,6 +458,25 @@ class TestAlertBanners:
         )
         assert run_node(script) == [["new", "next"], True]
 
+    def test_an_older_status_does_not_take_a_pressure_warning_down(self):
+        names = (
+            "applyMachineChrome renderScale paintHeatSoak renderBeans renderMeters "
+            "renderRecent renderToday renderTank renderCare paintAlerts renderRoom"
+        ).split()
+        script = (
+            "let machineState, renderedAt = 0, tankAt = 0, alertsLive, hasPayload;"
+            "const shown = [], document = { getElementById: () => ({}) };"
+            "const DashboardLogic = { sensorCardVisible: () => false };"
+            "const renderState = machine => shown.push(machine.state);"
+            + "".join(f"const {name} = () => {{}};" for name in names)
+            + _page_function(self._page(), "render")
+            + "const read = (state, at) => render({ machine: { state }, flow: [] }, at);"
+            "read('ready', 1); read('overpressure', 3); read('ready', 2);"
+            "read('ready', 4);"
+            "process.stdout.write(JSON.stringify(shown));"
+        )
+        assert run_node(script) == ["ready", "overpressure", "ready"]
+
     def test_the_actions_ask_for_a_second_tap(self):
         assert call('logic.alertAction("refill", false)') == {
             "text": "I refilled it",

@@ -4942,7 +4942,13 @@ function renderToday(machine) {
   document.getElementById('tagline').textContent = text;
 }
 
+// When the status on screen was read.
+let renderedAt = 0;
+
 function render(data, readAt) {
+  // A slow poll can answer after a newer refresh. Its old state must not take
+  // a pressure warning down.
+  if (readAt < renderedAt) return;
   machineState = data.machine;
   applyMachineChrome(data.machine_profile, data.globals);
   renderState(data.machine, data.pressure, data.shots && data.shots.recent);
@@ -4973,6 +4979,7 @@ function render(data, readAt) {
 
   hasPayload = true;
   document.getElementById('skeletons').hidden = true;
+  renderedAt = readAt;
 }
 
 let toastTimer = null;

@@ -52,7 +52,9 @@ _ENV = {
     "ready_min_bar": ("THRESHOLD_READY_MIN_BAR", 0.0, 20.0, False),
     "ready_max_bar": ("THRESHOLD_READY_MAX_BAR", 0.0, 20.0, False),
     "steam_drop_bar_per_s": ("THRESHOLD_STEAM_DROP_BAR_PER_S", 0.0, 20.0, False),
-    "dwell_seconds": ("THRESHOLD_DWELL_SECONDS", 0.0, 60.0, True),
+    # Every change of the new state starts the dwell again, and a shot is not
+    # saved until it ends: a long one could outlast the scale's weights.
+    "dwell_seconds": ("THRESHOLD_DWELL_SECONDS", 0.0, 10.0, True),
     "brew_head_bar": ("THRESHOLD_BREW_HEAD_BAR", 0.0, 20.0, False),
     "brew_flow_mls": ("THRESHOLD_BREW_FLOW_MLS", 0.0, 20.0, False),
     "flow_brew_debounce_seconds": ("THRESHOLD_BREW_FLOW_SECONDS", 0.0, 60.0, True),

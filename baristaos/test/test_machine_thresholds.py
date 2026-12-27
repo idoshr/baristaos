@@ -88,6 +88,7 @@ class TestThresholdsFromEnv(unittest.TestCase):
             ("THRESHOLD_BREW_PULSES", "2.5"),
             ("THRESHOLD_BREW_PULSES", "0"),
             ("THRESHOLD_DWELL_SECONDS", "-0.1"),
+            ("THRESHOLD_DWELL_SECONDS", "10.1"),
             ("THRESHOLD_BREW_PULSE_SECONDS", "10.1"),
             ("THRESHOLD_SHOT_MERGE_SECONDS", "61"),
         ):

@@ -570,7 +570,7 @@ default. See [Machine State](#machine-state) for how they work together.
 | `THRESHOLD_READY_MIN_BAR` | `0.8` | Bottom of the ready band. Below it is heating, and no shot can start |
 | `THRESHOLD_READY_MAX_BAR` | `1.6` | Top of the ready band. Above it is `overpressure` |
 | `THRESHOLD_STEAM_DROP_BAR_PER_S` | `0.02` | How fast the boiler pressure falls, in bar per second, while steaming |
-| `THRESHOLD_DWELL_SECONDS` | `0.8` | How long a new state must hold before it shows. A shot shows at once |
+| `THRESHOLD_DWELL_SECONDS` | `0.8` | How long a new state must hold before it shows, up to 10. A shot shows at once |
 | `THRESHOLD_BREW_HEAD_BAR` | `2` | Head pressure a shot needs, to start and to be saved |
 | `THRESHOLD_BREW_FLOW_MLS` | `0.3` | Flow, in ml/s, that counts as water moving |
 | `THRESHOLD_BREW_FLOW_SECONDS` | `1` | How long that flow must last to start a shot, when no flow meter passes its pulses |

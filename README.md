@@ -1022,9 +1022,10 @@ It shows:
 - **Today's shots** in the header, so a glance answers how many shots the
   machine has seen today (restored from the shot log after a restart, and
   reset at local midnight)
-- **Head pressure** and **Boiler pressure** on manometer dials, in bar,
-  scaled to the working range with the target band marked and an
-  over-pressure zone in red
+- **Head pressure** and **Boiler pressure** on linear meters, in bar. A
+  bracket above the head meter marks the 8 to 10 bar target, and only the
+  part of a reading above 10 bar turns red. The boiler meter has no
+  target; the state card and a banner say when its pressure is high
 - **Recent shots** as a strip. A filled dot is on target, an open left
   chevron is short, and a filled right chevron is long — the legend under
   the strip uses the same shapes. A tap selects the nearest shot, even
@@ -1048,8 +1049,9 @@ It shows:
 - **Maintenance reminders**, once you set a limit: "Time to backflush" or
   "Time to descale", with a **Done** button
   (see [Maintenance reminders](#maintenance-reminders))
-- **Water used in the last 2 minutes**, in millilitres, with a per-3-second
-  bar chart and the live flow rate in ml/s
+- **Water used in the last 2 minutes**, in millilitres, with a bar chart
+  scaled from 0 to the highest 3-second flow rate in ml/s. A shot's bars
+  are filled; a flush or other water is hollow
 - Any other sensor (e.g. DHT22) as a plain row
 
 The page is styled as a quiet pastel bar readout on a near-white ground:
@@ -1058,12 +1060,11 @@ with a dark scheme that follows the system setting. Text clears
 4.5:1 and the small marks (dots, ticks, graph lines) clear 3:1 on
 both schemes. Labels are at least 11 px, and anything carrying a
 number is at least 12 px. A stronger theme follows
-`prefers-contrast: more`. The dial's over-band stays hidden until
-the reading nears that band, so a resting head at 0 bar does not
-look like a warning. Before the first
+`prefers-contrast: more`. The outline of an empty meter clears 3:1 too,
+and a reading inside the target never shows a warning colour. Before the first
 `/api/status` response the header and the state card read
 **Connecting…** (no green lamp), skeleton placeholders stand in for the
-dials and the flow and tank cards, and the footer says **never
+meters and the flow and tank cards, and the footer says **never
 connected**. No number is shown until a payload arrives.
 
 If three polls in a row fail, a banner says the machine can't be
@@ -1729,7 +1730,8 @@ The page polls `GET /api/status` once per second:
   "pressure": [{"name": "Head", "bar": 9.1, "max_bar": 20.0}],
   "flow": [{"name": "Brew", "recent_ml": 36.0, "total_ml": 128.4,
             "flow_rate_lpm": 0.108, "flow_rate_mls": 1.8, "sample_hz": 200.0,
-            "window_seconds": 120.0, "chart": [0.0, 1.2]}],
+            "window_seconds": 120.0, "chart": [0.0, 1.2],
+            "chart_shot_ml": [0.0, 1.2]}],
   "machine": {"state": "heating", "label": "Heating", "severity": "warn",
               "since_seconds": 12.4, "boiler_rate": 0.0,
               "shot": null,
@@ -1754,6 +1756,11 @@ The page polls `GET /api/status` once per second:
   "uptime": 412.3
 }
 ```
+
+`chart` is the millilitres in each 3 seconds of the last 2 minutes, oldest
+first, and `chart_shot_ml` is how much of each a shot used. The rest is a
+flush or other water. It includes the first water, before the group is up to
+pressure, so it can add up to a little more than the saved shot's `ml`.
 
 `heat_soak` is left out when the timer is off, or while the machine is
 `off` or `unknown`. `maintenance` lists only the kinds with a limit, and is

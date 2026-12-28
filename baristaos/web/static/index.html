@@ -1326,8 +1326,9 @@
     #hero-curve .guide { stroke-width: 1.25; }
   }
 
-  /* One card, two linear meters. Head is 0–12 bar and turns accent
-     inside 8–10. Boiler is 0–2 bar and stays ink. */
+  /* One card, two linear meters. Head is 0–12 bar with its 8–10 target
+     marked. Boiler is 0–2 bar. The fill is ink. Only the part above the
+     target is the alert colour. */
   .meters {
     display: grid;
     grid-template-columns: 1fr 1fr;
@@ -1360,11 +1361,15 @@
     letter-spacing: 0;
   }
 
+  /* The page colour on a card is about 1.1:1, so the outline is what
+     shows the empty track. */
   .meter {
     position: relative;
-    height: 6px;
-    margin-top: 8px;
-    border-radius: 3px;
+    box-sizing: border-box;
+    height: 8px;
+    margin-top: 12px;
+    border: 1px solid var(--mute);
+    border-radius: 4px;
     background: var(--bg);
   }
 
@@ -1377,7 +1382,23 @@
     background: var(--ink);
   }
 
-  .meter i.hot { background: var(--acc, var(--crema-ink)); }
+  /* 10.1 bar is about 1px over on a phone, so it gets a visible minimum.
+     The bracket marks the top of the target without relying on the colour. */
+  .meter i.over {
+    min-width: 3px;
+    border-radius: 0 3px 3px 0;
+    background: var(--alert);
+  }
+
+  /* The target, as a bracket above the track so the fill never covers it. */
+  .meter .target {
+    position: absolute;
+    top: -8px;
+    box-sizing: border-box;
+    height: 5px;
+    border: 1.5px solid var(--ink);
+    border-bottom: 0;
+  }
 
   .meter-scale {
     display: flex;
@@ -1398,7 +1419,7 @@
     .meters { gap: 12px; }
     .meter-label { line-height: 1.15; }
     .meter-num { margin-top: 2px; font-size: 34px; line-height: 1.05; }
-    .meter { margin-top: 6px; }
+    .meter { margin-top: 10px; }
     .meter-scale { margin-top: 4px; }
   }
 
@@ -1677,8 +1698,43 @@
     max-width: 10px;
     border-radius: 0;
   }
-  #flow-card .bar.on,
-  #flow-card .bar.now { background: var(--ink); }
+  #flow-card .bar.of-shot { min-height: 2px; background: var(--ink); }
+  /* A flush or other water is hollow, so the shape tells it from a shot. */
+  #flow-card .bar.of-other {
+    box-sizing: border-box;
+    background: transparent;
+    border: 1.5px solid var(--mute);
+  }
+  /* The scale sits beside the bars, and the time axis lines up with them. */
+  .flow-plot {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    column-gap: 8px;
+    margin-top: 16px;
+  }
+  #flow-card .flow-plot .chart { grid-column: 2; margin-top: 0; }
+  .flow-plot .axis { grid-column: 2; }
+  .flow-scale {
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    font-size: 12px;
+    font-weight: 500;
+    line-height: 1;
+    text-align: right;
+    white-space: nowrap;
+    color: var(--mute);
+    font-variant-numeric: tabular-nums;
+  }
+  .flow-key {
+    display: flex;
+    gap: 14px;
+    margin-top: 8px;
+    font-size: 12px;
+    color: var(--mute);
+  }
+  .flow-key span { display: inline-flex; align-items: center; gap: 6px; }
+  #flow-card .flow-key .bar { flex: none; width: 8px; height: 10px; }
   #flow-card .peak {
     font-size: 12px;
     font-weight: 500;
@@ -1691,7 +1747,8 @@
     font-variant-numeric: tabular-nums;
   }
   @media (min-width: 1000px) {
-    #flow-card .chart { flex: 1 1 auto; height: auto; min-height: 72px; }
+    .flow-plot { flex: 1 1 auto; grid-template-rows: minmax(72px, 1fr) auto; }
+    #flow-card .chart { height: auto; min-height: 72px; }
   }
 
   .chart.empty { height: 22px; }
@@ -1704,9 +1761,6 @@
     background: var(--bg);
     transition: height .25s ease, background .25s ease;
   }
-
-  .bar.on { background: var(--ink); }
-  .bar.now { background: var(--ink); }
 
   .axis {
     display: flex;
@@ -2690,11 +2744,15 @@
   <div class="card" id="flow-card" hidden>
     <div class="card-head">
       <span class="title" id="flow-title">Water used, last 2 min</span>
-      <span class="peak" id="flow-peak-line"><span id="flow-peak-label">3 s peak</span> <b id="flow-peak">0.0 ml/s</b></span>
+      <span class="peak" id="flow-peak-line"><span id="flow-peak-label">Peak (3 s)</span> <b id="flow-peak">0.0 ml/s</b></span>
     </div>
     <div class="figure"><b id="flow-recent">0</b><span>ml</span></div>
-    <div class="chart" id="flow-chart" aria-hidden="true"></div>
-    <div class="axis"><span id="flow-axis-start">-2:00</span><span id="flow-axis-mid">−1:00</span><span>now</span></div>
+    <div class="flow-plot">
+      <div class="flow-scale" id="flow-scale" aria-hidden="true"><span id="flow-scale-max"></span><span>0</span></div>
+      <div class="chart" id="flow-chart" aria-hidden="true"></div>
+      <div class="axis"><span id="flow-axis-start">-2:00</span><span id="flow-axis-mid">−1:00</span><span>now</span></div>
+    </div>
+    <div class="flow-key" id="flow-key" aria-hidden="true" hidden><span><i class="bar of-shot"></i>Shot</span><span><i class="bar of-other"></i>Flush or other water</span></div>
   </div>
   </div>
 
@@ -3225,8 +3283,8 @@ if ('IntersectionObserver' in window) {
 }
 
 // ---- pressure meters -----------------------------------------------------
-// One card. Head is a fixed 0–12 bar track (accent inside 8–10). Boiler
-// is a fixed 0–2 bar track in ink. The dials are gone.
+// One card. Head is a fixed 0–12 bar track with 8–10 marked above it.
+// Boiler is a fixed 0–2 bar track. The dials are gone.
 
 function renderMeters(pressure) {
   const host = document.getElementById('rings');
@@ -3248,12 +3306,19 @@ function renderMeters(pressure) {
     const fault = DashboardLogic.readingFaulted(sensor, 'bar');
     const reading = fault ? '—' : DashboardLogic.formatReading(sensor.bar, 1);
     const fraction = fault ? 0 : DashboardLogic.meterFraction(sensor.bar, spec.max);
-    const hot = !fault && DashboardLogic.meterHot(sensor.bar, spec.band);
+    // Just after an update the cached dashboard_logic.js can be the previous
+    // one, without meterMarks: no marks then, rather than no status.
+    const marks = typeof DashboardLogic.meterMarks === 'function'
+      ? DashboardLogic.meterMarks(fault ? null : sensor.bar, spec)
+      : { band: null, over: null, note: '' };
+    const place = (part) => `left:${part.left.toFixed(1)}%;width:${part.width.toFixed(1)}%`;
     const label = escapeHtml(spec.label);
     return `<div>
       <div class="meter-label">${label}</div>
       <div class="meter-num"><b>${reading}</b><small>bar</small></div>
-      <div class="meter" role="img" aria-label="${label} ${reading} bar"><i class="${hot ? 'hot' : ''}" style="width:${(fraction * 100).toFixed(1)}%"></i></div>
+      <div class="meter" role="img" aria-label="${label} ${reading} bar${marks.note ? `, ${marks.note}` : ''}"><i style="width:${(fraction * 100).toFixed(1)}%"></i>${
+        marks.over ? `<i class="over" style="${place(marks.over)}"></i>` : ''}${
+        marks.band ? `<span class="target" style="${place(marks.band)}"></span>` : ''}</div>
       <div class="meter-scale"><span>0</span><span>${spec.max} bar</span></div>
     </div>`;
   }).join('')}</div>`;
@@ -4886,7 +4951,7 @@ function renderFlow(sensor) {
   const minutes = Math.round(sensor.window_seconds / 60);
   document.getElementById('flow-title').textContent = `Water used, last ${minutes} min`;
   document.getElementById('flow-peak-label').textContent =
-    `${Math.round(sensor.window_seconds / sensor.chart.length)} s peak`;
+    `Peak (${Math.round(sensor.window_seconds / sensor.chart.length)} s)`;
   document.getElementById('flow-recent').textContent =
     DashboardLogic.formatReading(sensor.recent_ml, 0);
   document.getElementById('flow-axis-start').textContent = `-${minutes}:00`;
@@ -4899,15 +4964,42 @@ function renderFlow(sensor) {
   document.getElementById('flow-peak').textContent =
     `${(peak / bucketSeconds).toFixed(1)} ml/s`;
 
+  const wet = sensor.chart.some(ml => ml > 0);
+  // Just after an update, the cached dashboard_logic.js can still lack
+  // flowSeries, or the service not yet restarted can leave out chart_shot_ml.
+  // Draw plain bars then, with no key.
+  const canSort = typeof DashboardLogic.flowSeries === 'function'
+    && Array.isArray(sensor.chart_shot_ml)
+    && sensor.chart_shot_ml.length === sensor.chart.length;
   const chartEl = document.getElementById('flow-chart');
-  chartEl.classList.toggle('empty', !sensor.chart.some(ml => ml > 0));
-  const grouped = DashboardLogic.flowBars(sensor.chart, chartEl.clientWidth || 300);
-  const groupedPeak = Math.max(...grouped, 0.001);
-  const groupedLast = grouped.reduce((acc, ml, i) => (ml > 0 ? i : acc), -1);
+  chartEl.classList.toggle('empty', !wet);
+  // No water, no scale: there is nothing to measure on it.
+  document.getElementById('flow-scale').hidden = !wet;
+  document.getElementById('flow-key').hidden = !wet || !canSort;
+  document.getElementById('flow-scale-max').textContent =
+    `${(peak / bucketSeconds).toFixed(1)} ml/s`;
+  const width = chartEl.clientWidth || 300;
+  let bars = [];
+  if (canSort) {
+    bars = DashboardLogic.flowSeries(
+      sensor.chart, sensor.chart_shot_ml, width, sensor.window_seconds
+    ).bars;
+  } else {
+    // Grouped as flowSeries does: 9 px bars with 4 px gaps, each an average.
+    const n = sensor.chart.length;
+    const count = Math.min(n, Math.max(1, Math.floor((width + 4) / 13)));
+    for (let i = 0; i < count; i++) {
+      const group = sensor.chart.slice(
+        Math.floor((i * n) / count), Math.floor(((i + 1) * n) / count)
+      );
+      const ml = group.reduce((sum, value) => sum + value, 0) / group.length;
+      bars.push({ height: ml / peak, kind: ml > 0 ? 'shot' : '' });
+    }
+  }
 
-  if (chartBars.length !== grouped.length) {
+  if (chartBars.length !== bars.length) {
     chartEl.innerHTML = '';
-    chartBars = grouped.map(() => {
+    chartBars = bars.map(() => {
       const bar = document.createElement('div');
       bar.className = 'bar';
       chartEl.appendChild(bar);
@@ -4915,12 +5007,11 @@ function renderFlow(sensor) {
     });
   }
 
-  grouped.forEach((ml, i) => {
+  bars.forEach(({ height, kind }, i) => {
     const bar = chartBars[i];
-    bar.style.height = `${ml > 0 ? Math.max(12, Math.round((ml / groupedPeak) * 100)) : 8}%`;
-    bar.className = ml > 0
-      ? `bar on${i === groupedLast ? ' now' : ''}`
-      : 'bar';
+    // To scale. CSS keeps a trickle visible at 2px; a dry one is a 2px line.
+    bar.style.height = kind ? `${(height * 100).toFixed(1)}%` : '2px';
+    bar.className = kind ? `bar of-${kind}` : 'bar';
   });
 }
 

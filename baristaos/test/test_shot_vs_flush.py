@@ -93,6 +93,61 @@ class TestShotVersusFlush(unittest.TestCase):
                     self.assertGreater(shot["seconds"], 20.0)
                     self.assertGreater(shot["ml"], 40.0)
 
+    def test_shot_spans_hold_the_shots_and_not_the_flushes(self):
+        self.play([(3, 2.5, 8.0)])  # brews at the group, then reads as a flush
+        self.assertEqual(self.classifier.shot_spans(), [])
+        started = self.clock.now
+        self.play([(27, 9.0, 1.4)])
+        ((start, end),) = self.classifier.shot_spans()
+        # settle() vents for 3 s before the water, and again after it.
+        self.assertAlmostEqual(start, started + 4.0, delta=0.6)
+        self.assertGreaterEqual(end, started + 30.0)
+        self.assertLess(end, self.clock.now)
+
+    def test_every_shot_inside_the_chart_window_keeps_its_span(self):
+        StatusServer(
+            port=0,
+            classifier=self.classifier,
+            tank=self.tank,
+            shot_history=self.history,
+        )
+        started = self.clock.now
+        total = 0.0
+
+        def pours(count):
+            nonlocal total
+            for _ in range(count):
+                for _ in range(6):
+                    total += 2.0
+                    self.clock.advance(1.0)
+                    self.classifier.update(9.0, 1.2, flow_mls=2.0, total_ml=total)
+                self.settle(0.0, total, seconds=2.0)
+
+        pours(13)
+        self.assertLess(self.clock.now - started, StatusServer.WINDOW_SECONDS)
+        self.assertEqual(self.classifier.snapshot()["today"]["shots"], 13)
+        self.assertEqual(len(self.classifier.shot_spans()), 13)
+        # Older ones go once their water has left the chart.
+        pours(13)
+        spans = self.classifier.shot_spans()
+        self.assertLess(len(spans), 20)
+        self.assertLessEqual(
+            spans[1][0], self.clock.now - StatusServer.WINDOW_SECONDS + 16
+        )
+
+    def test_an_open_pull_is_a_shot_until_it_ends_as_a_flush(self):
+        self.settle(0.0, 0.0)
+        for total in (8.0, 16.0, 24.0):
+            self.clock.advance(1.0)
+            self.classifier.update(2.5, 1.2, flow_mls=8.0, total_ml=total)
+        self.assertEqual(self.classifier.state, "brewing")
+        self.assertEqual(len(self.classifier.shot_spans()), 1)
+        # The head stays charged, so the pull is held open for the merge
+        # window. It is already known to be a flush.
+        self.settle(2.5, 24.0)
+        self.assertTrue(self.classifier.shot_is_open)
+        self.assertEqual(self.classifier.shot_spans(), [])
+
     def test_readme_state_table_matches_the_classifier(self):
         readme = (Path(__file__).resolve().parents[2] / "README.md").read_text()
         self.assertNotIn("Flow ≥ 0.3 ml/s **or** head ≥ 2 bar", readme)

@@ -395,6 +395,27 @@ class TestPulseGatedShots(unittest.TestCase):
             self.assertAlmostEqual(shot["ml"], 34.0, places=1)
             self.assertAlmostEqual(shot["seconds"], 19.9, places=1)
 
+    def test_a_shot_span_starts_after_the_flush_before_it(self):
+        # The flush leaves no span of its own, and the shot opens within the
+        # gate window of its last pulse.
+        for _ in range(30):
+            self.tick(0.0, 1.2)
+        for _ in range(30):
+            self.tick(2.5, 1.2, pulses=1)
+        flushed = self.clock.now
+        for _ in range(7):
+            self.tick(0.2, 1.2)
+        poured = self.clock.now
+        for _ in range(200):
+            self.tick(9.0, 1.2, pulses=1)
+        for _ in range(40):
+            self.tick(0.0, 1.2)
+        self.assertEqual(len(self.classifier.snapshot()["history"]), 1)
+        ((start, _end),) = self.classifier.shot_spans()
+        self.assertGreater(start, flushed)
+        # Its own first water stays in.
+        self.assertLessEqual(start, poured + 0.1)
+
     def test_a_closed_pulls_last_pulses_do_not_open_the_next(self):
         for _ in range(30):
             self.tick(0.0, 1.2)

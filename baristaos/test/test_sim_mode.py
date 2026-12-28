@@ -3,7 +3,7 @@
 import unittest
 from pathlib import Path
 
-from baristaos.sim.machine import Segment, SimulatedMachine
+from baristaos.sim.machine import Segment, SimulatedMachine, reference_program
 from baristaos.sim.session import build_sim_app, collapsed, drive, virtual_clock
 from baristaos.test.test_python_support import _run_python
 
@@ -120,6 +120,26 @@ print("sim-ok")
         self.assertGreater(app.display.frames, 0)
         self.assertIn("Environment", payload["other"][0]["name"])
         self.assertTrue(payload["other"][0]["health"]["ok"])
+
+    def test_the_water_chart_tells_the_flush_from_the_shots(self):
+        machine = SimulatedMachine(seed=59, segments=reference_program(), loop=False)
+        flush = next(seg for seg in machine.segments if seg.kind == "flush")
+        with virtual_clock() as clock:
+            app = build_sim_app(machine=machine, sample_interval=None)
+            drive(app, clock, machine.duration)
+            entry = app.web_server.status_payload()["flow"][0]
+        opened = clock.now - entry["window_seconds"]
+        wet = 0
+        for index, (ml, shot) in enumerate(zip(entry["chart"], entry["chart_shot_ml"])):
+            if not ml:
+                self.assertEqual(shot, 0.0)
+                continue
+            wet += 1
+            # Every shot bucket is all shot, including the first water before
+            # the group is up to pressure. The flush has none.
+            in_flush = opened + (index + 1) * 3.0 > flush.start
+            self.assertEqual(shot, 0.0 if in_flush else ml, index)
+        self.assertGreater(wet, 25)
 
     def test_sim_flag_does_not_construct_real_drivers(self):
         """``python main.py --sim`` must not touch a DHT or ADC driver.

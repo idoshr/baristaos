@@ -1535,6 +1535,32 @@ class TestSensorLayout:
         room = _page_function(self.page, "renderRoom")
         assert "classList.toggle('no-signal', lost)" in room
 
+    def test_a_lost_flow_sensor_shows_dashes_until_it_is_back(self):
+        names = (
+            "applyMachineChrome renderState renderScale paintHeatSoak renderBeans "
+            "renderMeters renderSensorGaps renderRecent renderToday renderCare "
+            "paintAlerts renderRoom"
+        ).split()
+        script = (
+            "let machineState, renderedAt = 0, tankAt = 0, alertsLive, hasPayload;"
+            "let renderedStatus; const els = {}, shown = [];"
+            "const document = { getElementById: id => els[id] || (els[id] ="
+            " { classList: { toggle: (c, on) => { els[id].lost = on; } } }) };"
+            "const DashboardLogic = require(%s);" % json.dumps(str(LOGIC))
+            + "const renderFlow = () => { for (const id of"
+            " ['flow-title', 'flow-recent', 'flow-peak'])"
+            " document.getElementById(id).textContent = 'live'; };"
+            + "".join(f"const {name} = () => {{}};" for name in names)
+            + _page_function(self.page, "render")
+            + "[1, null, 2].forEach((rate, i) => {"
+            " render({ machine: {}, flow: [{ flow_rate_mls: rate }] }, i + 1);"
+            " shown.push([els['flow-card'].lost, els['flow-recent'].textContent,"
+            " els['flow-peak'].textContent]); });"
+            "process.stdout.write(JSON.stringify(shown));"
+        )
+        live = [False, "live", "live"]
+        assert run_node(script) == [live, [True, "—", "— ml/s"], live]
+
     def test_the_bands_come_from_the_service(self):
         guides = call(
             "logic.meterGuides({head_target_low_bar: 5, head_target_high_bar: 12},"

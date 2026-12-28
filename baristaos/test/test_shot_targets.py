@@ -182,6 +182,16 @@ class TestExpectedSensors(unittest.TestCase):
         self.assertEqual((status["pressure"], status["flow"]), ([], []))
         self.assertEqual(status["machine"]["state"], "unknown")
 
+    def test_with_no_sensor_and_a_taken_port_it_stops_for_a_retry(self):
+        server = StatusServer(
+            tank=WaterTank(state_path=None),
+            shot_history=ShotHistory(state_path=None),
+        )
+        # Werkzeug ends the listener's thread when it cannot bind.
+        with mock.patch.object(server.app, "run"):
+            with self.assertRaisesRegex(RuntimeError, "could not listen"):
+                BaristaOS(web_server=server, render_interval=0.01).run(max_seconds=10)
+
     def test_a_temperature_only_sensor_has_no_humidity(self):
         probe = SimpleNamespace(
             name="Boiler temperature", temperature=93.26, message=""

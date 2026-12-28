@@ -1299,6 +1299,11 @@ class StatusServer:
             shot_ml[i] = round(liters * 1000, 2)
         return shot_ml
 
+    @property
+    def listener_ended(self) -> bool:
+        """True once a started HTTP server is gone, as when its port is taken."""
+        return self._thread is not None and not self._thread.is_alive()
+
     def start(self) -> None:
         """Start the HTTP server on a background daemon thread."""
         if self._thread is not None:

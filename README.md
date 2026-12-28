@@ -1114,9 +1114,10 @@ The guides come from the configuration, and a restart applies a change:
 | Dose in the shot form, until you save one | `DEFAULT_DOSE_G` |
 
 A bad value is logged once at startup and the default is used. If either end
-of a band is bad, or the low end is not below the high end, the whole band
-goes back to its default. The head target only marks the meter: it does not
-change what counts as a shot.
+of the head target or the shot time window is bad, or the low end is not below
+the high end, both ends go back to their defaults. For the boiler's band, see
+[Machine state thresholds](#machine-state-thresholds). The head target only
+marks the meter: it does not change what counts as a shot.
 
 ### Alert banners
 

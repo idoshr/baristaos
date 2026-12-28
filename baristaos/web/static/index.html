@@ -1382,10 +1382,10 @@
     background: var(--ink);
   }
 
-  /* The notch marks the top of the target without relying on the colour. */
+  /* 10.1 bar is about 1px over on a phone, so it gets a visible minimum.
+     The bracket marks the top of the target without relying on the colour. */
   .meter i.over {
-    box-sizing: border-box;
-    border-left: 2px solid var(--bg);
+    min-width: 3px;
     border-radius: 0 3px 3px 0;
     background: var(--alert);
   }

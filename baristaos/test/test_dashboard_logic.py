@@ -1420,6 +1420,13 @@ class TestMeters:
         # Past the end of the scale it stops at the end.
         assert "left:83.3%;width:16.7%" in self._meters(14, 1.2)
 
+    def test_a_reading_just_over_the_target_still_shows_the_warning_colour(self):
+        assert 'class="over"' in self._meters(10.1, 1.2)
+        # That is about 1px on a phone, so nothing may cover it.
+        over = _css_rule(self.page, ".meter i.over")
+        assert "min-width: 3px" in over
+        assert "border-left" not in over
+
     def test_the_target_sits_outside_the_track(self):
         target = _css_rule(self.page, ".meter .target")
         top = float(re.search(r"top: -(\d+)px", target).group(1))

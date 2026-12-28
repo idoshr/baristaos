@@ -1539,6 +1539,16 @@ class TestSensorLayout:
         room = _page_function(self.page, "renderRoom")
         assert "classList.toggle('no-signal', lost)" in room
 
+    def test_the_sensor_cards_do_not_squeeze_the_water_card(self):
+        # On a wide screen the column scrolls instead. A squeezed card had its
+        # outline drawn through the chart's key.
+        wide = self.page[self.page.find("@media (min-width: 1000px)") :]
+        assert "#desk-meters { overflow-y: auto; }" in wide
+        assert "#sensor-gaps { flex: 0 0 auto; }" in wide
+        water = _css_rule(wide, "#flow-card")
+        assert "flex: 1 0 auto" in water
+        assert "min-height: 0" not in water
+
     def test_a_lost_flow_sensor_shows_dashes_until_it_is_back(self):
         names = (
             "applyMachineChrome renderState renderScale paintHeatSoak renderBeans "

@@ -3261,6 +3261,7 @@ SHEET_FUNCTIONS = (
     "showShot",
     "retryShot",
     "cancelShotForm",
+    "toggleReference",
 )
 
 SHEET_HARNESS = r"""
@@ -3749,6 +3750,86 @@ process.stdout.write(JSON.stringify([close(500), close(0)]));
             """
         )
         assert out["closedOver"] == ["6", ""]
+
+    def test_one_reading_alone_is_drawn_as_a_visible_dot(self):
+        ref = [{"t": 0, "head_bar": 8, "flow_mls": 1}]
+        script = (
+            _page_function(self.page, "chartMarkup")
+            + "const logic = require(%s);" % json.dumps(str(LOGIC))
+            + "const figure = logic.shotSheetChart(%s, {refSamples: %s});"
+            % (json.dumps(self.SAMPLES), json.dumps(ref))
+            + "process.stdout.write(JSON.stringify(chartMarkup(figure)"
+            '.match(/<path class="[^"]+/g).map(tag => tag.slice(13))));'
+        )
+        # Only the lines with a single reading: a dash has nothing to follow.
+        assert run_node(script) == [
+            "ref flow dot",
+            "ref dot",
+            "flow fill",
+            "flow line",
+            "boiler line",
+            "head line",
+        ]
+        rule = _css_rule(self.page, ".curve .line.dot")
+        assert "stroke-dasharray: none" in rule
+        assert "stroke-linecap: round" in rule
+        # As specific as the dotted boiler rule, so it has to come later.
+        dot = self.page.index("  .curve .ref.dot,\n  .curve .line.dot {")
+        assert dot > self.page.index("  .curve .boiler.line { stroke-width")
+
+    def test_a_late_reference_change_repaints_the_shot_stepped_to(self):
+        scenario = """
+  const five = summary({});
+  const six = summary({ id: 6 });
+  poll([six, five]);
+  serve = url => answer(full({ id: Number(url.split('/').pop()) }));
+  openShotScreen(5);
+  await settle();
+  let reply;
+  serve = () => new Promise(resolve => { reply = resolve; });
+  const change = toggleReference(five, false, {});
+  await settle();
+  serve = url => answer(full({ id: Number(url.split('/').pop()) }));
+  stepShot('next');
+  await settle();
+  writes.length = 0;
+  sheet.formOpen = /*FORM*/;
+  reply(answer({ beans: { kenya: 5 }, default: null, live_overlay: true }));
+  await change;
+  await settle();
+  out.selected = selectedShotId;
+  out.writes = writes;
+        """
+        out = run_sheet(scenario.replace("/*FORM*/", "false"))
+        assert out == {"selected": 6, "writes": ["painted 6 12"]}
+        # Details being edited there are left alone.
+        out = run_sheet(scenario.replace("/*FORM*/", "true"))
+        assert out == {"selected": 6, "writes": []}
+
+    def test_the_reload_button_keeps_the_focus_over_a_repaint(self):
+        script = (
+            _page_function(self.page, "paintShot")
+            + """
+let focused = null;
+const button = { focus() { focused = 'reload'; } };
+const title = {};
+const document = { activeElement: null, getElementById: () => title };
+const shotWhen = () => '';
+const sheetLogicReady = () => false;
+const shotPanel = () => ({ append() {}, querySelector: () => button });
+const emptyChart = () => ({});
+function bindShotShare() {}
+function syncShotActions() {}
+function paint(had) {
+  focused = null;
+  document.activeElement = { classList: { contains: () => false } };
+  paintShot({ contains: () => had, dataset: {}, replaceChildren() {}, append() {} }, {});
+  return focused;
+}
+process.stdout.write(JSON.stringify([paint(true), paint(false)]));
+"""
+        )
+        assert run_node(script) == ["reload", None]
 
     def test_an_older_cached_script_asks_for_a_reload(self):
         ready = _page_function(self.page, "sheetLogicReady")

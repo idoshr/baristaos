@@ -2117,7 +2117,8 @@
   const SCRUB_PAGE_S = 5;
 
   // Where a key moves the crosshair, or null for a key that does not. It
-  // always lands on another reading, also across a gap longer than a step.
+  // moves to another reading, also across a gap longer than a step, and stays
+  // on the first or last one when there is none beyond it.
   // With no crosshair yet, any of the keys starts it from the first reading.
   function shotScrubKey(samples, t, key) {
     const list = timedSamples(samples);

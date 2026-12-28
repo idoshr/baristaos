@@ -503,16 +503,37 @@
     return Math.max(0, Math.min(1, bar / max));
   }
 
+  // Unused here. Just after an update the previous index.html can still come
+  // from the cache with this script, and it fails without meterHot.
   function meterHot(bar, band) {
     if (!band || typeof bar !== "number" || !isFinite(bar)) return false;
     return bar >= band[0] && bar <= band[1];
   }
 
-  // The over-band arc is a warning mark. At 0 bar it is the loudest thing
-  // on an idle dial, so it stays hidden until the reading nears the band.
-  function showOverBand(bar, bandFrom) {
-    if (typeof bar !== "number" || typeof bandFrom !== "number") return false;
-    return bar >= bandFrom * 0.9;
+  // The over-band part is a warning mark, so it shows only above the top of
+  // the target band. Compared as the page prints it: a dial that says 10.0
+  // is not over 10.
+  function showOverBand(bar, bandTop) {
+    if (typeof bar !== "number" || !isFinite(bar)) return false;
+    if (typeof bandTop !== "number") return false;
+    return Number(bar.toFixed(1)) > bandTop;
+  }
+
+  // Where the target band sits, and the part of the reading above it, as
+  // left and width percentages of the track.
+  function meterMarks(bar, spec) {
+    const band = spec && spec.band;
+    if (!band) return { band: null, over: null, note: "" };
+    const span = function (from, to) {
+      const left = meterFraction(from, spec.max) * 100;
+      return { left: left, width: meterFraction(to, spec.max) * 100 - left };
+    };
+    const over = showOverBand(bar, band[1]);
+    return {
+      band: span(band[0], band[1]),
+      over: over ? span(band[1], bar) : null,
+      note: (over ? "above the target of " : "target ") + band[0] + " to " + band[1] + " bar",
+    };
   }
 
   // fast / on target / long. The shape is what remains when colour is
@@ -695,26 +716,52 @@
     ];
   }
 
-  // About 9 px bars with 4 px gaps. Extra samples are grouped so the
-  // row stays that wide instead of turning into hairlines.
+  // Unused here, for a cached index.html like meterHot: the millilitres in
+  // each bar.
   function flowBars(values, width) {
+    const n = (values || []).length;
+    return flowSeries(values, null, width, n).bars.map(function (bar, i, bars) {
+      const start = Math.floor((i * n) / bars.length);
+      return bar.rate * (Math.floor(((i + 1) * n) / bars.length) - start);
+    });
+  }
+
+  // About 9 px bars with 4 px gaps. Extra samples are grouped so the
+  // row stays that wide instead of turning into hairlines. Each bar is the
+  // average ml/s over the time it covers, because groups differ in size.
+  // height is against max, the 3 s peak. A bar is a shot when shots used at
+  // least half of its water; anything else is a flush or other water.
+  function flowSeries(values, shotMl, width, windowSeconds) {
     const series = values || [];
     const n = series.length;
-    if (!n) return [];
+    if (!n || !(windowSeconds > 0)) return { bars: [], max: 0 };
+    const seconds = windowSeconds / n;
     const gap = 4;
     const bar = 9;
     const room = typeof width === "number" && width > 0 ? width : bar;
     const fit = Math.max(1, Math.floor((room + gap) / (bar + gap)));
     const count = Math.min(n, fit);
-    const out = [];
+    const max = series.reduce(function (high, ml) {
+      return Math.max(high, Number(ml) || 0);
+    }, 0) / seconds;
+    const bars = [];
     for (let i = 0; i < count; i++) {
       const start = Math.floor((i * n) / count);
       const end = Math.floor(((i + 1) * n) / count);
       let sum = 0;
-      for (let j = start; j < end; j++) sum += Number(series[j]) || 0;
-      out.push(sum);
+      let shot = 0;
+      for (let j = start; j < end; j++) {
+        sum += Number(series[j]) || 0;
+        shot += Number(shotMl && shotMl[j]) || 0;
+      }
+      const rate = sum / ((end - start) * seconds);
+      bars.push({
+        rate: rate,
+        height: max > 0 ? rate / max : 0,
+        kind: !(sum > 0) ? "" : shot >= sum / 2 ? "shot" : "other",
+      });
     }
-    return out;
+    return { bars: bars, max: max };
   }
 
   function shotVerdict(seconds, windowLow, windowHigh) {
@@ -2688,10 +2735,11 @@
     glanceOn: glanceOn,
     noteShotWindow: noteShotWindow,
     clearShotWindow: clearShotWindow,
+    meterHot: meterHot,
     showOverBand: showOverBand,
+    meterMarks: meterMarks,
     meterSpec: meterSpec,
     meterFraction: meterFraction,
-    meterHot: meterHot,
     shotVerdict: shotVerdict,
     tankLead: tankLead,
     humidityLabel: humidityLabel,
@@ -2707,6 +2755,7 @@
     allShotsLink: allShotsLink,
     historyUpgradeNote: historyUpgradeNote,
     flowBars: flowBars,
+    flowSeries: flowSeries,
     staleTagText: staleTagText,
     offlineMessage: offlineMessage,
     isFlush: isFlush,

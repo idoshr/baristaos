@@ -308,6 +308,13 @@ class MachineStateClassifier:
         # Newest last; a short memory of recent pulls so the dashboard can
         # show whether the machine (or the grinder) is drifting.
         self._shot_history: list[dict] = []
+        # When each of those ran, as monotonic (start, end), so the water
+        # chart can tell a shot's water from a flush.
+        self._shot_spans: list[Tuple[float, float]] = []
+        # How far back to keep them. The status server sets its chart window.
+        self.shot_span_seconds = 0.0
+        # When the last pull closed, saved or not: the next span starts after.
+        self._pull_closed_at: Optional[float] = None
 
         # Daily tally behind the dashboard's "N pulls · X ml today" line.
         # Restored from the shot log so a restart does not zero a day that
@@ -941,8 +948,56 @@ class MachineStateClassifier:
             self._open_held_high or self._shot_ml > SUSPECT_VOLUME_ML
         )
 
+    def _qualifies(self) -> bool:
+        """True when the open pull ran long enough, with water and pressure."""
+        peak = self._shot_peak_head
+        return (
+            self._shot_seconds >= 2.0
+            and self._shot_ml >= self.min_shot_ml
+            and peak is not None
+            and peak >= self.brew_head_bar
+        )
+
+    def _open_span_start(self) -> float:
+        """When the open pull's water started, before the shot itself opened.
+
+        The first water runs while the group is still under brew pressure.
+        It flows straight into the shot, so it belongs to it. It never
+        reaches back into the shot or flush before.
+        """
+        starts = [
+            start
+            for start in (self._shot_start, self._shot_pulse_from, self._flow_onset_at)
+            if start is not None
+        ]
+        start = min(starts, default=monotonic())
+        if self._shot_pulse_from is not None and self._flow_onset_at is not None:
+            # Flow is only noticed once a window of pulses is behind it.
+            start = min(start, self._flow_onset_at - self.brew_pulse_window)
+        if self._pull_closed_at is not None:
+            start = max(start, self._pull_closed_at)
+        return start
+
+    def shot_spans(self) -> list[Tuple[float, float]]:
+        """Monotonic (start, end) of the recent shots, oldest first.
+
+        A pull that is still running counts as a shot, as the state label
+        says, and has no end yet. Once its water has stopped it counts only
+        if it would be saved, so a flush does not wait for the merge window.
+        """
+        with self._lock:
+            spans = list(self._shot_spans)
+            if self._shot_start is not None and (
+                self.state == MachineState.BREWING
+                or (self._qualifies() and not self._is_flush())
+            ):
+                spans.append((self._open_span_start(), math.inf))
+            return spans
+
     def _take_shot_outcome(self, now: float) -> tuple:
         """Decide whether the open pull is a shot. Does not clear it."""
+        span = (self._open_span_start(), now)
+        self._pull_closed_at = now
         if self._shot_pulse_from is not None:
             self._shot_seconds, self._shot_ml = self._measure_pulses(now)
             sensor = self._flow_sensor
@@ -950,13 +1005,7 @@ class MachineStateClassifier:
             if last is not None:
                 self._pulses_claimed_at = last
         peak = self._shot_peak_head
-        qualifies = (
-            self._shot_seconds >= 2.0
-            and self._shot_ml >= self.min_shot_ml
-            and peak is not None
-            and peak >= self.brew_head_bar
-        )
-        if not qualifies:
+        if not self._qualifies():
             return ("abandon",)
         if self._is_flush() and peak is not None:
             print(
@@ -971,6 +1020,9 @@ class MachineStateClassifier:
         self._shot_history.append(self._last_shot)
         if len(self._shot_history) > self.SHOT_HISTORY_MAX:
             del self._shot_history[: len(self._shot_history) - self.SHOT_HISTORY_MAX]
+        self._shot_spans.append(span)
+        oldest = now - self.shot_span_seconds
+        self._shot_spans = [kept for kept in self._shot_spans if kept[1] >= oldest]
         self._shots_today += 1
         suspect = (
             self.shot_history is not None

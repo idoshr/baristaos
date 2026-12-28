@@ -3,8 +3,8 @@
 Look C uses five surface colours in each scheme, plus one alert colour.
 Text has to clear 4.5:1. Terracotta text sits on the card. Alert text is
 the card colour in the light scheme and the page colour in the dark
-scheme. Tracks are the page colour on a card on purpose, and are not
-held to 3:1.
+scheme. Tracks are the page colour on a card on purpose. The pressure
+meters add an outline that clears 3:1, so an empty one can be read.
 """
 
 import re
@@ -168,6 +168,23 @@ class TestDashboardContrast:
         font = PAGE.parent / "fonts" / "manrope.woff2"
         assert font.is_file()
         assert font.read_bytes()[:4] == b"wOF2"
+
+    def test_an_empty_meter_and_its_marks_clear_3_to_1_on_the_card(self):
+        def colour(rule, prop):
+            found = re.search(prop + r":[^;]*var\(--([a-z-]+)\)", rule)
+            assert found, prop
+            return found.group(1)
+
+        outline = colour(_rule(self.css, ".meter"), "border")
+        target = colour(_rule(self.css, ".meter .target"), "border")
+        over = colour(_rule(self.css, ".meter i.over"), "background")
+        other = colour(_rule(self.css, "#flow-card .bar.of-other"), "border")
+        assert over == "alert"
+        for tokens in (LIGHT, DARK):
+            for name in (outline, target, over, other):
+                assert contrast(tokens[name], tokens["card"]) >= 3.0, name
+            # The fill still reads against the empty part of the track.
+            assert contrast(tokens["ink"], tokens["bg"]) >= 3.0
 
     def test_labels_are_at_least_11px(self):
         sizes = [

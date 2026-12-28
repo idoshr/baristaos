@@ -844,12 +844,15 @@ class TestGlance:
         assert live["replace"] is False
         assert live["label"] == "Ready for a shot"
 
-    def test_over_band_hides_until_the_reading_nears_it(self):
-        assert call("logic.showOverBand(0, 8)") is False
-        assert call("logic.showOverBand(7.1, 8)") is False
-        assert call("logic.showOverBand(7.2, 8)") is True
-        assert call("logic.showOverBand(9, 8)") is True
-        assert call("logic.showOverBand(null, 8)") is False
+    def test_over_band_shows_only_above_the_top_of_the_band(self):
+        assert call("logic.showOverBand(0, 10)") is False
+        assert call("logic.showOverBand(9, 10)") is False
+        assert call("logic.showOverBand(10, 10)") is False
+        # Printed as 10.0, so not over it.
+        assert call("logic.showOverBand(10.04, 10)") is False
+        assert call("logic.showOverBand(10.1, 10)") is True
+        assert call("logic.showOverBand(null, 10)") is False
+        assert call("logic.showOverBand(NaN, 10)") is False
         assert call("logic.showOverBand(1, null)") is False
 
     def test_glance_follows_the_wake_lock_or_a_pin(self):
@@ -1226,8 +1229,8 @@ class TestWaterCard:
         assert ">Now <" not in self.page
         assert ">All time <" not in self.page
         assert 'id="flow-rate"' not in self.page
-        assert "3 s peak" in self.page
-        assert "s peak" in self.page
+        assert ">Peak (3 s)<" in self.page
+        assert "3 s peak" not in self.page
         assert "−1:00" in self.page
         chart = _css_rule(self.page, "#flow-card .chart")
         assert "height: 26px" in chart
@@ -1236,17 +1239,95 @@ class TestWaterCard:
         assert "border-radius: 0" in bar
         assert "min-width: 8px" in bar
         assert "max-width: 10px" in bar
-        assert len(call("logic.flowBars(Array(40).fill(1), 326)")) == 25
+        bars = call("logic.flowSeries(Array(40).fill(1), [], 326, 120).bars")
+        assert len(bars) == 25
         wide = self.page[self.page.find("@media (min-width: 1000px)") :]
-        assert (
-            "#flow-card .chart { flex: 1 1 auto; height: auto; min-height: 72px; }"
-            in wide
-        )
+        assert "#flow-card .chart { height: auto; min-height: 72px; }" in wide
         number = _css_rule(self.page, "#flow-card .figure b")
         assert "font-size: 28px" in number
         assert "font-weight: 700" in number
         peak = _css_rule(self.page, "#flow-card .peak b")
         assert "font-variant-numeric: tabular-nums" in peak
+
+    def test_bars_are_rates_on_one_scale_however_they_are_grouped(self):
+        # 40 samples in 25 bars: some bars hold two samples, some one. A
+        # steady 2 ml/s is still level, and its top is the 3 s peak.
+        steady = call("logic.flowSeries(Array(40).fill(6), [], 326, 120)")
+        assert steady["max"] == 2
+        assert {bar["rate"] for bar in steady["bars"]} == {2}
+        assert {bar["height"] for bar in steady["bars"]} == {1}
+        dry = call("logic.flowSeries(Array(40).fill(0), [], 326, 120)")
+        assert dry["max"] == 0
+        assert {bar["kind"] for bar in dry["bars"]} == {""}
+        assert call("logic.flowSeries([], [], 326, 120)") == {"bars": [], "max": 0}
+        assert call("logic.flowSeries(null, null, 0, 0)") == {"bars": [], "max": 0}
+
+    def test_a_flush_bar_is_not_a_shot_bar(self):
+        # A flush, a dry gap, a shot, then a bar that is mostly the shot's.
+        series = call("logic.flowSeries([18, 0, 6, 6], [0, 0, 6, 4], 400, 12)")
+        assert [bar["kind"] for bar in series["bars"]] == ["other", "", "shot", "shot"]
+        assert series["max"] == 6
+        assert [bar["height"] for bar in series["bars"]][0] == 1
+        shot = _css_rule(self.page, "#flow-card .bar.of-shot")
+        flush = _css_rule(self.page, "#flow-card .bar.of-other")
+        assert "background: var(--ink)" in shot
+        assert "background: transparent" in flush
+        assert "border: 1.5px solid" in flush
+
+    def _render(self, chart, shot_ml, logic="require(%s)" % json.dumps(str(LOGIC))):
+        """Run the page's own renderFlow and return what it drew."""
+        start = self.page.index("let chartBars = [];")
+        code = self.page[start : self.page.index("// ---- frame ----", start)]
+        sensor = {
+            "window_seconds": 120,
+            "recent_ml": sum(chart),
+            "chart": chart,
+            "chart_shot_ml": shot_ml,
+        }
+        return run_node(
+            """
+            const DashboardLogic = %s;
+            const nodes = {};
+            const node = () => ({style: {}, children: [], clientWidth: 600,
+              classList: {toggle() {}}, appendChild(c) { this.children.push(c); }});
+            const document = {
+              getElementById: id => nodes[id] = nodes[id] || node(),
+              createElement: node,
+            };
+            %s
+            renderFlow(%s);
+            process.stdout.write(JSON.stringify({
+              bars: nodes['flow-chart'].children.map(b => b.className),
+              label: nodes['flow-peak-label'].textContent,
+              top: nodes['flow-scale-max'].textContent,
+              scaleHidden: nodes['flow-scale'].hidden,
+              keyHidden: nodes['flow-key'].hidden,
+            }));
+            """
+            % (logic, code, json.dumps(sensor))
+        )
+
+    def test_the_page_draws_the_scale_and_no_special_last_bar(self):
+        drawn = self._render([0] * 36 + [18, 0, 6, 6], [0] * 38 + [6, 6])
+        assert drawn["bars"][-4:] == [
+            "bar of-other",
+            "bar",
+            "bar of-shot",
+            "bar of-shot",
+        ]
+        assert drawn["label"] == "Peak (3 s)"
+        assert drawn["top"] == "6.0 ml/s"
+        assert drawn["scaleHidden"] is False and drawn["keyHidden"] is False
+        assert "<span>0</span>" in self.page
+        assert ".bar.now" not in self.page
+        dry = self._render([0] * 40, [0] * 40)
+        assert set(dry["bars"]) == {"bar"}
+        assert dry["scaleHidden"] is True and dry["keyHidden"] is True
+
+    def test_an_older_cached_script_draws_no_bars_not_an_error(self):
+        drawn = self._render([6] * 40, [6] * 40, "{formatReading: String}")
+        assert drawn["bars"] == []
+        assert drawn["top"] == "2.0 ml/s"
 
 
 class TestMeters:
@@ -1268,23 +1349,61 @@ class TestMeters:
         assert call("logic.meterFraction(1.2, 2)") == 0.6
         assert call("logic.meterFraction(15, 12)") == 1
         assert call("logic.meterFraction(-1, 12)") == 0
-        assert call("logic.meterHot(9, [8, 10])") is True
-        assert call("logic.meterHot(8, [8, 10])") is True
-        assert call("logic.meterHot(10, [8, 10])") is True
-        assert call("logic.meterHot(7.9, [8, 10])") is False
-        assert call("logic.meterHot(10.1, [8, 10])") is False
-        assert call("logic.meterHot(1.2, null)") is False
+
+    def _meters(self, head, boiler, logic="require(%s)" % json.dumps(str(LOGIC))):
+        """The markup the page's own renderMeters writes for two readings."""
+        start = self.page.index("function renderMeters(pressure) {")
+        code = self.page[start : self.page.index("// ---- recent shots", start)]
+        pressure = [{"name": "Head", "bar": head}, {"name": "Boiler", "bar": boiler}]
+        return run_node(
+            """
+            const DashboardLogic = %s;
+            const host = {};
+            const document = {getElementById: () => host};
+            const escapeHtml = String;
+            %s
+            renderMeters(%s);
+            process.stdout.write(JSON.stringify(host.innerHTML));
+            """
+            % (logic, code, json.dumps(pressure))
+        )
+
+    def test_a_normal_reading_never_shows_the_warning_colour(self):
+        for head, boiler in ((0, 0), (9.0, 1.2), (10.0, 1.6), (None, None)):
+            html = self._meters(head, boiler)
+            assert 'class="over"' not in html, (head, boiler)
+            # The target is marked whatever the reading, on the head only.
+            assert html.count('class="target"') == 1
+        assert "Head pressure 9.0 bar, target 8 to 10 bar" in self._meters(9, 1.2)
+        high = self._meters(11.5, 1.2)
+        assert high.count('class="over"') == 1
+        assert "left:83.3%;width:12.5%" in high
+        assert "Head pressure 11.5 bar, above the target of 8 to 10 bar" in high
+        # Past the end of the scale it stops at the end.
+        assert "left:83.3%;width:16.7%" in self._meters(14, 1.2)
+
+    def test_the_target_sits_outside_the_track(self):
+        target = _css_rule(self.page, ".meter .target")
+        top = float(re.search(r"top: -(\d+)px", target).group(1))
+        height = float(re.search(r"height: (\d+)px", target).group(1))
+        # Measured from inside the 1px outline.
+        assert top >= height + 1
+
+    def test_an_older_cached_script_draws_no_marks_not_an_error(self):
+        old = "Object.assign({}, require(%s), {meterMarks: undefined})"
+        html = self._meters(11.5, 1.2, old % json.dumps(str(LOGIC)))
+        assert "11.5" in html
+        assert 'class="target"' not in html and 'class="over"' not in html
 
     def test_markup_is_one_card_of_linear_meters(self):
         meter = _css_rule(self.page, ".meter")
-        assert "height: 6px" in meter
+        assert "height: 8px" in meter
         number = _css_rule(self.page, ".meter-num")
         assert "font-size: 28px" in number
         assert "font-weight: 700" in number
-        hot = _css_rule(self.page, ".meter i.hot")
         assert 'class="band"' not in self.page
         assert ".meter u.band" not in self.page
-        assert "var(--acc" in hot
+        assert ".meter i.hot" not in self.page
         assert "function renderRings" not in self.page
         assert 'class="ring"' not in self.page
         assert "renderMeters" in self.page

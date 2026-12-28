@@ -6,6 +6,7 @@ import mimetypes
 import os
 import re
 import threading
+from bisect import bisect_right
 from datetime import date
 from time import localtime, monotonic
 from typing import Optional
@@ -1183,6 +1184,11 @@ class StatusServer:
         # elapsed time keeps counting between render ticks, and a tank reset
         # must show up in the very next response.
         snapshot["machine"], on_seconds = self.classifier.snapshot_with_on_seconds()
+        shot_spans = self.classifier.shot_spans()
+        for entry in flow_entries:
+            entry["chart_shot_ml"] = self._shot_buckets(
+                histories.get(entry["name"], []), shot_spans, now
+            )
         heat_soak = heat_soak_block(self.heat_soak_minutes, on_seconds)
         if heat_soak is not None:
             snapshot["heat_soak"] = heat_soak
@@ -1247,6 +1253,41 @@ class StatusServer:
             max(cumulative_at_edge[-1] - cumulative_at_edge[0], 0.0) * 1000, 1
         )
         return recent_ml, buckets
+
+    def _shot_buckets(
+        self,
+        samples: list[tuple[float, float]],
+        spans: list[tuple[float, float]],
+        now: float,
+    ) -> list[float]:
+        """
+        Of each chart bucket's millilitres, how many a shot used.
+
+        The rest is a flush, a rinse or other water. ``spans`` are the shots'
+        monotonic (start, end), which never overlap.
+        """
+        shot_ml = [0.0] * self.CHART_BUCKETS
+        if not samples or not spans:
+            return shot_ml
+
+        times = [sample[0] for sample in samples]
+
+        def volume_at(moment: float) -> float:
+            # The last sample up to then, as at the bucket edges.
+            return samples[max(bisect_right(times, moment) - 1, 0)][1]
+
+        bucket_seconds = self.window_seconds / self.CHART_BUCKETS
+        window_start = now - self.window_seconds
+        for i in range(self.CHART_BUCKETS):
+            opened = window_start + i * bucket_seconds
+            closed = window_start + (i + 1) * bucket_seconds
+            liters = sum(
+                max(volume_at(min(end, closed)) - volume_at(max(start, opened)), 0.0)
+                for start, end in spans
+                if start < closed and end > opened
+            )
+            shot_ml[i] = round(liters * 1000, 2)
+        return shot_ml
 
     def start(self) -> None:
         """Start the HTTP server on a background daemon thread."""

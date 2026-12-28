@@ -131,6 +131,20 @@ class TestStatusServer(unittest.TestCase):
         self.assertAlmostEqual(sum(entry["chart"]), entry["recent_ml"], places=1)
         self.assertGreater(len([b for b in entry["chart"] if b > 0]), 0)
 
+    def test_chart_says_how_much_of_each_bucket_a_shot_used(self):
+        samples = [(880.0 + i, i * 0.002) for i in range(121)]  # 2 ml/s
+        server = self.server
+        # One shot over whole buckets, then one that starts and ends inside
+        # a bucket, then one still running.
+        spans = [(883.0, 889.0), (902.0, 906.0), (998.0, float("inf"))]
+        shot_ml = server._shot_buckets(samples, spans, 1000.0)
+        self.assertEqual(len(shot_ml), StatusServer.CHART_BUCKETS)
+        expected = {1: 6.0, 2: 6.0, 7: 4.0, 8: 4.0, 39: 4.0}
+        for index, ml in enumerate(shot_ml):
+            self.assertAlmostEqual(ml, expected.get(index, 0.0), places=1)
+        self.assertEqual(sum(server._shot_buckets(samples, [], 1000.0)), 0.0)
+        self.assertEqual(sum(server._shot_buckets([], spans, 1000.0)), 0.0)
+
     def test_history_is_trimmed_to_the_window(self):
         for _ in range(400):
             self.clock.advance(1.0)

@@ -1337,10 +1337,14 @@ class TestWaterCard:
         assert call("logic.flowBars([1, 2, 3], 22)") == [1, 5]
         assert call("logic.flowBars(null, 300)") == []
 
-    def test_an_older_cached_script_draws_no_bars_not_an_error(self):
-        drawn = self._render([6] * 40, [6] * 40, "{formatReading: String}")
-        assert drawn["bars"] == []
+    def test_an_older_cached_script_still_draws_the_water(self):
+        chart = [0] * 37 + [6, 3, 0]
+        drawn = self._render(chart, chart, "{formatReading: String}")
+        assert drawn["bars"][-3:] == ["bar of-shot", "bar of-shot", "bar"]
+        assert drawn["heights"][-3:] == ["100.0%", "50.0%", "2px"]
         assert drawn["top"] == "2.0 ml/s"
+        # It cannot tell a shot from a flush, so there is no key to say so.
+        assert drawn["scaleHidden"] is False and drawn["keyHidden"] is True
 
 
 class TestMeters:

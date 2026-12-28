@@ -313,6 +313,8 @@ class MachineStateClassifier:
         self._shot_spans: list[Tuple[float, float]] = []
         # How far back to keep them. The status server sets its chart window.
         self.shot_span_seconds = 0.0
+        # When the last pull closed, saved or not: the next span starts after.
+        self._pull_closed_at: Optional[float] = None
 
         # Daily tally behind the dashboard's "N pulls · X ml today" line.
         # Restored from the shot log so a restart does not zero a day that
@@ -961,7 +963,7 @@ class MachineStateClassifier:
 
         The first water runs while the group is still under brew pressure.
         It flows straight into the shot, so it belongs to it. It never
-        reaches back into the shot before.
+        reaches back into the shot or flush before.
         """
         starts = [
             start
@@ -972,8 +974,8 @@ class MachineStateClassifier:
         if self._shot_pulse_from is not None and self._flow_onset_at is not None:
             # Flow is only noticed once a window of pulses is behind it.
             start = min(start, self._flow_onset_at - self.brew_pulse_window)
-        if self._shot_spans:
-            start = max(start, self._shot_spans[-1][1])
+        if self._pull_closed_at is not None:
+            start = max(start, self._pull_closed_at)
         return start
 
     def shot_spans(self) -> list[Tuple[float, float]]:
@@ -994,6 +996,8 @@ class MachineStateClassifier:
 
     def _take_shot_outcome(self, now: float) -> tuple:
         """Decide whether the open pull is a shot. Does not clear it."""
+        span = (self._open_span_start(), now)
+        self._pull_closed_at = now
         if self._shot_pulse_from is not None:
             self._shot_seconds, self._shot_ml = self._measure_pulses(now)
             sensor = self._flow_sensor
@@ -1016,9 +1020,9 @@ class MachineStateClassifier:
         self._shot_history.append(self._last_shot)
         if len(self._shot_history) > self.SHOT_HISTORY_MAX:
             del self._shot_history[: len(self._shot_history) - self.SHOT_HISTORY_MAX]
-        self._shot_spans.append((self._open_span_start(), now))
+        self._shot_spans.append(span)
         oldest = now - self.shot_span_seconds
-        self._shot_spans = [span for span in self._shot_spans if span[1] >= oldest]
+        self._shot_spans = [kept for kept in self._shot_spans if kept[1] >= oldest]
         self._shots_today += 1
         suspect = (
             self.shot_history is not None

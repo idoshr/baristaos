@@ -105,7 +105,12 @@ class TestShotVersusFlush(unittest.TestCase):
         self.assertLess(end, self.clock.now)
 
     def test_every_shot_inside_the_chart_window_keeps_its_span(self):
-        StatusServer(port=0, classifier=self.classifier, tank=self.tank)
+        StatusServer(
+            port=0,
+            classifier=self.classifier,
+            tank=self.tank,
+            shot_history=self.history,
+        )
         started = self.clock.now
         total = 0.0
 

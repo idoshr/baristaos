@@ -4965,18 +4965,21 @@ function renderFlow(sensor) {
     `${(peak / bucketSeconds).toFixed(1)} ml/s`;
 
   const wet = sensor.chart.some(ml => ml > 0);
+  // The previous dashboard_logic.js from the cache has no flowSeries. Draw
+  // every sample as a plain bar then, with no key.
+  const canSort = typeof DashboardLogic.flowSeries === 'function';
   const chartEl = document.getElementById('flow-chart');
   chartEl.classList.toggle('empty', !wet);
   // No water, no scale: there is nothing to measure on it.
   document.getElementById('flow-scale').hidden = !wet;
-  document.getElementById('flow-key').hidden = !wet;
+  document.getElementById('flow-key').hidden = !wet || !canSort;
   document.getElementById('flow-scale-max').textContent =
     `${(peak / bucketSeconds).toFixed(1)} ml/s`;
-  // The previous dashboard_logic.js from the cache has no flowSeries.
-  if (typeof DashboardLogic.flowSeries !== 'function') return;
-  const { bars } = DashboardLogic.flowSeries(
-    sensor.chart, sensor.chart_shot_ml, chartEl.clientWidth || 300, sensor.window_seconds
-  );
+  const bars = canSort
+    ? DashboardLogic.flowSeries(
+      sensor.chart, sensor.chart_shot_ml, chartEl.clientWidth || 300, sensor.window_seconds
+    ).bars
+    : sensor.chart.map(ml => ({ height: ml / peak, kind: ml > 0 ? 'shot' : '' }));
 
   if (chartBars.length !== bars.length) {
     chartEl.innerHTML = '';

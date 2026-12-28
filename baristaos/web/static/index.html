@@ -3401,8 +3401,8 @@ function renderRecent(block, readAt = ++memoryClock) {
     flagsSig = '';
     historyShots = [];
     historyChanges += 1;
-    leaveMissingShot();
     document.getElementById('history-list').innerHTML = '';
+    leaveMissingShot();
     return;
   }
   if (historySigNext === historySig) {
@@ -3438,8 +3438,9 @@ function renderRecent(block, readAt = ++memoryClock) {
     beanWriteEpoch += 1;
     loadBeans();
   }
-  if (!recent.some(shot => shot.id === selectedShotId)) leaveMissingShot();
+  // The new rows first: closing puts the focus on one that stays.
   paintHistoryList();
+  if (!recent.some(shot => shot.id === selectedShotId)) leaveMissingShot();
   // Not over details being edited for this shot when only its bag moved:
   // Save and Cancel repaint it as it is then, and a detail the summary no
   // longer matches is read afresh. Any other draft is replaced (see
@@ -3794,9 +3795,12 @@ function hideShotSheet() {
   if (document.getElementById('settings-screen').hidden) releaseSettingsBackground();
   const row = shotOpenerElement();
   if (row) {
-    // A shot saved meanwhile pushed the row down: put it back in place.
-    const moved = row.getBoundingClientRect().top - shotOpener.top;
-    if (Math.abs(moved) >= 1) window.scrollBy(0, moved);
+    // A shot saved meanwhile pushed the row down: put it back in place. On a
+    // wide screen the card scrolls, on a phone the page does.
+    [document.getElementById('pulls-body'), window].forEach(scroller => {
+      const moved = row.getBoundingClientRect().top - shotOpener.top;
+      if (Math.abs(moved) >= 1) scroller.scrollBy(0, moved);
+    });
     row.focus({ preventScroll: true });
   } else {
     // A newer shot took the tile's place: the shot's row if the full list

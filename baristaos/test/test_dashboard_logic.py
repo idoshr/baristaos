@@ -3510,7 +3510,7 @@ function close(shown) {
     focus() { focused = selector; },
   });
   globalThis.document = {
-    getElementById: () => ({ hidden: false }),
+    getElementById: () => ({ hidden: false, scrollBy() {} }),
     documentElement: { classList: { remove() {} } },
     querySelector: selector => (shown.includes(selector) ? at(selector) : null),
   };
@@ -3531,6 +3531,56 @@ process.stdout.write(JSON.stringify([
             "#all-shots",
             "#recent-tiles .recent-tile",
         ]
+
+    def test_closing_puts_the_row_back_where_it_was(self):
+        # The row was at 100 and a new shot pushed it to 160. `room` is how
+        # far the card can scroll: all the way on a wide screen, not at all
+        # on a phone.
+        script = (
+            _page_function(self.page, "shotOpenerElement")
+            + _page_function(self.page, "hideShotSheet")
+            + """
+let shotOpener = null;
+let top = 0;
+let pageBy = 0;
+const window = { scrollBy(x, y) { pageBy += y; top -= y; } };
+function releaseSettingsBackground() {}
+function close(room) {
+  shotOpener = { list: 'history-list', id: '5', top: 100 };
+  top = 160;
+  pageBy = 0;
+  let cardBy = 0;
+  const card = { scrollBy(x, y) { cardBy = Math.min(room, y); top -= cardBy; } };
+  globalThis.document = {
+    getElementById: id => (id === 'pulls-body' ? card : { hidden: false }),
+    documentElement: { classList: { remove() {} } },
+    querySelector: () => ({
+      getClientRects: () => [1], getBoundingClientRect: () => ({ top: top }), focus() {},
+    }),
+  };
+  hideShotSheet();
+  return [top, cardBy, pageBy];
+}
+process.stdout.write(JSON.stringify([close(500), close(0)]));
+"""
+        )
+        assert run_node(script) == [[100, 60, 0], [100, 0, 60]]
+
+    def test_a_shot_off_the_list_closes_over_the_new_rows(self):
+        # The focus goes to a row on closing, so the old ones must be gone.
+        out = run_sheet(
+            """
+  const rows = document.getElementById('history-list');
+  paintHistoryList = () => { rows.innerHTML = historyShots.map(shot => shot.id).join(); };
+  hideShotSheet = () => { out.closedOver.push(rows.innerHTML); };
+  out.closedOver = [];
+  await openShot();
+  poll([summary({ id: 6 })]);
+  await openShot();
+  poll([]);
+            """
+        )
+        assert out["closedOver"] == ["6", ""]
 
     def test_an_older_cached_script_asks_for_a_reload(self):
         ready = _page_function(self.page, "sheetLogicReady")

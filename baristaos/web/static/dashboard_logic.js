@@ -217,6 +217,137 @@
     return "Couldn't save that. Check the Wi-Fi and try again.";
   }
 
+  // The alert banners above the state card.
+  const MAX_ALERTS = 2;
+  const SNOOZE_MS = 8 * 60 * 60 * 1000;
+
+  // Shots left under one count as empty, as on the tank card.
+  function tankAlert(tank) {
+    if (!tank) return null;
+    if (tank.empty === true || (tank.low === true && tank.shots_left === 0)) {
+      return "tank-empty";
+    }
+    return tank.low === true ? "tank-low" : null;
+  }
+
+  // What changes with a refill or a Done, so a snooze is for one of them only.
+  function tankCycle(tank) {
+    return typeof tank.refills === "number" ? tank.refills : null;
+  }
+
+  function careCycle(care) {
+    return care.last_reset || null;
+  }
+
+  // At most two, the most severe first. A snoozed one leaves its place to
+  // the next. Overpressure and an empty tank cannot be snoozed.
+  // view: { machine, tank, maintenance, live, snoozed, now }
+  function alertBanners(view) {
+    const found = [];
+    if (view.machine && view.machine.state === "overpressure") {
+      found.push({
+        id: "overpressure",
+        critical: true,
+        icon: "warning",
+        title: view.live ? "Pressure high" : "Pressure was high",
+        detail: view.live
+          ? "Check the pressurestat"
+          : "In the last reading before it went offline. Check the pressurestat",
+        action: null,
+        snooze: false,
+      });
+    }
+    const tank = tankAlert(view.tank);
+    if (tank) {
+      const empty = tank === "tank-empty";
+      const shots = view.tank.shots_left;
+      found.push({
+        id: tank,
+        critical: false,
+        icon: "drop",
+        title: empty ? "Water tank probably empty" : "Water tank low",
+        detail: empty
+          ? "Refill before the next shot"
+          : typeof shots === "number" ? tankLead(shots) : "Time to refill",
+        action: "refill",
+        snooze: !empty,
+        cycle: tankCycle(view.tank),
+      });
+    }
+    ["backflush", "descale"].forEach(function (kind) {
+      const care = careReminder(
+        kind, view.maintenance && view.maintenance[kind], view.now
+      );
+      if (!care) return;
+      found.push({
+        id: "care-" + kind,
+        critical: false,
+        icon: "care",
+        title: care.title,
+        detail: care.detail,
+        action: kind,
+        snooze: true,
+        cycle: careCycle(view.maintenance[kind]),
+      });
+    });
+    const snoozed = view.snoozed || {};
+    return found.filter(function (item) {
+      const kept = item.snooze && snoozed[item.id];
+      return !(kept && kept.until > view.now);
+    }).slice(0, MAX_ALERTS);
+  }
+
+  // A banner's action button. It asks for a second tap, like the cards do.
+  function alertAction(action, armed) {
+    if (action !== "refill") return careButton(action, armed);
+    if (armed) return { text: "Tap to confirm", name: "Tap to confirm, refill" };
+    return { text: "I refilled it", name: refillControl(false).name };
+  }
+
+  // The stored snoozes, { id: { until, cycle } }. Anything unreadable, over, or further
+  // off than a snooze lasts (the clock was changed) is left out.
+  function readSnoozes(text, now) {
+    let stored = null;
+    try {
+      stored = JSON.parse(text);
+    } catch (err) {
+      return {};
+    }
+    const kept = {};
+    ["tank-low", "care-backflush", "care-descale"].forEach(function (id) {
+      const entry = stored && stored[id];
+      const until = entry && entry.until;
+      if (typeof until === "number" && until > now && until <= now + SNOOZE_MS) {
+        kept[id] = { until: until, cycle: entry.cycle == null ? null : entry.cycle };
+      }
+    });
+    return kept;
+  }
+
+  // A snooze ends early once a reading says its cause is gone, or that the
+  // refill or the Done came while this page was closed. A missing reading
+  // says nothing, and neither does one sent before the snooze: another tab may
+  // have saved it since. seen: when each was read, { tank, backflush, descale }
+  function liftSnoozes(snoozed, tank, maintenance, seen) {
+    const newer = function (entry, readAt) {
+      return readAt > entry.until - SNOOZE_MS;
+    };
+    const kept = Object.assign({}, snoozed);
+    const low = kept["tank-low"];
+    if (low && tank && newer(low, seen.tank) && (tank.low === false || tankCycle(tank) !== low.cycle)) {
+      delete kept["tank-low"];
+    }
+    ["backflush", "descale"].forEach(function (kind) {
+      const care = maintenance && maintenance[kind];
+      const entry = kept["care-" + kind];
+      if (entry && care && newer(entry, seen[kind]) &&
+          (care.due === false || careCycle(care) !== entry.cycle)) {
+        delete kept["care-" + kind];
+      }
+    });
+    return kept;
+  }
+
   function formatSpokenDuration(seconds) {
     const whole = Math.max(0, Math.floor(Number(seconds) || 0));
     const hours = Math.floor(whole / 3600);
@@ -2312,6 +2443,11 @@
     careReminder: careReminder,
     careButton: careButton,
     careFailureToast: careFailureToast,
+    alertBanners: alertBanners,
+    alertAction: alertAction,
+    readSnoozes: readSnoozes,
+    liftSnoozes: liftSnoozes,
+    SNOOZE_MS: SNOOZE_MS,
     formatEta: formatEta,
     heroDetail: heroDetail,
     liveVerdict: liveVerdict,

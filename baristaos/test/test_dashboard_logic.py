@@ -262,8 +262,9 @@ class TestMaintenanceReminder:
 
     # What renderCare uses of the page. A kind with a block is due.
     PAGE = (
-        "let memoryClock = 0; const CARE_KINDS = ['backflush', 'descale'];"
-        "const careAt = { backflush: 0, descale: 0 }, rows = {};"
+        "let memoryClock = 0; const nextRead = () => ++memoryClock;"
+        "const CARE_KINDS = ['backflush', 'descale'];"
+        "const careAt = { backflush: 0, descale: 0 }, rows = {}, shownCare = {};"
         "const document = { getElementById: id => rows[id] ||= { hidden: true } };"
         "const DashboardLogic = { careReminder: (kind, care) => care || null };"
         "const armCare = () => {}, setText = () => {};"
@@ -326,6 +327,293 @@ class TestMaintenanceReminder:
     def test_the_failure_toast_blames_the_right_thing(self):
         assert "Wi-Fi" in call("logic.careFailureToast(null)")
         assert "Wi-Fi" not in call("logic.careFailureToast(503)")
+
+
+class TestAlertBanners:
+    NOW = 1_800_000_000_000
+    HOT = {"state": "overpressure"}
+    LOW = {"low": True, "empty": False, "shots_left": 6}
+    EMPTY = {"low": True, "empty": True, "shots_left": 0}
+    DUE = {
+        kind: {"shots": 101, "ml": 0, "limit_shots": 100, "due": True}
+        for kind in ("backflush", "descale")
+    }
+
+    def _banners(self, **view):
+        view = {"live": True, "now": self.NOW, **view}
+        return call("logic.alertBanners(%s)" % json.dumps(view))
+
+    def _ids(self, **view):
+        return [banner["id"] for banner in self._banners(**view)]
+
+    def _page(self):
+        return (LOGIC.parent / "index.html").read_text(encoding="utf-8")
+
+    def test_the_most_severe_two_are_shown(self):
+        everything = {"machine": self.HOT, "tank": self.EMPTY, "maintenance": self.DUE}
+        assert self._ids(**everything) == ["overpressure", "tank-empty"]
+        assert self._ids(tank=self.LOW, maintenance=self.DUE) == [
+            "tank-low",
+            "care-backflush",
+        ]
+        assert self._ids(maintenance=self.DUE) == ["care-backflush", "care-descale"]
+
+    def test_nothing_to_say_is_no_banner(self):
+        assert self._ids() == []
+        fine = {"low": False, "empty": False, "shots_left": 40}
+        unset = {"low": None, "empty": None, "shots_left": None}
+        idle = {"backflush": {"due": False}}
+        assert self._ids(machine={"state": "ready"}, tank=fine, maintenance=idle) == []
+        assert self._ids(tank=unset) == []
+
+    def test_tank_low_follows_the_flag_not_the_percentage(self):
+        assert self._ids(tank={"low": False, "percent": 1, "shots_left": 1}) == []
+        banner = self._banners(tank={"low": True, "percent": 90, "shots_left": 6})[0]
+        assert (banner["id"], banner["detail"]) == ("tank-low", "About 6 shots left")
+
+    def test_under_one_shot_reads_empty_like_the_tank_card(self):
+        tank = {"low": True, "empty": False, "shots_left": 0}
+        assert self._ids(tank=tank) == ["tank-empty"]
+        # After a machine switch the shots are not known.
+        tank["shots_left"] = None
+        assert self._banners(tank=tank)[0]["detail"] == "Time to refill"
+
+    def test_overpressure_has_words_and_cannot_be_snoozed(self):
+        ids = ("overpressure", "tank-empty")
+        snoozed = {name: {"until": self.NOW + 1000} for name in ids}
+        high, empty = self._banners(machine=self.HOT, tank=self.EMPTY, snoozed=snoozed)
+        assert high["critical"] is True
+        assert high["title"] == "Pressure high"
+        assert high["icon"] == "warning"
+        assert (high["action"], high["snooze"]) == (None, False)
+        assert (empty["critical"], empty["snooze"]) == (False, False)
+        stale = self._banners(machine=self.HOT, live=False)[0]
+        assert stale["title"] == "Pressure was high"
+
+    def test_a_snoozed_banner_gives_its_place_to_the_next(self):
+        view = {"tank": self.LOW, "maintenance": self.DUE}
+        snoozed = {"tank-low": {"until": self.NOW + 1000}}
+        assert self._ids(snoozed=snoozed, **view) == ["care-backflush", "care-descale"]
+        over = {"tank-low": {"until": self.NOW}}
+        assert self._ids(snoozed=over, **view)[0] == "tank-low"
+
+    def test_stored_snoozes_are_read_with_care(self):
+        end = self.NOW + 1000
+
+        def read(text):
+            return call("logic.readSnoozes(%s, %d)" % (json.dumps(text), self.NOW))
+
+        entry = {"until": end, "cycle": 3}
+        assert read(json.dumps({"tank-low": entry})) == {"tank-low": entry}
+        # Over, not a time, or further off than a snooze lasts.
+        far = self.NOW + 9 * 60 * 60 * 1000
+        for value in (self.NOW, "soon", None, far):
+            assert read(json.dumps({"tank-low": {"until": value}})) == {}
+        assert read(json.dumps({"overpressure": entry})) == {}
+        for text in ("", "null", "[]", "7", "{"):
+            assert read(text) == {}
+
+    def test_a_snooze_ends_once_its_cause_is_gone(self):
+        end = self.NOW + 8 * 60 * 60 * 1000
+
+        def lift(tank, care, tank_at=self.NOW + 1, care_at=self.NOW + 1):
+            snoozed = {
+                "tank-low": {"until": end, "cycle": 2},
+                "care-descale": {"until": end, "cycle": "2026-10-02"},
+            }
+            seen = {"tank": tank_at, "backflush": 0, "descale": care_at}
+            args = ", ".join(json.dumps(arg) for arg in (snoozed, tank, care, seen))
+            return list(call(f"logic.liftSnoozes({args})"))
+
+        assert lift(None, None) == ["tank-low", "care-descale"]
+        same = {"due": True, "last_reset": "2026-10-02"}
+        low = {**self.LOW, "refills": 2}
+        assert lift(low, {"descale": same}) == ["tank-low", "care-descale"]
+        assert lift({"low": False, "refills": 2}, {}) == ["care-descale"]
+        assert lift(low, {"descale": {**same, "due": False}}) == ["tank-low"]
+        # Refilled, or done, and due again while the page was closed.
+        assert lift({**low, "refills": 3}, {}) == ["care-descale"]
+        again = {"due": True, "last_reset": "2026-12-27"}
+        assert lift(low, {"descale": again}) == ["tank-low"]
+        # Read before the snooze, as in another tab that has gone offline.
+        gone = ({"low": False, "refills": 3}, {"descale": {**again, "due": False}})
+        assert lift(*gone) == []
+        assert lift(*gone, tank_at=self.NOW) == ["tank-low"]
+        assert lift(*gone, care_at=self.NOW) == ["care-descale"]
+
+    def test_an_older_tank_read_does_not_replace_a_newer_one(self):
+        page = self._page()
+        clock = _page_function(page, "nextRead")
+        guard = page.split("sent before a refill was saved", 1)[1].split("\n", 1)[1]
+        guard = guard.split("renderCare(", 1)[0]
+        script = (
+            "let memoryClock = 0, tankAt = 0; const shown = [];"
+            + clock
+            + "const renderTank = tank => shown.push(tank);"
+            "const read = (data, readAt) => {" + guard + "};"
+            "const before = Date.now(), slow = nextRead(), quick = nextRead();"
+            "read({ tank: 'new' }, quick); read({ tank: 'old' }, slow);"
+            "read({ tank: 'next' }, nextRead());"
+            "process.stdout.write(JSON.stringify([shown, slow >= before]));"
+        )
+        assert run_node(script) == [["new", "next"], True]
+
+    def test_an_older_status_does_not_take_a_pressure_warning_down(self):
+        names = (
+            "applyMachineChrome renderScale paintHeatSoak renderBeans renderMeters "
+            "renderRecent renderToday renderTank renderCare paintAlerts renderRoom"
+        ).split()
+        script = (
+            "let machineState, renderedAt = 0, tankAt = 0, alertsLive, hasPayload;"
+            "const shown = [], document = { getElementById: () => ({}) };"
+            "const DashboardLogic = { sensorCardVisible: () => false };"
+            "const renderState = machine => shown.push(machine.state);"
+            + "".join(f"const {name} = () => {{}};" for name in names)
+            + _page_function(self._page(), "render")
+            + "const read = (state, at) => render({ machine: { state }, flow: [] }, at);"
+            "read('ready', 1); read('overpressure', 3); read('ready', 2);"
+            "read('ready', 4);"
+            "process.stdout.write(JSON.stringify(shown));"
+        )
+        assert run_node(script) == ["ready", "overpressure", "ready"]
+
+    def test_the_hero_curve_follows_the_status_on_screen(self):
+        names = (
+            "applyMachineChrome renderState renderScale paintHeatSoak renderBeans "
+            "renderMeters renderRecent renderToday renderTank renderCare paintAlerts "
+            "renderRoom setConnected"
+        ).split()
+        page = self._page()
+        poll = "async function poll(" + page.split("async function poll(", 1)[1]
+        script = (
+            "let machineState, renderedAt = 0, tankAt = 0, alertsLive, hasPayload;"
+            "let renderedStatus = null, memoryClock = 0, pollInFlight = false;"
+            "let pollTimer, missed = 0, backoff = 0, lastSeenAt, answer;"
+            "const painted = [], document = { getElementById: () => ({}) };"
+            "const setTimeout = () => {}, clearTimeout = () => {};"
+            "const DashboardLogic = { sensorCardVisible: () => false,"
+            " nextPollDelay: () => 0, OFFLINE_AFTER_MISSES: 3 };"
+            "const refreshHeroCurve = async data => painted.push(data.machine.state);"
+            "const fetch = () => new Promise(done => { answer = done; });"
+            + "".join(f"const {name} = () => {{}};" for name in names)
+            + _page_function(page, "nextRead")
+            + _page_function(page, "render")
+            + poll.split("\n}\n", 1)[0]
+            + "\n}\n"
+            "const status = state => ({ machine: { state }, flow: [] });"
+            "const reply = state => answer({ ok: true, json: async () => status(state) });"
+            "(async () => {"
+            " const slow = poll(); render(status('overpressure'), nextRead());"
+            " reply('ready'); await slow;"
+            " const next = poll(); reply('heating'); await next;"
+            " process.stdout.write(JSON.stringify(painted));"
+            "})();"
+        )
+        assert run_node(script) == ["overpressure", "heating"]
+
+    def test_the_actions_ask_for_a_second_tap(self):
+        assert call('logic.alertAction("refill", false)') == {
+            "text": "I refilled it",
+            "name": "I refilled the tank",
+        }
+        for action in ("refill", "descale"):
+            armed = call(f'logic.alertAction("{action}", true)')
+            assert armed["text"] == "Tap to confirm"
+        run = self._page().split("async function runAlert", 1)[1].split("\n}\n")[0]
+        assert run.index("tankPostAllowed") < run.index("item.armed")
+        assert run.index("return;\n  }\n  armAlert") < run.index("saveCare(")
+
+    def test_the_banners_sit_between_the_header_and_the_state_card(self):
+        page = self._page()
+        critical = page.index('id="alerts-critical" role="alert"')
+        status = page.index('id="alerts-status" role="status"')
+        assert page.index("</header>") < critical < status
+        assert status < page.index('<div class="card state" id="state"')
+        # Read out by the banner only, not by the card or the state as well.
+        # With an older cached script there is no banner, and the card does it.
+        assert 'id="care-card" role="status" hidden' in page
+        quiet = page.split("if (DashboardLogic.alertBanners) {", 1)[1][:90]
+        assert "getElementById('care-card').removeAttribute('role')" in quiet
+        pill = page.split("function applyPill(", 1)[1].split("\n}\n")[0]
+        assert "'aria-live', kind === 'alert'" in pill
+
+    def test_a_pressure_warning_is_read_out_once_through_an_outage(self):
+        page = self._page()
+        script = (
+            "const DashboardLogic = require(%s);" % json.dumps(str(LOGIC))
+            + "const element = () => ({ textContent: '', children: [], live: null,"
+            " setAttribute(name, value) { this.live = value; },"
+            " removeAttribute() { this.live = null; }, contains: () => false,"
+            " insertBefore(el) { this.children.push(el); region.heard(); } });"
+            "const heard = [], region = element();"
+            "region.heard = () => { if (region.live !== 'off') heard.push(state); };"
+            "const document = { getElementById: () => region };"
+            "const text = () => { let now = ''; return {"
+            " get textContent() { return now; },"
+            " set textContent(value) { now = value; region.heard(); } }; };"
+            "const buildAlert = banner => { const item = { title: text(),"
+            " detail: text(), root: { contains: () => false, remove() {} } };"
+            " region.live = 'off'; item.title.textContent = banner.title;"
+            " item.detail.textContent = banner.detail; region.live = live;"
+            " return item; };"
+            "const alertItems = new Map(), loadSnoozes = () => ({});"
+            "const shownTank = null, shownCare = {}, tankAt = 0, careAt = {};"
+            "const connected = true; let lastMachine, alertsLive, state, live;"
+            + _page_function(page, "muteCritical")
+            + _page_function(page, "paintAlerts")
+            + "const show = (machine, on, name) => { live = region.live; state = name;"
+            " lastMachine = { state: machine }; alertsLive = on; paintAlerts(); };"
+            "show('overpressure', true, 'first'); show('overpressure', false, 'offline');"
+            "show('overpressure', true, 'back'); show('ready', true, 'fine');"
+            "show('overpressure', true, 'again');"
+            "process.stdout.write(JSON.stringify(heard));"
+        )
+        assert run_node(script) == ["first", "again"]
+
+    def test_a_refill_is_sent_once_at_a_time(self):
+        page = self._page()
+        for name in ("saveRefill", "confirmRefill"):
+            source = page.split(f"async function {name}()", 1)[1].split("\n}\n")[0]
+            script = (
+                "let refillPending = false, connected = true, tankAt = 0;"
+                "let memoryClock = 0, shownTank = { low: true }, answer;"
+                "const sent = [], DashboardLogic = {"
+                " tankPostAllowed: () => true, resetFailureToast() {} };"
+                "const showToast = () => {}, disarmReset = () => {};"
+                "const fetch = url => { sent.push(url);"
+                " return new Promise(done => { answer = done; }); };"
+                "async function send()" + source + "\n}\n"
+                "(async () => {"
+                " const first = send(); send(); const during = sent.length;"
+                " answer({ ok: false, status: 503, json: async () => ({}) });"
+                " await first; send();"
+                " process.stdout.write(JSON.stringify([during, sent.length]));"
+                "})();"
+            )
+            assert run_node(script) == [1, 2]
+
+    def test_a_snooze_survives_a_reload_and_a_blocked_storage(self):
+        source = self._page().split("let snoozeText = '{}';", 1)[1]
+        source = source.split("function paintAlerts", 1)[0]
+        script = (
+            "const DashboardLogic = require(%s);" % json.dumps(str(LOGIC))
+            + "const SNOOZE_KEY = 'k', store = {}; let blocked = false;"
+            "const check = () => { if (blocked) throw new Error('blocked'); };"
+            "let full = false; const localStorage = {"
+            " getItem: key => { check(); return store[key] || null; },"
+            " setItem: (key, text) => { check();"
+            " if (full) throw new Error('full'); store[key] = text; } };"
+            "let snoozeText = '{}';" + source + "\n"
+            "const end = { until: Date.now() + 60000, cycle: 1 };"
+            "const kept = () => Object.keys(loadSnoozes());"
+            "saveSnoozes({ 'tank-low': end });"
+            "snoozeText = '{}'; const seen = [kept()];"
+            # Readable but full: the stored text is the older one.
+            "full = true; saveSnoozes({ 'care-backflush': end }); seen.push(kept());"
+            "blocked = true; saveSnoozes({ 'care-descale': end }); seen.push(kept());"
+            "process.stdout.write(JSON.stringify(seen));"
+        )
+        assert run_node(script) == [["tank-low"], ["care-backflush"], ["care-descale"]]
 
 
 class TestOfflineRules:
@@ -2518,7 +2806,7 @@ class TestReferenceShot:
         assert "renderBeans(data.beans," in block("render")
         poll = block("poll")
         assert poll.index("render(data, readAt);") < poll.index(
-            "await refreshHeroCurve(data);"
+            "await refreshHeroCurve(renderedStatus);"
         )
 
     def test_actions_toast_and_setting_copy(self):
@@ -3065,7 +3353,7 @@ class TestShotDetailRefresh:
         for head in ("async function poll(", "async function refreshStatus("):
             body = _page_function(page, head[head.index("function ") + 9 : -1])
             assert (
-                body.index("const readAt = ++memoryClock;")
+                body.index("const readAt = nextRead();")
                 < body.index("fetch('/api/status'")
                 < body.index(", readAt);")
             )

@@ -1501,6 +1501,58 @@
   }
   .care-row .reset { flex: 0 0 auto; }
 
+  /* ---- alert banners ---- */
+  /* The two live regions are always in the page, empty while there is
+     nothing to say. The gap is under each banner, so empty takes no room. */
+  .alert-item {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px 10px;
+    margin: 0 0 8px;
+    padding: 10px 14px;
+    border: 1px solid var(--notice);
+    border-radius: var(--radius);
+    background: var(--notice-bg);
+    color: var(--ink);
+  }
+  .alert-item.critical {
+    border-color: var(--alert);
+    background: var(--alert);
+    color: var(--alert-ink);
+  }
+  .alert-icon {
+    flex: none;
+    width: 22px;
+    height: 22px;
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 1.8;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+  }
+  .alert-text { flex: 1 1 180px; min-width: 0; }
+  .alert-title { font-size: 15px; font-weight: 700; line-height: 1.3; }
+  .alert-detail {
+    font-size: 13px;
+    font-weight: 500;
+    line-height: 1.35;
+    font-variant-numeric: tabular-nums;
+  }
+  .alert-actions { display: flex; flex: 0 0 auto; gap: 8px; }
+  .alert-actions .reset { padding: 10px 14px; }
+  .alert-actions .alert-snooze { background: transparent; border-color: var(--mute); }
+  #alerts:focus { outline: none; }
+  #alerts:focus-visible { outline: 2px solid var(--ink-soft); outline-offset: 2px; }
+  @media (min-width: 1000px) {
+    #alerts, #alerts-status { display: flex; }
+    #alerts { flex: 0 0 auto; }
+    #alerts > :not(:empty) { flex: 1 1 0; min-width: 0; }
+    #alerts-critical:not(:empty) + #alerts-status:not(:empty) { margin-left: 8px; }
+    #alerts-status { gap: 8px; }
+    #alerts-status .alert-item { flex: 1 1 0; min-width: 0; }
+  }
+
   /* Tank and room share a row. The tank leads with shots left. */
   .pair {
     display: grid;
@@ -2543,6 +2595,12 @@
   <p class="for-line" id="for-line" hidden></p>
 </header>
 
+<!-- Only changed text is read out, not the whole region again. -->
+<div id="alerts" tabindex="-1">
+  <div id="alerts-critical" role="alert"></div>
+  <div id="alerts-status" role="status" aria-atomic="false"></div>
+</div>
+
 <div class="stack">
   <div class="card state" id="state" data-state="unknown">
     <div class="state-band" id="state-band">
@@ -2933,6 +2991,10 @@ function applyPill(card, label) {
   if (kind) card.classList.add(kind);
   const mark = document.getElementById('alert-mark');
   if (mark) mark.hidden = kind !== 'alert';
+  // The banner already reads this one out. Twice would be noise.
+  document.getElementById('state-label').setAttribute(
+    'aria-live', kind === 'alert' && DashboardLogic.alertBanners ? 'off' : 'polite'
+  );
   return DashboardLogic.pillLabel(label);
 }
 
@@ -3439,6 +3501,12 @@ let shotMemory = {};
 // can start before a save's answer and come after it.
 let memoryClock = 0;
 let memoryAt = 0;
+// Orders the reads, as the time each was sent, so a read can also be told
+// from a snooze saved before or after it. Never the same twice.
+function nextRead() {
+  memoryClock = Math.max(memoryClock + 1, Date.now());
+  return memoryClock;
+}
 let selectedShotId = null;
 const shotCache = new Map();
 let shotLoadToken = 0;
@@ -4771,6 +4839,7 @@ function renderRoom(sensors) {
 }
 
 function renderTank(tank) {
+  shownTank = tank;
   const view = DashboardLogic.tankView(tank, activeProfile);
   document.getElementById('tank-used-line').textContent = view.used || '';
   const lead = document.getElementById('tank-lead');
@@ -4873,7 +4942,14 @@ function renderToday(machine) {
   document.getElementById('tagline').textContent = text;
 }
 
+// The status on screen, and when it was read.
+let renderedStatus = null;
+let renderedAt = 0;
+
 function render(data, readAt) {
+  // A slow poll can answer after a newer refresh. Its old state must not take
+  // a pressure warning down.
+  if (readAt < renderedAt) return;
   machineState = data.machine;
   applyMachineChrome(data.machine_profile, data.globals);
   renderState(data.machine, data.pressure, data.shots && data.shots.recent);
@@ -4891,13 +4967,21 @@ function render(data, readAt) {
 
   const tankCard = document.getElementById('tank-card');
   tankCard.hidden = !DashboardLogic.sensorCardVisible(true, !!data.tank);
-  if (data.tank) renderTank(data.tank);
+  // A read sent before a refill was saved, or before the one on screen, is older.
+  if (data.tank && !(readAt < tankAt)) {
+    tankAt = readAt;
+    renderTank(data.tank);
+  }
   renderCare(data.maintenance, readAt);
+  alertsLive = true;
+  paintAlerts();
 
   renderRoom(data.other || []);
 
   hasPayload = true;
   document.getElementById('skeletons').hidden = true;
+  renderedStatus = data;
+  renderedAt = readAt;
 }
 
 let toastTimer = null;
@@ -4919,6 +5003,7 @@ function syncTankControl() {
     careDone(kind).setAttribute('aria-disabled', allowed ? 'false' : 'true');
     if (!allowed) armCare(kind, false);
   });
+  paintAlerts();
 }
 
 // Pill, banner, skeletons and the stale tags. Called the moment the
@@ -4976,6 +5061,7 @@ function paintOfflineChrome() {
 
 function setConnected(ok) {
   connected = ok;
+  alertsLive = ok;
   paintOfflineChrome();
 }
 
@@ -4997,6 +5083,17 @@ resetButton.addEventListener('click', async () => {
 
   clearTimeout(armedTimer);
   disarmReset();
+  await saveRefill();
+});
+
+// The level on screen, and the read it is from.
+let shownTank = null;
+let tankAt = 0;
+let refillPending = false;
+
+async function saveRefill() {
+  if (refillPending) return;
+  refillPending = true;
   try {
     const res = await fetch('/api/tank/reset', {
       method: 'POST',
@@ -5014,12 +5111,17 @@ resetButton.addEventListener('click', async () => {
       disarmReset();
       return;
     }
-    renderTank(await res.json());
+    const tank = await res.json();
+    tankAt = nextRead();
+    renderTank(tank);
+    paintAlerts();
   } catch (err) {
     showToast(DashboardLogic.resetFailureToast(null, null));
     disarmReset();
+  } finally {
+    refillPending = false;
   }
-});
+}
 
 let tankIsEmpty = true;
 
@@ -5076,14 +5178,16 @@ function armCare(kind, armed) {
 
 // The read each reminder shows. A poll sent before Done answered is older.
 const careAt = { backflush: 0, descale: 0 };
+const shownCare = {};
 
 // A reset answers for its own kind only: another reset may have ended since.
-function renderCare(maintenance, readAt = ++memoryClock, kinds = CARE_KINDS) {
+function renderCare(maintenance, readAt = nextRead(), kinds = CARE_KINDS) {
   // An older cached script has no formatter: leave the card out.
   if (typeof DashboardLogic.careReminder !== 'function') return;
   kinds.forEach(kind => {
     if (readAt < careAt[kind]) return;
     careAt[kind] = readAt;
+    shownCare[kind] = maintenance && maintenance[kind];
     const view = DashboardLogic.careReminder(
       kind, maintenance && maintenance[kind], Date.now()
     );
@@ -5115,6 +5219,11 @@ async function finishCare(kind) {
     return;
   }
   armCare(kind, false);
+  await saveCare(kind);
+}
+
+async function saveCare(kind) {
+  if (carePending.has(kind)) return;
   carePending.add(kind);
   let status = null;
   try {
@@ -5125,6 +5234,7 @@ async function finishCare(kind) {
     status = res.status;
     if (res.ok) {
       renderCare((await res.json()).maintenance, undefined, [kind]);
+      paintAlerts();
       return;
     }
   } catch (err) {
@@ -5140,11 +5250,17 @@ CARE_KINDS.forEach(kind => {
 });
 
 const refillNow = document.getElementById('refill-now');
-refillNow.addEventListener('click', async () => {
+refillNow.addEventListener('click', confirmRefill);
+
+// The refill a machine switch asks for.
+async function confirmRefill() {
   if (!DashboardLogic.tankPostAllowed(connected)) {
     showToast(DashboardLogic.resetFailureToast(null, null));
     return;
   }
+  // Shared with saveRefill: a second one would wipe what was used since.
+  if (refillPending) return;
+  refillPending = true;
   let res;
   try {
     res = await fetch('/api/machine-profile/refilled', {
@@ -5154,6 +5270,8 @@ refillNow.addEventListener('click', async () => {
   } catch (err) {
     showToast(DashboardLogic.resetFailureToast(null, null));
     return;
+  } finally {
+    refillPending = false;
   }
   if (!res.ok) {
     // Same toast as Tank filled: this is a refill, not a machine switch.
@@ -5167,12 +5285,187 @@ refillNow.addEventListener('click', async () => {
     showToast(DashboardLogic.resetFailureToast(res.status, error));
     return;
   }
+  tankAt = nextRead();
+  // The banner goes now, also when the read below fails.
+  shownTank = Object.assign({}, shownTank, { low: false, empty: false });
+  paintAlerts();
   try {
     await refreshStatus();
   } catch (err) {
     // The refill is saved; the next poll shows it.
   }
-});
+}
+
+// ---- alert banners -------------------------------------------------------
+
+const ALERT_ICONS = {
+  warning: GLYPHS.overpressure,
+  drop: '<path d="M12 3.5c3.6 4.2 5.8 7.2 5.8 10.2a5.8 5.8 0 0 1-11.6 0c0-3 2.2-6 5.8-10.2z"/>',
+  care: '<path d="M19.5 12a7.5 7.5 0 1 1-2.4-5.5M19.5 3.5v4h-4"/>',
+};
+const SNOOZE_KEY = 'baristaos.alerts.snoozed';
+// The banners in the page, by id. They are updated in place, so a poll does
+// not announce them again or take the focus.
+const alertItems = new Map();
+// The banner reads a reminder out, so the card must not do it as well. An
+// older cached script has no banners: the card keeps its role then.
+if (DashboardLogic.alertBanners) {
+  document.getElementById('care-card').removeAttribute('role');
+}
+// False once the readings are from before an outage.
+let alertsLive = true;
+// Used as is when the browser blocks localStorage or it is full.
+let snoozeText = '{}';
+let snoozeStored = true;
+
+function loadSnoozes() {
+  try {
+    // After a failed write, what is stored is older than this page's copy.
+    if (snoozeStored) snoozeText = localStorage.getItem(SNOOZE_KEY) || '{}';
+  } catch (err) {
+    // Blocked: this page's own copy still counts.
+  }
+  return DashboardLogic.readSnoozes(snoozeText, Date.now());
+}
+
+function saveSnoozes(snoozed) {
+  snoozeText = JSON.stringify(snoozed);
+  try {
+    localStorage.setItem(SNOOZE_KEY, snoozeText);
+    snoozeStored = true;
+  } catch (err) {
+    snoozeStored = false;
+    // Blocked or full: the snooze lasts until the page is reloaded.
+  }
+}
+
+function muteCritical(muted) {
+  const region = document.getElementById('alerts-critical');
+  if (muted) region.setAttribute('aria-live', 'off');
+  else region.removeAttribute('aria-live');
+}
+
+function paintAlerts() {
+  // An older cached script has no banners: the cards still show it all.
+  if (typeof DashboardLogic.alertBanners !== 'function') return;
+  const stored = loadSnoozes();
+  const snoozed = DashboardLogic.liftSnoozes(
+    stored, shownTank, shownCare, { tank: tankAt, ...careAt }
+  );
+  if (Object.keys(snoozed).length < Object.keys(stored).length) saveSnoozes(snoozed);
+  const banners = DashboardLogic.alertBanners({
+    machine: lastMachine, tank: shownTank, maintenance: shownCare,
+    live: alertsLive, snoozed, now: Date.now(),
+  });
+  let refocus = false;
+  alertItems.forEach((item, id) => {
+    if (banners.some(banner => banner.id === id)) return;
+    clearTimeout(item.timer);
+    refocus = refocus || item.root.contains(document.activeElement);
+    item.root.remove();
+    alertItems.delete(id);
+    // The next time the pressure is high is read out again.
+    if (id === 'overpressure') muteCritical(false);
+  });
+  if (refocus) document.getElementById('alerts').focus({ preventScroll: true });
+  const allowed = DashboardLogic.tankPostAllowed(connected);
+  banners.forEach((banner, index) => {
+    let item = alertItems.get(banner.id);
+    if (!item) {
+      item = buildAlert(banner);
+      alertItems.set(banner.id, item);
+      const region = document.getElementById(
+        banner.critical ? 'alerts-critical' : 'alerts-status'
+      );
+      // Most severe first, also when it comes in second.
+      const next = banners.slice(index + 1)
+        .map(later => alertItems.get(later.id))
+        .find(later => later && later.root.parentNode === region);
+      region.insertBefore(item.root, next ? next.root : null);
+    }
+    // Going offline or coming back rewords a warning that was already read out.
+    if (banner.critical && item.title.textContent !== banner.title) muteCritical(true);
+    if (item.title.textContent !== banner.title) item.title.textContent = banner.title;
+    if (item.detail.textContent !== banner.detail) item.detail.textContent = banner.detail;
+    item.cycle = banner.cycle;
+    if (item.button) {
+      item.button.setAttribute('aria-disabled', allowed ? 'false' : 'true');
+      if (!allowed) armAlert(item, false);
+    }
+  });
+}
+
+function buildAlert(banner) {
+  const part = (tag, className, parent) => {
+    const el = document.createElement(tag);
+    el.className = className;
+    if (parent) parent.append(el);
+    return el;
+  };
+  const item = { id: banner.id, cycle: banner.cycle, action: banner.action, armed: false, timer: null, button: null };
+  item.root = part('div', banner.critical ? 'alert-item critical' : 'alert-item');
+  item.root.innerHTML = '<svg class="alert-icon" viewBox="0 0 24 24" aria-hidden="true">' +
+    ALERT_ICONS[banner.icon] + '</svg>';
+  const text = part('div', 'alert-text', item.root);
+  item.title = part('div', 'alert-title', text);
+  item.title.textContent = banner.title;
+  item.detail = part('div', 'alert-detail', text);
+  item.detail.textContent = banner.detail;
+  if (!banner.action) return item;
+  const actions = part('div', 'alert-actions', item.root);
+  item.button = part('button', 'reset', actions);
+  item.button.type = 'button';
+  labelAlert(item);
+  item.button.addEventListener('click', () => runAlert(item));
+  if (banner.snooze) {
+    const snooze = part('button', 'reset alert-snooze', actions);
+    snooze.type = 'button';
+    snooze.textContent = 'Snooze';
+    snooze.setAttribute('aria-label', `Snooze for 8 hours, ${banner.title}`);
+    snooze.addEventListener('click', () => snoozeAlert(item));
+  }
+  return item;
+}
+
+function labelAlert(item) {
+  const spec = DashboardLogic.alertAction(item.action, item.armed);
+  item.button.classList.toggle('armed', item.armed);
+  item.button.textContent = spec.text;
+  item.button.setAttribute('aria-label', spec.name);
+}
+
+function armAlert(item, armed) {
+  clearTimeout(item.timer);
+  if (armed) item.timer = setTimeout(() => armAlert(item, false), 5000);
+  if (item.armed === armed) return;
+  item.armed = armed;
+  labelAlert(item);
+}
+
+// The same two taps, and the same requests, as the buttons on the cards.
+async function runAlert(item) {
+  if (!DashboardLogic.tankPostAllowed(connected)) return;
+  if (!item.armed) {
+    armAlert(item, true);
+    if (navigator.vibrate) navigator.vibrate(10);
+    return;
+  }
+  armAlert(item, false);
+  if (item.action !== 'refill') {
+    await saveCare(item.action);
+  } else if (DashboardLogic.tankView(shownTank, activeProfile).mode === 'refill') {
+    await confirmRefill();
+  } else {
+    await saveRefill();
+  }
+}
+
+function snoozeAlert(item) {
+  const until = Date.now() + DashboardLogic.SNOOZE_MS;
+  saveSnoozes(Object.assign(loadSnoozes(), { [item.id]: { until, cycle: item.cycle } }));
+  paintAlerts();
+  showToast('Snoozed for 8 hours');
+}
 
 document.getElementById('settings').addEventListener('click', openSettings);
 document.getElementById('settings-back').addEventListener('click', () => {
@@ -5553,7 +5846,7 @@ async function dismissUpgrade() {
 }
 
 async function refreshStatus() {
-  const readAt = ++memoryClock;
+  const readAt = nextRead();
   const res = await fetch('/api/status', { cache: 'no-store' });
   if (!res.ok) return;
   render(await res.json(), readAt);
@@ -6499,7 +6792,7 @@ async function poll() {
   // second polling loop that doubles the machine's load forever.
   if (pollInFlight) return;
   pollInFlight = true;
-  const readAt = ++memoryClock;
+  const readAt = nextRead();
   try {
     const res = await fetch('/api/status', { cache: 'no-store' });
     if (!res.ok) throw new Error(res.status);
@@ -6509,7 +6802,8 @@ async function poll() {
     // failures may count as misses or flip the connection lamp.
     try {
       render(data, readAt);
-      await refreshHeroCurve(data);
+      // Not `data`: render() skips it when a newer read is on screen.
+      await refreshHeroCurve(renderedStatus);
       missed = 0;
       backoff = 0;
       lastSeenAt = Date.now();

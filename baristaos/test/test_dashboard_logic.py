@@ -1359,6 +1359,14 @@ class TestWaterCard:
         assert phone["bars"] == current["bars"]
         assert phone["heights"] == current["heights"]
 
+    def test_a_service_not_yet_restarted_gets_plain_bars_and_no_key(self):
+        chart = [0] * 37 + [6, 3, 0]
+        for shot_ml in (None, [6, 3]):
+            drawn = self._render(chart, shot_ml)
+            assert drawn["bars"][-3:] == ["bar of-shot", "bar of-shot", "bar"]
+            assert drawn["heights"][-3:] == ["100.0%", "50.0%", "2px"]
+            assert drawn["scaleHidden"] is False and drawn["keyHidden"] is True
+
 
 class TestMeters:
     """Head and boiler share one card of linear meters. The dials are gone."""

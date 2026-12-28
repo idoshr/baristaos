@@ -4965,9 +4965,12 @@ function renderFlow(sensor) {
     `${(peak / bucketSeconds).toFixed(1)} ml/s`;
 
   const wet = sensor.chart.some(ml => ml > 0);
-  // The previous dashboard_logic.js from the cache has no flowSeries. Draw
-  // plain bars then, with no key.
-  const canSort = typeof DashboardLogic.flowSeries === 'function';
+  // Just after an update, the cached dashboard_logic.js can still lack
+  // flowSeries, or the service not yet restarted can leave out chart_shot_ml.
+  // Draw plain bars then, with no key.
+  const canSort = typeof DashboardLogic.flowSeries === 'function'
+    && Array.isArray(sensor.chart_shot_ml)
+    && sensor.chart_shot_ml.length === sensor.chart.length;
   const chartEl = document.getElementById('flow-chart');
   chartEl.classList.toggle('empty', !wet);
   // No water, no scale: there is nothing to measure on it.

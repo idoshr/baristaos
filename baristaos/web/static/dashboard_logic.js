@@ -1821,6 +1821,8 @@
   }
 
   // ---- shot detail charts --------------------------------------------------
+  // The page before the shot sheet draws with shotChart. It stays, because
+  // that page can still be open, or cached, when this script replaces the old.
   // One SVG per series. Fixed floors keep one shot comparable with the
   // next; a peak past the floor scales that chart up.
   const SHOT_CHART = { width: 320, height: 96, pad: 6 };
@@ -1914,6 +1916,236 @@
         ? { x: (SHOT_CHART.pad + (markAt / tMax) * innerW).toFixed(1), t: markAt }
         : null,
     };
+  }
+
+  // ---- shot sheet (issue 36) -----------------------------------------------
+  // The full-screen detail of one shot: its headline figures, and one chart
+  // with pressure on the left axis and flow on the right.
+  const NO_FIGURE = "\u2014";
+
+  // The cup's weight and its ratio when a scale was connected. Otherwise the
+  // measured volume: ml is not a weight, so dose and ml stay side by side
+  // rather than as 1:2. A suspect volume is "?", as on the rest of the page.
+  function shotSheetFigures(shot, windowLow, windowHigh) {
+    const body = shot || {};
+    const suspect = body.volume_suspect === true;
+    const doseText = shotAmount(body.dose);
+    const gramsText = shotAmount(body.yield_g);
+    const volumeText = shotAmount(body.ml);
+    const brewRatio = wholeOrTenth(body.brew_ratio);
+    let yieldText = NO_FIGURE;
+    if (gramsText) yieldText = gramsText + " g";
+    else if (suspect) yieldText = "?";
+    else if (volumeText) yieldText = volumeText + " ml";
+    let ratio = NO_FIGURE;
+    if (gramsText) ratio = brewRatio ? "1:" + brewRatio : NO_FIGURE;
+    else if (doseText && suspect) ratio = "?";
+    else if (doseText && volumeText) ratio = doseText + " g : " + volumeText + " ml";
+    const timed = typeof body.seconds === "number" && isFinite(body.seconds);
+    const peak = wholeOrTenth(body.peak_head_bar);
+    const verdict = timed && !suspect
+      ? recentTile(body.seconds, body.ml, windowLow, windowHigh) : null;
+    return {
+      time: timed ? body.seconds.toFixed(1) + " s" : NO_FIGURE,
+      yield: yieldText,
+      ratio: ratio,
+      verdict: verdict ? { key: verdict.key, label: verdict.label } : null,
+      tiles: [
+        { label: "Dose", text: doseText ? doseText + " g" : NO_FIGURE },
+        { label: "Yield", text: yieldText },
+        { label: "Ratio", text: ratio },
+        { label: "Peak", text: peak ? peak + " bar" : NO_FIGURE },
+      ],
+    };
+  }
+
+  // Every row is there from the start, so nothing moves once it is filled in.
+  function shotSheetRows(shot) {
+    const body = shot || {};
+    const text = function (value) {
+      return typeof value === "string" && value.trim() ? value.trim() : NO_FIGURE;
+    };
+    const rated = typeof body.rating === "number" && body.rating >= 1 && body.rating <= 5;
+    return [
+      { label: "Bean", text: text(body.bean) },
+      { label: "Grind", text: text(body.grind) },
+      { label: "Rating", text: rated ? String(body.rating) : NO_FIGURE },
+      { label: "Note", text: text(body.note) },
+    ];
+  }
+
+  // The shots either side of this one. The list is newest first, so the
+  // previous shot is the one after it.
+  function shotNeighbours(shots, id) {
+    const list = Array.isArray(shots) ? shots : [];
+    const index = list.findIndex(function (shot) { return shot.id === id; });
+    const idAt = function (at) { return list[at] ? list[at].id : null; };
+    if (index < 0) return { previous: null, next: null };
+    return { previous: idAt(index + 1), next: idAt(index - 1) };
+  }
+
+  // Both axes have four steps, so one set of grid lines serves the two.
+  function sheetAxisMax(floor, values) {
+    const high = values.reduce(function (most, value) {
+      return typeof value === "number" && isFinite(value) ? Math.max(most, value) : most;
+    }, floor);
+    return Math.ceil(high / 4 - 1e-9) * 4;
+  }
+
+  function timedSamples(samples) {
+    return (Array.isArray(samples) ? samples : []).filter(function (sample) {
+      return sample && typeof sample.t === "number" && isFinite(sample.t);
+    });
+  }
+
+  // Paths are on a 1000 by 1000 grid that the page stretches over the plot.
+  // Labels and marks are fractions of it, laid over the plot as text.
+  // options: refSamples, windowLow, windowHigh, markAt, and the saved peaks
+  // (peakHead, peakFlow, refPeakHead, refPeakFlow): a peak can fall between
+  // two samples.
+  function shotSheetChart(samples, options) {
+    const opts = options || {};
+    const own = timedSamples(samples);
+    const ref = timedSamples(opts.refSamples);
+    const all = own.concat(ref);
+    const values = function (key) {
+      return all.map(function (sample) { return sample[key]; });
+    };
+    const low = typeof opts.windowLow === "number" ? opts.windowLow : 25;
+    const high = typeof opts.windowHigh === "number" ? opts.windowHigh : 30;
+    // Always past the target window, so a short shot shows how short it was.
+    const tMax = Math.max(shotChartsTMax(own, ref), high + 2);
+    const barMax = sheetAxisMax(12, values("head_bar").concat(
+      values("boiler_bar"), [opts.peakHead, opts.refPeakHead]));
+    const flowMax = sheetAxisMax(4, values("flow_mls").concat(
+      [opts.peakFlow, opts.refPeakFlow]));
+    const points = function (list, key, max) {
+      return finiteSamples(list, key).map(function (sample) {
+        const share = Math.max(0, Math.min(1, sample[key] / max));
+        return [Math.max(0, sample.t) / tMax * 1000, (1 - share) * 1000];
+      });
+    };
+    // One reading alone is a dot: a line to itself, with round ends.
+    const line = function (list) {
+      return chartLine(list.length === 1 ? list.concat(list) : list);
+    };
+    const flow = points(own, "flow_mls", flowMax);
+    const steps = [0, 1, 2, 3, 4];
+    const step = tMax <= 40 ? 10 : tMax <= 90 ? 20 : 60;
+    const timeTicks = [];
+    for (let t = 0; t <= tMax; t += step) timeTicks.push({ value: t, at: t / tMax });
+    const marked = typeof opts.markAt === "number" && opts.markAt >= 0 && opts.markAt <= tMax;
+    return {
+      tMax: tMax,
+      barMax: barMax,
+      flowMax: flowMax,
+      barTicks: steps.map(function (n) { return { value: barMax / 4 * n, at: 1 - n / 4 }; }),
+      flowTicks: steps.map(function (n) { return { value: flowMax / 4 * n, at: 1 - n / 4 }; }),
+      timeTicks: timeTicks,
+      window: { from: low / tMax, to: high / tMax },
+      guide: 1 - 9 / barMax,
+      head: line(points(own, "head_bar", barMax)),
+      boiler: line(points(own, "boiler_bar", barMax)),
+      flow: line(flow),
+      flowFill: flow.length > 1
+        ? chartLine(flow) + " L" + flow[flow.length - 1][0].toFixed(1) + " 1000 L" +
+          flow[0][0].toFixed(1) + " 1000 Z"
+        : "",
+      refHead: line(points(ref, "head_bar", barMax)),
+      refFlow: line(points(ref, "flow_mls", flowMax)),
+      mark: marked ? opts.markAt / tMax : null,
+    };
+  }
+
+  // The reading nearest a moment, for the crosshair.
+  function shotReadingAt(samples, t) {
+    const list = timedSamples(samples);
+    if (!list.length || typeof t !== "number" || !isFinite(t)) return null;
+    return list.reduce(function (best, sample) {
+      return Math.abs(sample.t - t) < Math.abs(best.t - t) ? sample : best;
+    });
+  }
+
+  const SCRUB_STEP_S = 0.5;
+  const SCRUB_PAGE_S = 5;
+
+  // Where a key moves the crosshair, or null for a key that does not. It
+  // always lands on another reading, also across a gap longer than a step.
+  // With no crosshair yet, any of the keys starts it from the first reading.
+  function shotScrubKey(samples, t, key) {
+    const list = timedSamples(samples);
+    if (!list.length) return null;
+    const first = list[0].t;
+    const last = list[list.length - 1].t;
+    const move = {
+      ArrowRight: SCRUB_STEP_S, ArrowUp: SCRUB_STEP_S, PageUp: SCRUB_PAGE_S,
+      ArrowLeft: -SCRUB_STEP_S, ArrowDown: -SCRUB_STEP_S, PageDown: -SCRUB_PAGE_S,
+    }[key];
+    if (key === "Home") return first;
+    if (key === "End") return last;
+    if (!move) return null;
+    if (typeof t !== "number") return first;
+    const wanted = t + move;
+    const passed = list.filter(function (sample) {
+      return move > 0 ? sample.t >= wanted - 1e-6 : sample.t <= wanted + 1e-6;
+    });
+    if (!passed.length) return move > 0 ? last : first;
+    return move > 0 ? passed[0].t : passed[passed.length - 1].t;
+  }
+
+  // The crosshair's words. A suspect volume makes the flow "?" too: it comes
+  // from the same pulses.
+  function shotReadingText(reading, suspect) {
+    if (!reading) return "";
+    const figure = function (value, unit) {
+      const text = wholeOrTenth(value);
+      return (text || NO_FIGURE) + " " + unit;
+    };
+    const parts = [
+      reading.t.toFixed(1) + " s",
+      figure(reading.head_bar, "bar"),
+      suspect ? "? ml/s" : figure(reading.flow_mls, "ml/s"),
+    ];
+    if (wholeOrTenth(reading.boiler_bar)) {
+      parts.push("boiler " + figure(reading.boiler_bar, "bar"));
+    }
+    return parts.join(" \u00b7 ");
+  }
+
+  // The chart in words, for a screen reader.
+  function shotChartSummary(shot, samples, options) {
+    const body = shot || {};
+    const opts = options || {};
+    const list = timedSamples(samples);
+    if (!list.length) return "";
+    const peakOf = function (key, unit, name) {
+      const top = finiteSamples(list, key).reduce(function (best, sample) {
+        return !best || sample[key] > best[key] ? sample : best;
+      }, null);
+      return top
+        ? name + " peaks at " + top[key].toFixed(1) + " " + unit + ", " +
+          top.t.toFixed(1) + " s in."
+        : "No " + name.toLowerCase() + " readings.";
+    };
+    const out = [
+      "Pressure and flow over " + list[list.length - 1].t.toFixed(1) + " seconds.",
+      peakOf("head_bar", "bar", "Pressure"),
+      body.volume_suspect === true
+        ? "The flow is not reliable." : peakOf("flow_mls", "ml/s", "Flow"),
+    ];
+    if (typeof body.seconds === "number" && isFinite(body.seconds)) {
+      const verdict = shotVerdict(body.seconds, opts.windowLow, opts.windowHigh).key;
+      const where = { fast: "before", good: "inside", long: "after" }[verdict];
+      const low = typeof opts.windowLow === "number" ? opts.windowLow : 25;
+      const high = typeof opts.windowHigh === "number" ? opts.windowHigh : 30;
+      out.push("The shot ended " + where + " the target window, " + low + " to " + high +
+        " seconds.");
+    }
+    if (typeof opts.markAt === "number") {
+      out.push("Possible channeling marked at " + opts.markAt.toFixed(1) + " s.");
+    }
+    if (opts.reference) out.push("The reference shot is shown as dashed lines.");
+    return out.join(" ");
   }
 
   // The reference behind the live curve, on the hero's own scale.
@@ -2511,6 +2743,14 @@
     clipShotSamples: clipShotSamples,
     shotRatio: shotRatio,
     shotDetailLines: shotDetailLines,
+    shotSheetFigures: shotSheetFigures,
+    shotSheetRows: shotSheetRows,
+    shotNeighbours: shotNeighbours,
+    shotSheetChart: shotSheetChart,
+    shotReadingAt: shotReadingAt,
+    shotScrubKey: shotScrubKey,
+    shotReadingText: shotReadingText,
+    shotChartSummary: shotChartSummary,
     scaleLine: scaleLine,
     scaleSettingsText: scaleSettingsText,
     shotFormDefaults: shotFormDefaults,

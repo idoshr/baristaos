@@ -1839,12 +1839,6 @@ class TestDesktopGrid:
         assert "syncDeskRecent" in self.page
         assert "#history-card { grid-column" not in block
 
-    def test_rating_row_gets_the_class_its_desktop_order_uses(self):
-        assert ".shot-detail.rating { order: 1; }" in self.page
-        paint = self.page[self.page.find("function paintShot(") :]
-        paint = paint[: paint.find("\nfunction ")]
-        assert "line.label === 'Rating' ? ' rating'" in paint
-
     def test_a_failed_refill_confirm_says_the_refill_was_not_saved(self):
         handler = self.page.split("refillNow.addEventListener", 1)[1]
         handler = handler.split("\n});", 1)[0]
@@ -1854,18 +1848,15 @@ class TestDesktopGrid:
         assert "DashboardLogic.resetFailureToast(null, null)" in handler
 
     def test_shot_sheet_keeps_details_and_edit_form_under_the_charts(self):
-        # Edit swaps .shot-details for .shot-form. Both must sit under the
-        # charts on desktop, or the form jumps above them, out of view.
-        assert '<div class="shot-charts">${charts}</div>' in self.page
-        sheet = self.page[self.page.find("#shot-sheet { display: flex;") :]
-        sheet = sheet[: sheet.find("\n  }")]
-        charts = re.search(r"#shot-sheet \.shot-charts \{ order: (\d+); \}", sheet)
-        below = re.search(
-            r"#shot-sheet \.shot-details,\s*#shot-sheet \.shot-form \{ order: (\d+); \}",
-            sheet,
+        # Edit swaps .shot-details for .shot-form in place, so both sit
+        # under the chart, and no rule moves them.
+        paint = _page_function(self.page, "paintShot")
+        added = paint[paint.index("  detail.append(\n") :]
+        assert added.index("shotChartPanel(") < added.index("details,")
+        assert "existing.replaceWith(form);" in _page_function(
+            self.page, "openShotForm"
         )
-        assert charts and below
-        assert int(below.group(1)) > int(charts.group(1))
+        assert not re.search(r"\.shot-(charts|details|form) \{ order:", self.page)
 
 
 class TestTokens:
@@ -2779,9 +2770,8 @@ class TestReferenceShot:
     def test_the_reference_sits_behind_the_shot(self):
         assert self.page.find('id="hero-ref"') < self.page.find('id="hero-area"')
         assert self.page.find('id="hero-area"') < self.page.find('id="hero-line"')
-        block = self.page[self.page.find("function chartBlock(") :]
-        block = block[: block.find("\nfunction ")]
-        assert block.find("${guideLine}${refLine}") < block.find("fill")
+        chart = _page_function(self.page, "chartMarkup")
+        assert 0 < chart.index("figure.refHead") < chart.index("figure.flowFill")
         paint = self.page[self.page.find("function paintHeroCurve(") :]
         paint = paint[: paint.find("\nfunction ")]
         assert "slot.source === 'live'" in paint
@@ -2901,7 +2891,7 @@ class TestReferenceShot:
             "if ((referencesMoved || flagsMoved) && selectedShotId != null && !editing)"
             in recent
         )
-        assert "showShot(selectedShotId, false, { keepEdits: true });" in recent
+        assert "showShot(selectedShotId, { keepEdits: true });" in recent
         # Details opened while that repaint waits on the shot or its reference
         # are not replaced either. Cancel still repaints: it is not keepEdits.
         show = page[page.index("async function showShot") :]
@@ -2914,17 +2904,16 @@ class TestReferenceShot:
         # A failed repaint of the shot on screen leaves the open details
         # alone too, and reads the shot again (#163).
         failed = show[show.index("} catch (err) {") :]
-        assert failed.index("if (shown) {") < failed.index("Couldn\\'t load this shot.")
-        assert failed.index("retryShot(id, failures + 1);") < failed.index(
-            "Couldn\\'t load this shot."
-        )
+        error = failed.index("paintListedShot(detail, id, 'failed');")
+        assert failed.index("if (shown) {") < error
+        assert failed.index("retryShot(id, failures + 1);") < error
         assert (
             "cancel.addEventListener('click', () => cancelShotForm(form, existing, shot));"
             in page
         )
         cancel = page[page.index("function cancelShotForm(") :]
         cancel = cancel[: cancel.index("\n}\n")]
-        assert "showShot(shot.id, false);" in cancel
+        assert "showShot(shot.id);" in cancel
         # The live setting alone does not move the detail's comparison.
         apply = page[page.index("function applyReferences") :]
         apply = apply[: apply.index("\n}\n")]
@@ -2995,20 +2984,17 @@ class TestChannelingChip:
 
     def test_the_detail_and_the_history_row_show_the_chip(self):
         page = self.page
-        paint = page[page.index("function paintShot(") :]
-        paint = paint[: paint.index("\n}\n")]
-        assert "shotChanneling(shot)" in paint
-        assert "channelingChip(channeling, true)" in paint
-        assert "tip.textContent = channeling.tip;" in paint
-        assert "channeling ? channeling.at : null" in paint
+        notes = _page_function(page, "shotNotesPanel")
+        assert "shotChanneling(shot)" in notes
+        assert "channelingChip(channeling, true)" in notes
+        assert "tip.textContent = channeling.tip;" in notes
+        panel = _page_function(page, "shotChartPanel")
+        assert "channeling ? channeling.at : null" in panel
         row = page[page.index("function paintHistoryList(") :]
         row = row[: row.index("\n}\n")]
         assert "shotChanneling(shot)" in row
         assert "channelingChip(channeling, false)" in row
-        chart = page[page.index("function chartBlock(") :]
-        chart = chart[: chart.index("\n}\n")]
-        assert 'class="channeling-mark"' in chart
-        assert "possible channeling marked at" in chart
+        assert 'class="channeling-mark"' in _page_function(page, "chartMarkup")
 
     def test_an_older_cached_logic_module_gives_no_chip_not_an_error(self):
         # Just after an update the page can run with the previous
@@ -3057,7 +3043,7 @@ class TestChannelingChip:
             "(referencesMoved || flagsMoved) && selectedShotId != null && !editing"
             in same
         )
-        assert "showShot(selectedShotId, false, { keepEdits: true });" in same
+        assert "showShot(selectedShotId, { keepEdits: true });" in same
         # Other changes too: the cache is checked before the open shot repaints.
         moved = recent[recent.index("historySig = historySigNext;") :]
         assert moved.index("dropStaleFlags(recent);") < moved.index("showShot(")
@@ -3088,8 +3074,9 @@ class TestChannelingChip:
 PAGE = Path(__file__).resolve().parents[1] / "web" / "static" / "index.html"
 
 # The page's own history and shot detail code, run in node against a
-# stand-in sheet, fetch and timers. Only the painting of a detail is
-# stubbed: a painted sheet reads "painted <id> <grind>".
+# stand-in sheet, fetch and timers. Only the painting of a detail and the
+# opening of the screen around it are stubbed: a painted sheet reads
+# "painted <id> <grind>", or "loading <id>" and "failed <id>" without a curve.
 SHEET_FUNCTIONS = (
     "renderRecent",
     "shotFormSig",
@@ -3098,7 +3085,11 @@ SHEET_FUNCTIONS = (
     "applyReferences",
     "loadShot",
     "referenceShotFor",
-    "toggleShot",
+    "openShotScreen",
+    "closeShotScreen",
+    "leaveMissingShot",
+    "stepShot",
+    "paintListedShot",
     "showShot",
     "retryShot",
     "cancelShotForm",
@@ -3147,13 +3138,20 @@ const out = {};
     get isConnected() { return sheet.formOpen; },
     replaceWith() { sheet.formOpen = false; },
   };
-  function paintShot(detail, shot) {
-    detail.dataset.shotId = String(shot.id);
-    detail.innerHTML = `painted ${shot.id} ${shot.grind}`;
-    detail.painted = shot;
+  function paintShot(detail, shot, reference, state) {
+    if (state) delete detail.dataset.shotId;
+    else detail.dataset.shotId = String(shot.id);
+    detail.innerHTML = state ? `${state} ${shot.id}` : `painted ${shot.id} ${shot.grind}`;
+    detail.painted = state ? null : shot;
   }
-  const reveals = [];
-  function revealShot(detail) { reveals.push(detail.innerHTML); }
+  // The screen around the sheet: open or not, and the last toast.
+  let screenOpen = false;
+  function showShotSheet() { screenOpen = true; }
+  function hideShotSheet() { screenOpen = false; }
+  const toasts = [];
+  function showToast(text) { toasts.push(text); }
+  function syncShotActions() {}
+  function focusShotEdit() {}
   function paintHistoryNote() {}
   function paintRecentTiles() {}
   function paintHistoryList() {}
@@ -3207,6 +3205,7 @@ const out = {};
   const shotCache = new Map();
   let shotLoadToken = 0;
   let shotRetryTimer = null;
+  let shotScrub = null;
   // A move another phone made reads the bag list again: not followed here.
   let beanWriteEpoch = 0;
   function loadBeans() {}
@@ -3230,11 +3229,10 @@ const out = {};
   async function openShot() {
     poll([summary({})]);
     serve = () => answer(full({}));
-    toggleShot(5);
+    openShotScreen(5);
     await settle();
     writes.length = 0;
     reads.length = 0;
-    reveals.length = 0;
   }
 
   /*SCENARIO*/
@@ -3244,10 +3242,8 @@ const out = {};
 );
 """
 
-READING = '<div class="history-meta">Reading the curve…</div>'
-LOAD_ERROR = (
-    '<div class="history-meta">Couldn\'t load this shot. Tap to try again.</div>'
-)
+READING = "loading 5"
+LOAD_ERROR = "failed 5"
 
 
 def _page_function(page, name):
@@ -3270,6 +3266,241 @@ def run_sheet(scenario):
     return run_node(script)
 
 
+class TestShotSheet:
+    """Issue 36: one shot, full screen, with one combined chart."""
+
+    page = PAGE.read_text(encoding="utf-8")
+    SHOT = {
+        "id": 5,
+        "seconds": 27.4,
+        "ml": 36.2,
+        "dose": 18,
+        "peak_head_bar": 9.21,
+        "peak_flow_mls": 2.4,
+    }
+    SAMPLES = [
+        {"t": 0, "head_bar": 0, "boiler_bar": 1.2, "flow_mls": 0},
+        {"t": 10, "head_bar": 9, "boiler_bar": 1.2, "flow_mls": 2},
+        {"t": 10.3, "head_bar": 9.2, "boiler_bar": 1.2, "flow_mls": 1.8},
+        {"t": 20, "head_bar": 6, "boiler_bar": None, "flow_mls": None},
+    ]
+
+    def _figures(self, **fields):
+        shot = dict(self.SHOT, **fields)
+        return call("logic.shotSheetFigures(%s, 25, 30)" % json.dumps(shot))
+
+    def _chart(self, samples, **options):
+        return call(
+            "logic.shotSheetChart(%s, %s)" % (json.dumps(samples), json.dumps(options))
+        )
+
+    def test_the_figures_with_and_without_a_scale(self):
+        plain = self._figures()
+        assert plain["time"] == "27.4 s"
+        assert plain["verdict"] == {"key": "good", "label": "On target"}
+        assert plain["tiles"] == [
+            {"label": "Dose", "text": "18 g"},
+            {"label": "Yield", "text": "36.2 ml"},
+            # ml is not a weight, so this is not written as 1:2.
+            {"label": "Ratio", "text": "18 g : 36.2 ml"},
+            {"label": "Peak", "text": "9.2 bar"},
+        ]
+        scale = self._figures(yield_g=37.0, brew_ratio=2.06)
+        assert (scale["yield"], scale["ratio"]) == ("37 g", "1:2.1")
+        no_dose = self._figures(yield_g=37.0, dose=None)
+        assert (no_dose["yield"], no_dose["ratio"]) == ("37 g", "—")
+
+    def test_missing_and_suspect_figures_keep_their_places(self):
+        bare = call("logic.shotSheetFigures({}, 25, 30)")
+        assert [tile["text"] for tile in bare["tiles"]] == ["—"] * 4
+        assert bare["verdict"] is None
+        suspect = self._figures(volume_suspect=True)
+        assert (suspect["yield"], suspect["ratio"]) == ("?", "?")
+        assert suspect["verdict"] is None
+        rows = call("logic.shotSheetRows({bean: ' Kenya ', rating: 9})")
+        assert rows == [
+            {"label": "Bean", "text": "Kenya"},
+            {"label": "Grind", "text": "—"},
+            {"label": "Rating", "text": "—"},
+            {"label": "Note", "text": "—"},
+        ]
+
+    def test_previous_is_the_older_shot(self):
+        shots = "[{id: 9}, {id: 7}, {id: 4}]"
+        assert call("logic.shotNeighbours(%s, 7)" % shots) == {"previous": 4, "next": 9}
+        assert call("logic.shotNeighbours(%s, 9)" % shots)["next"] is None
+        assert call("logic.shotNeighbours(%s, 4)" % shots)["previous"] is None
+        gone = {"previous": None, "next": None}
+        assert call("logic.shotNeighbours(%s, 5)" % shots) == gone
+
+    def test_pressure_and_flow_share_the_time_axis_on_their_own_scales(self):
+        chart = self._chart(self.SAMPLES, windowLow=25, windowHigh=30)
+        # A 20 s shot still shows the whole target window.
+        assert chart["tMax"] == 32
+        assert chart["window"] == {"from": 25 / 32, "to": 30 / 32}
+        assert [tick["value"] for tick in chart["barTicks"]] == [0, 3, 6, 9, 12]
+        assert [tick["value"] for tick in chart["flowTicks"]] == [0, 1, 2, 3, 4]
+        assert [tick["value"] for tick in chart["timeTicks"]] == [0, 10, 20, 30]
+        head = _path_points(chart["head"])
+        flow = _path_points(chart["flow"])
+        # 9 of 12 bar and 2 of 4 ml/s, both 10 s in.
+        assert head[1] == (312.5, 250.0)
+        assert flow[1] == (312.5, 500.0)
+        assert head[-1] == (625.0, 500.0)
+        assert chart["guide"] == 0.25
+
+    def test_a_saved_peak_and_the_reference_lift_the_scale(self):
+        ref = [{"t": 0, "head_bar": 8, "flow_mls": 1}, {"t": 38, "head_bar": 8}]
+        chart = self._chart(self.SAMPLES, peakHead=12.4, peakFlow=6, refSamples=ref)
+        assert (chart["barMax"], chart["flowMax"], chart["tMax"]) == (16, 8, 38)
+        assert _path_points(chart["refHead"])[-1] == (1000.0, 500.0)
+        # One flow reading is a dot, not nothing.
+        assert len(_path_points(chart["refFlow"])) == 2
+        assert self._chart(self.SAMPLES)["refHead"] == ""
+
+    def test_the_channeling_mark_sits_on_the_time_axis(self):
+        assert self._chart(self.SAMPLES, markAt=16)["mark"] == 0.5
+        for at in (None, -1, 99):
+            assert self._chart(self.SAMPLES, markAt=at)["mark"] is None
+
+    def test_scrubbing_reads_the_nearest_sample(self):
+        samples = json.dumps(self.SAMPLES)
+
+        def read(t, suspect="false"):
+            return call(
+                "logic.shotReadingText(logic.shotReadingAt(%s, %s), %s)"
+                % (samples, t, suspect)
+            )
+
+        assert read(9) == "10.0 s · 9.0 bar · 2.0 ml/s · boiler 1.2 bar"
+        assert read(-4).startswith("0.0 s")
+        assert read(99) == "20.0 s · 6.0 bar · — ml/s"
+        assert "? ml/s" in read(9, "true")
+        assert call("logic.shotReadingAt([], 3)") is None
+
+    def test_the_keys_step_through_the_readings(self):
+        samples = json.dumps(self.SAMPLES)
+
+        def step(t, key):
+            return call(
+                "logic.shotScrubKey(%s, %s, '%s')" % (samples, json.dumps(t), key)
+            )
+
+        assert step(None, "ArrowRight") == 0
+        # Across a gap, to the next reading rather than nowhere.
+        assert step(0, "ArrowRight") == 10
+        assert step(10, "ArrowRight") == 20
+        assert step(20, "ArrowRight") == 20
+        assert step(20, "ArrowLeft") == 10.3
+        assert step(10, "PageDown") == 0
+        assert (step(10, "Home"), step(10, "End")) == (0, 20)
+        assert step(10, "Tab") is None
+
+    def test_the_chart_in_words(self):
+        text = call(
+            "logic.shotChartSummary(%s, %s, {windowLow: 25, windowHigh: 30,"
+            " markAt: 15.1, reference: true})"
+            % (json.dumps(self.SHOT), json.dumps(self.SAMPLES))
+        )
+        assert text == (
+            "Pressure and flow over 20.0 seconds. "
+            "Pressure peaks at 9.2 bar, 10.3 s in. Flow peaks at 2.0 ml/s, 10.0 s in. "
+            "The shot ended inside the target window, 25 to 30 seconds. "
+            "Possible channeling marked at 15.1 s. "
+            "The reference shot is shown as dashed lines."
+        )
+        assert call("logic.shotChartSummary({}, [], {})") == ""
+
+    def test_stepping_between_shots(self):
+        out = run_sheet(
+            """
+          poll([summary({ id: 6 }), summary({}), summary({ id: 4 })]);
+          serve = url => answer(full({ id: Number(url.split('/').pop()) }));
+          openShotScreen(5);
+          await settle();
+          shotScrub = { id: 5, t: 3 };
+          stepShot('previous');
+          await settle();
+          out.previous = [sheet.innerHTML, selectedShotId, shotScrub];
+          stepShot('previous');
+          out.oldest = selectedShotId;
+          stepShot('next');
+          stepShot('next');
+          await settle();
+          out.next = sheet.innerHTML;
+          // Not away from a form being edited.
+          sheet.formOpen = true;
+          stepShot('previous');
+          out.editing = selectedShotId;
+        """
+        )
+        assert out["previous"] == ["painted 4 12", 4, None]
+        assert out["oldest"] == 4
+        assert out["next"] == "painted 6 12"
+        assert out["editing"] == 6
+
+    def test_closing_leaves_nothing_behind(self):
+        out = run_sheet(
+            """
+          poll([summary({})]);
+          let release;
+          serve = () => new Promise(resolve => { release = () => resolve(answer(full({}))); });
+          openShotScreen(5);
+          out.open = screenOpen;
+          closeShotScreen();
+          release();
+          await settle();
+          out.closed = [screenOpen, sheet.innerHTML, selectedShotId];
+        """
+        )
+        assert out == {"open": True, "closed": [False, "", None]}
+
+    def test_a_shot_that_left_the_list_closes_the_sheet(self):
+        out = run_sheet(
+            """
+          await openShot();
+          poll([summary({ id: 6 })]);
+          out.gone = [screenOpen, selectedShotId, toasts.slice()];
+          poll([]);
+          out.toasts = toasts.length;
+        """
+        )
+        said = ["This shot is no longer in the list."]
+        assert out == {"gone": [False, None, said], "toasts": 1}
+
+    def test_every_control_has_a_fixed_place(self):
+        screen = self.page[self.page.index('id="shot-screen"') :]
+        screen = screen[: screen.index('id="settings-screen"')]
+        assert 'role="dialog" aria-modal="true" aria-labelledby="shot-title"' in screen
+        bar = screen[screen.index('class="shot-bar"') :]
+        for name in ("shot-edit", "shot-reference", "shot-share", "shot-visualizer"):
+            assert re.search(r'id="%s" disabled>' % name, bar)
+        # Outside the part that scrolls.
+        assert screen.index('id="shot-sheet"') < screen.index('class="shot-bar"')
+        assert "Reading the curve" not in self.page
+        assert "scrollIntoView" not in _page_function(self.page, "openShotScreen")
+        opened = _page_function(self.page, "showShotSheet")
+        assert "focus({ preventScroll: true })" in opened
+        plot = _page_function(self.page, "shotChartPanel")
+        assert "role: 'slider'" in plot
+        assert "'aria-describedby': 'shot-chart-summary'" in plot
+
+    def test_an_older_cached_script_asks_for_a_reload(self):
+        ready = _page_function(self.page, "sheetLogicReady")
+        names = re.findall(r"'(shot\w+)'", ready)
+        assert names
+        assert all(call("typeof logic.%s" % name) == "function" for name in names)
+        paint = _page_function(self.page, "paintShot")
+        assert paint.index("if (!usable) {") < paint.index("shotSheetRows(")
+        used = set(
+            re.findall(
+                r"DashboardLogic\.(shot(?:Sheet|Scrub|Reading|Chart|Neigh)\w*)",
+                self.page,
+            )
+        )
+        assert used <= set(names)
+
+
 class TestShotDetailRefresh:
     """Issue 163: a failed background refresh keeps the readable detail."""
 
@@ -3279,22 +3510,20 @@ class TestShotDetailRefresh:
         page = self.page
         assert "const REFERENCE_WAIT_MS = 300;" in page
         assert "let shotLoadToken = 0;\nlet shotRetryTimer = null;\n" in page
-        assert "showShot(selectedShotId, false, { keepEdits: !drafting });" in page
-        assert "showShot(selectedShotId, false, { keepEdits: true });" in page
-        assert "if (selectedShotId != null) showShot(selectedShotId, true);" in page
+        assert "showShot(selectedShotId, { keepEdits: !drafting });" in page
+        assert "showShot(selectedShotId, { keepEdits: true });" in page
 
     def test_opening_a_shot_from_the_list_paints_it(self):
         out = run_sheet(
             """
           poll([summary({})]);
           serve = () => answer(full({}));
-          toggleShot(5);
+          openShotScreen(5);
           out.reading = sheet.innerHTML;
           await settle();
           out.sheet = sheet.innerHTML;
           out.writes = writes;
           out.reads = reads;
-          out.reveals = reveals;
           out.retries = retries();
         """
         )
@@ -3302,7 +3531,6 @@ class TestShotDetailRefresh:
         assert out["sheet"] == "painted 5 12"
         assert out["writes"] == [READING, "painted 5 12"]
         assert out["reads"] == ["/api/shots/5"]
-        assert out["reveals"][-1] == "painted 5 12"
         assert out["retries"] == []
 
     def test_a_status_read_older_than_the_remembered_values_leaves_them(self):
@@ -3435,7 +3663,6 @@ class TestShotDetailRefresh:
           out.writes = writes;
           out.reads = reads.length;
           out.retries = retries();
-          out.reveals = reveals.length;
         """
         )
         assert out["waits"] == [[2000], [4000], [8000], [16000], [30000], [30000]]
@@ -3447,8 +3674,6 @@ class TestShotDetailRefresh:
         assert LOAD_ERROR not in out["writes"]
         assert out["reads"] == 7
         assert out["retries"] == []
-        # A background read never scrolls the page.
-        assert out["reveals"] == 0
 
     def test_leaving_the_shot_ends_the_retries(self):
         closed = run_sheet(
@@ -3458,7 +3683,7 @@ class TestShotDetailRefresh:
           poll([summary({ started_at: '2026-12-18T08:00:05' })]);
           await settle();
           out.waiting = retries();
-          toggleShot(5);
+          closeShotScreen();
           await runRetries();
           out.reads = reads;
           out.retries = retries();
@@ -3478,7 +3703,7 @@ class TestShotDetailRefresh:
           await settle();
           out.waiting = retries();
           serve = () => answer(full({ id: 6 }));
-          toggleShot(6);
+          openShotScreen(6);
           out.afterOpen = retries();
           await settle();
           await runRetries();
@@ -3648,7 +3873,7 @@ class TestShotDetailRefresh:
             """
           poll([summary({}), summary({ id: 6 })]);
           serve = () => offline();
-          toggleShot(5);
+          openShotScreen(5);
           await settle();
           out.first = {
             writes: writes.slice(), shotId: sheet.dataset.shotId ?? null, retries: retries(),
@@ -3656,13 +3881,13 @@ class TestShotDetailRefresh:
 
           // Shot 5 painted, then shot 6 is opened and its read fails: there
           // is nothing of shot 6 to keep, so the error shows.
-          toggleShot(5);
+          closeShotScreen();
           serve = () => answer(full({}));
-          toggleShot(5);
+          openShotScreen(5);
           await settle();
           writes.length = 0;
           serve = () => broken();
-          toggleShot(6);
+          openShotScreen(6);
           await settle();
           out.other = {
             writes: writes.slice(), shotId: sheet.dataset.shotId ?? null, retries: retries(),
@@ -3675,7 +3900,7 @@ class TestShotDetailRefresh:
             "retries": [],
         }
         assert out["other"] == {
-            "writes": [READING, LOAD_ERROR],
+            "writes": ["loading 6", "failed 6"],
             "shotId": None,
             "retries": [],
         }
@@ -4891,72 +5116,58 @@ const filled = { bean: 'Kenya', bag: '3', dataset: { filled: 'Kenya', filledFor:
 
     def test_the_bag_shows_up_when_the_list_comes_after_the_shot(self):
         # The page's paintShotBag against a stub sheet. The details only
-        # change their Bag row; an open form only gains the picker.
+        # change their Bag row, which is there from the start; an open form
+        # only gains the picker.
         script = (
             _page_function(self.page, "paintShotBag")
             + """
 const shotCache = new Map([[2, { id: 2, bean_bag_id: 3 }]]);
 const shotFormBags = new WeakMap();
-let bagLabel = 'Kenya';
-function shotBagRow() { return bagLabel ? { row: bagLabel } : null; }
+function shotBagRow() { return { row: 'Kenya' }; }
 const events = [];
 function node(name) {
   return {
     name: name,
     replaceWith(other) { events.push(name + ' replaced by ' + other.row); },
-    remove() { events.push(name + ' removed'); },
-    before(other) { events.push(other.row + ' before ' + name); },
   };
 }
 let sheet;
 const document = { getElementById: () => sheet };
-function details(oldRow) {
-  const actions = node('actions');
-  const found = { '.shot-bag': oldRow, '.shot-actions': actions };
-  return { querySelector: selector => found[selector] || null };
-}
 function stubSheet(inside) {
   sheet = {
-    hidden: false,
     dataset: { shotId: '2' },
     querySelector: selector => inside[selector] || null,
   };
 }
 const out = {};
-stubSheet({ '.shot-details': details(null) });
-paintShotBag();
-out.added = events.splice(0);
-stubSheet({ '.shot-details': details(node('old row')) });
-bagLabel = 'Kenya (archived)';
+stubSheet({ '.shot-bag': node('old row') });
 paintShotBag();
 out.relabelled = events.splice(0);
-bagLabel = '';
+// Closed, or still loading: nothing to change.
+stubSheet({});
 paintShotBag();
-out.removed = events.splice(0);
+stubSheet({ '.shot-bag': node('old row') });
+delete sheet.dataset.shotId;
+paintShotBag();
+out.closed = events.splice(0);
 const added = [];
 const openForm = { elements: {} };
 shotFormBags.set(openForm, () => {
   added.push('picker');
   openForm.elements.bean_bag_id = {};
 });
-stubSheet({ '.shot-form': openForm, '.shot-details': details(null) });
+stubSheet({ '.shot-form': openForm, '.shot-bag': node('old row') });
 paintShotBag();
 paintShotBag();
 out.form = { added: added, other: events.splice(0) };
-sheet.hidden = true;
-delete openForm.elements.bean_bag_id;
-paintShotBag();
-out.hidden = added.length;
 process.stdout.write(JSON.stringify(out));
 """
         )
         out = run_node(script)
-        assert out["added"] == ["Kenya before actions"]
-        assert out["relabelled"] == ["old row replaced by Kenya (archived)"]
-        assert out["removed"] == ["old row removed"]
+        assert out["relabelled"] == ["old row replaced by Kenya"]
+        assert out["closed"] == []
         # Added once, and nothing else in the form is touched.
         assert out["form"] == {"added": ["picker"], "other": []}
-        assert out["hidden"] == 1
         # Run each time the list is painted, and the form registers its
         # picker for it.
         apply = _page_function(self.page, "applyBeanState")
@@ -4974,7 +5185,7 @@ process.stdout.write(JSON.stringify(out));
         # A background repaint: details opened while it waits on the read
         # stay. A draft already open then is one draftFor turned down.
         assert "const drafting = !!sheet.querySelector('.shot-form');" in moved
-        assert "showShot(selectedShotId, false, { keepEdits: !drafting });" in moved
+        assert "showShot(selectedShotId, { keepEdits: !drafting });" in moved
         # Kept only on the shot it was opened for, as it was then, but for
         # its bag: after a switch back to JSON another shot can have its id,
         # and Save sends every field, so it would undo another phone's edit.
@@ -5017,7 +5228,6 @@ const sheet = {
 const document = { getElementById: () => sheet };
 let painted = 0;
 function paintShot(detail) { painted += 1; detail.form = null; }
-function revealShot() {}
 async function referenceShotFor() { return null; }
 let release = null;
 function loadShot() { return new Promise(resolve => { release = resolve; }); }
@@ -5027,7 +5237,7 @@ const was = { id: 2, started_at: 'A', dose: 18, note: 'sweet', bean_bag_id: 1 };
 async function run(keepEdits, openedOn, read) {
   painted = 0;
   sheet.form = null;
-  const done = showShot(2, false, { keepEdits: keepEdits });
+  const done = showShot(2, { keepEdits: keepEdits });
   if (openedOn) sheet.form = { dataset: { shot: shotFormSig(openedOn) } };
   release(Object.assign({}, was, read));
   await done;
@@ -5090,7 +5300,6 @@ const sheet = {
 const document = { getElementById: () => sheet };
 let painted = [];
 function paintShot(detail, shot) { painted.push(shot.dose); detail.form = null; }
-function revealShot() {}
 async function referenceShotFor() { return null; }
 let reads = 0;
 async function fetch() {
@@ -5109,7 +5318,7 @@ async function changed(change) {
   reads = 0;
   dropStaleFlags(historyShots);
   const kept = draftFor(sheet, now);
-  if (!kept) await showShot(2, false, { keepEdits: false });
+  if (!kept) await showShot(2, { keepEdits: false });
   return { kept: kept, reads: reads, painted: painted, cached: shotCache.has(2) };
 }
 (async () => {
@@ -5365,12 +5574,10 @@ class TestVisualizerPage:
         ).read_text(encoding="utf-8")
 
     def test_the_button_sits_next_to_the_share_card_button(self):
-        head = self.page[self.page.index('<span class="head-actions">') :]
-        head = head[: head.index("</span>")]
-        share = head.index('id="shot-share"')
-        upload = head.index('id="shot-visualizer"')
-        assert share < upload < head.index('id="all-shots"')
-        assert ">Share to Visualizer</button>" in head
+        bar = self.page[self.page.index('<div class="shot-bar">') :]
+        bar = bar[: bar.index("</div>")]
+        assert bar.index('id="shot-share"') < bar.index('id="shot-visualizer"')
+        assert ">Share to Visualizer</button>" in bar
         bind = self.page[self.page.index("function bindShotShare(") :]
         bind = bind[: bind.index("\n}\n")]
         assert "bindVisualizerShare(shot);" in bind
@@ -5449,7 +5656,8 @@ class TestVisualizerPage:
 
     def test_a_stale_cached_logic_module_hides_visualizer(self):
         # Just after an update, the cached dashboard_logic.js can be the old
-        # one. The button and the section stay hidden rather than throwing.
+        # one. The button stays disabled in its place and the section hidden,
+        # rather than throwing.
         ready = self._function("function visualizerLogicReady(")
         for name in (
             "visualizerOutcome",
@@ -5462,7 +5670,8 @@ class TestVisualizerPage:
         ):
             assert f"'{name}'" in ready
         bind = self._function("function bindVisualizerShare(")
-        assert "button.hidden = !shot || !visualizerLogicReady();" in bind
+        guard = bind[bind.index("if (!shot || !visualizerLogicReady()) {") :]
+        assert guard.index("button.disabled = true;") < guard.index("return;")
         paint = self._function("function paintVisualizerSettings(")
         assert paint.index("visualizerLogicReady()") < paint.index(
             "DashboardLogic.visualizerSettingsText"

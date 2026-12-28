@@ -1036,8 +1036,7 @@ It shows:
   low (see Bean bags below)
 - **Shot history**: the shots saved on the Pi, each with the time of day,
   the duration, the volume, and the verdict in words (short, on target,
-  long). Tap one to chart its head pressure and flow (and the boiler,
-  when that sensor is fitted)
+  long). Tap one to open it full screen (see [Shot sheet](#shot-sheet))
 - **Shot stats**, in Settings: shots per day and per week, total water used,
   the average shot time and volume, and a CSV download of the shot history
 - **Water tank level**: how much of the 2 L tank is left, roughly how many
@@ -1100,6 +1099,33 @@ still show a snoozed reminder.
 
 While the machine cannot be reached, the banners show the last reading, and
 the pressure banner says **Pressure was high**.
+
+### Shot sheet
+
+A tap on a shot, in **Recent shots** or in the full list, opens it full
+screen. The list underneath does not move, and **✕** or Escape goes back to
+the same row. **‹** is the previous (older) shot and **›** the next one,
+among the 12 newest shots, which are the ones in the list.
+
+From top to bottom:
+
+- the duration, the verdict, the yield and the ratio
+- dose, yield, ratio and peak head pressure. With a
+  [Bluetooth scale](#bluetooth-scale) the yield is the cup's weight and the
+  ratio is by weight, such as 1:2.1. Without one they use the measured
+  volume, such as 18 g : 36 ml
+- one chart: pressure in bar on the left axis, flow in ml/s on the right,
+  and the target window (25–30 s by default) shaded. The boiler is a dotted
+  line on the pressure axis, when that sensor is fitted. Press and drag to
+  read the time, pressure and flow at any moment. With a keyboard, focus the
+  chart and use the arrow keys, Page Up, Page Down, Home and End
+- the [dial-in hint](#dial-in-hints) and the
+  [channeling](#possible-channeling) flag
+- the bean, bag, grind, rating and note
+
+**Edit**, **Set as reference**, **Download image** and **Share to
+Visualizer** stay at the bottom of the screen. While you edit a shot, **✕**
+and Escape close the form first.
 
 ### Machine State
 
@@ -1241,7 +1267,7 @@ A shot whose curve suggests channeling shows a **Possible channeling** chip
 on the shot detail and in its history row, with a tip:
 "Check puck prep: distribution, tamp and dose." The chip has a mark and
 words, not colour alone. On the shot detail, a dotted line marks the moment
-on the head pressure chart.
+on the chart.
 
 It looks at extraction only. Extraction starts `CHANNELING_SETTLE_SECONDS`
 after head pressure first reaches `CHANNELING_BREW_BAR`, and ends
@@ -1353,12 +1379,12 @@ case and surrounding spaces ignored, and one default for shots with no
 bean. A new reference for the same bean replaces the old one. **Clear
 reference** on that shot removes it.
 
-Another shot opens with the reference behind its head pressure and flow
-charts, as a dashed line on the same time axis and scale, with a legend.
-Above the charts are the differences in yield (ml), time (s) and peak head
-pressure (bar), this shot minus the reference. The yield difference is
-`?` when either volume is suspect. A shot with no reference for its bean
-is compared with the default reference.
+Another shot opens with the reference's pressure and flow behind its own, as
+dashed lines on the same axes, with a legend. Under the chart are the
+differences in yield (ml), time (s) and peak head pressure (bar), this shot
+minus the reference. The yield difference is `?` when either volume is
+suspect. A shot with no reference for its bean is compared with the default
+reference.
 
 While a shot runs, the Now view shows the reference for the bean bag in
 use, or the default when that bean has none, behind the live pressure

@@ -105,12 +105,30 @@ class TestShotVersusFlush(unittest.TestCase):
         self.assertLess(end, self.clock.now)
 
     def test_every_shot_inside_the_chart_window_keeps_its_span(self):
+        StatusServer(port=0, classifier=self.classifier, tank=self.tank)
         started = self.clock.now
-        for _ in range(13):
-            self.play([(6, 9.0, 2.0)])
+        total = 0.0
+
+        def pours(count):
+            nonlocal total
+            for _ in range(count):
+                for _ in range(6):
+                    total += 2.0
+                    self.clock.advance(1.0)
+                    self.classifier.update(9.0, 1.2, flow_mls=2.0, total_ml=total)
+                self.settle(0.0, total, seconds=2.0)
+
+        pours(13)
+        self.assertLess(self.clock.now - started, StatusServer.WINDOW_SECONDS)
         self.assertEqual(self.classifier.snapshot()["today"]["shots"], 13)
         self.assertEqual(len(self.classifier.shot_spans()), 13)
-        self.assertLess(self.classifier.shot_spans()[0][0], started + 5.0)
+        # Older ones go once their water has left the chart.
+        pours(13)
+        spans = self.classifier.shot_spans()
+        self.assertLess(len(spans), 20)
+        self.assertLessEqual(
+            spans[1][0], self.clock.now - StatusServer.WINDOW_SECONDS + 16
+        )
 
     def test_an_open_pull_is_a_shot_until_it_ends_as_a_flush(self):
         self.settle(0.0, 0.0)

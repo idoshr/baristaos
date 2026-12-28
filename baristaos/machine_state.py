@@ -129,9 +129,6 @@ class MachineStateClassifier:
     # Recent pulls kept for the dashboard's duration strip. The persisted
     # log (shot_history.ShotHistory) is a separate, longer record.
     SHOT_HISTORY_MAX = 12
-    # When recent shots ran, for the water chart. A shot lasts at least 2 s,
-    # so this many always reach back past the chart's 2 minutes.
-    SHOT_SPANS_MAX = 100
     # A saved shot has to have moved at least this much water. A backflush
     # and a short rinse fall under it.
     MIN_SHOT_ML = 5.0
@@ -314,6 +311,8 @@ class MachineStateClassifier:
         # When each of those ran, as monotonic (start, end), so the water
         # chart can tell a shot's water from a flush.
         self._shot_spans: list[Tuple[float, float]] = []
+        # How far back to keep them. The status server sets its chart window.
+        self.shot_span_seconds = 0.0
 
         # Daily tally behind the dashboard's "N pulls · X ml today" line.
         # Restored from the shot log so a restart does not zero a day that
@@ -1018,7 +1017,8 @@ class MachineStateClassifier:
         if len(self._shot_history) > self.SHOT_HISTORY_MAX:
             del self._shot_history[: len(self._shot_history) - self.SHOT_HISTORY_MAX]
         self._shot_spans.append((self._open_span_start(), now))
-        del self._shot_spans[: -self.SHOT_SPANS_MAX]
+        oldest = now - self.shot_span_seconds
+        self._shot_spans = [span for span in self._shot_spans if span[1] >= oldest]
         self._shots_today += 1
         suspect = (
             self.shot_history is not None

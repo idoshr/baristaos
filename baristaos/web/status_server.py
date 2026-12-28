@@ -231,6 +231,9 @@ class StatusServer:
             if classifier is not None
             else MachineStateClassifier(shot_history=self.shot_history)
         )
+        self.classifier.shot_span_seconds = (
+            self.window_seconds + self.HISTORY_SLACK_SECONDS
+        )
         self.classifier.on_shot_closed = self._on_shot_closed
         self.classifier.on_suspect_shot = self._discount_suspect
         # The render loop's tank and classifier feed, and a refill closing

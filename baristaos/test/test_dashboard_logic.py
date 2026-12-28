@@ -1274,6 +1274,10 @@ class TestWaterCard:
         assert "background: transparent" in flush
         assert "border: 1.5px solid" in flush
 
+    def test_the_scale_numbers_are_at_least_12px(self):
+        scale = _css_rule(self.page, ".flow-scale")
+        assert float(re.search(r"font-size: ([0-9.]+)px", scale).group(1)) >= 12
+
     def _render(
         self,
         chart,

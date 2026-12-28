@@ -4966,7 +4966,7 @@ function renderFlow(sensor) {
 
   const wet = sensor.chart.some(ml => ml > 0);
   // The previous dashboard_logic.js from the cache has no flowSeries. Draw
-  // every sample as a plain bar then, with no key.
+  // plain bars then, with no key.
   const canSort = typeof DashboardLogic.flowSeries === 'function';
   const chartEl = document.getElementById('flow-chart');
   chartEl.classList.toggle('empty', !wet);
@@ -4975,11 +4975,24 @@ function renderFlow(sensor) {
   document.getElementById('flow-key').hidden = !wet || !canSort;
   document.getElementById('flow-scale-max').textContent =
     `${(peak / bucketSeconds).toFixed(1)} ml/s`;
-  const bars = canSort
-    ? DashboardLogic.flowSeries(
-      sensor.chart, sensor.chart_shot_ml, chartEl.clientWidth || 300, sensor.window_seconds
-    ).bars
-    : sensor.chart.map(ml => ({ height: ml / peak, kind: ml > 0 ? 'shot' : '' }));
+  const width = chartEl.clientWidth || 300;
+  let bars = [];
+  if (canSort) {
+    bars = DashboardLogic.flowSeries(
+      sensor.chart, sensor.chart_shot_ml, width, sensor.window_seconds
+    ).bars;
+  } else {
+    // Grouped as flowSeries does: 9 px bars with 4 px gaps, each an average.
+    const n = sensor.chart.length;
+    const count = Math.min(n, Math.max(1, Math.floor((width + 4) / 13)));
+    for (let i = 0; i < count; i++) {
+      const group = sensor.chart.slice(
+        Math.floor((i * n) / count), Math.floor(((i + 1) * n) / count)
+      );
+      const ml = group.reduce((sum, value) => sum + value, 0) / group.length;
+      bars.push({ height: ml / peak, kind: ml > 0 ? 'shot' : '' });
+    }
+  }
 
   if (chartBars.length !== bars.length) {
     chartEl.innerHTML = '';

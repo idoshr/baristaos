@@ -1274,7 +1274,13 @@ class TestWaterCard:
         assert "background: transparent" in flush
         assert "border: 1.5px solid" in flush
 
-    def _render(self, chart, shot_ml, logic="require(%s)" % json.dumps(str(LOGIC))):
+    def _render(
+        self,
+        chart,
+        shot_ml,
+        logic="require(%s)" % json.dumps(str(LOGIC)),
+        width=600,
+    ):
         """Run the page's own renderFlow and return what it drew."""
         start = self.page.index("let chartBars = [];")
         code = self.page[start : self.page.index("// ---- frame ----", start)]
@@ -1288,7 +1294,7 @@ class TestWaterCard:
             """
             const DashboardLogic = %s;
             const nodes = {};
-            const node = () => ({style: {}, children: [], clientWidth: 600,
+            const node = () => ({style: {}, children: [], clientWidth: %d,
               classList: {toggle() {}}, appendChild(c) { this.children.push(c); }});
             const document = {
               getElementById: id => nodes[id] = nodes[id] || node(),
@@ -1305,7 +1311,7 @@ class TestWaterCard:
               keyHidden: nodes['flow-key'].hidden,
             }));
             """
-            % (logic, code, json.dumps(sensor))
+            % (logic, width, code, json.dumps(sensor))
         )
 
     def test_the_page_draws_the_scale_and_no_special_last_bar(self):
@@ -1345,6 +1351,13 @@ class TestWaterCard:
         assert drawn["top"] == "2.0 ml/s"
         # It cannot tell a shot from a flush, so there is no key to say so.
         assert drawn["scaleHidden"] is False and drawn["keyHidden"] is True
+        # On a phone the samples are grouped, so the row still fits the card.
+        phone = self._render(chart, chart, "{formatReading: String}", width=277)
+        # They are the bars the current script draws.
+        current = self._render(chart, chart, width=277)
+        assert len(phone["bars"]) == 21
+        assert phone["bars"] == current["bars"]
+        assert phone["heights"] == current["heights"]
 
 
 class TestMeters:

@@ -1124,7 +1124,8 @@ From top to bottom:
 - the bean, bag, grind, rating and note
 
 **Edit**, **Set as reference**, **Download image** and **Share to
-Visualizer** stay at the bottom of the screen. While you edit a shot, **✕**
+Visualizer** stay at the bottom of the screen. Where the browser can share
+files, **Download image** is **Share shot** instead. While you edit a shot, **✕**
 and Escape close the form first.
 
 ### Machine State

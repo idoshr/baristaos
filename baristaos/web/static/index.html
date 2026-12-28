@@ -2031,6 +2031,7 @@
   #shot-close { font-size: 17px; }
   .shot-nav[aria-disabled="true"] { opacity: .3; cursor: default; }
   .shot-screen button:focus-visible,
+  .shot-form:focus-visible,
   .shot-plot:focus-visible { outline: 2px solid var(--ink-soft); outline-offset: 2px; }
   .shot-scroll { flex: 1 1 auto; min-height: 0; overflow: auto; overscroll-behavior: contain; }
   #shot-sheet { display: grid; gap: 8px; padding: 2px 12px 14px; }
@@ -2168,7 +2169,8 @@
   }
 
   .shot-meta { margin: 4px 0 0; font-size: 13px; line-height: 1.45; color: var(--ink-soft); }
-  .flow-unreliable .flow { opacity: .35; }
+  /* This shot's flow only: .ref.unreliable dims a suspect reference. */
+  .flow-unreliable .flow:not(.ref) { opacity: .35; }
   .flow-note { margin: 4px 0 0; font-size: 12px; font-weight: 600; color: var(--mute, var(--ink-faint)); }
 
   .shot-extra {
@@ -2254,7 +2256,6 @@
     display: grid;
     gap: 8px;
   }
-  .shot-form:focus { outline: none; }
   .shot-field {
     display: flex;
     flex-direction: column;
@@ -3797,6 +3798,15 @@ function hideShotSheet() {
     const moved = row.getBoundingClientRect().top - shotOpener.top;
     if (Math.abs(moved) >= 1) window.scrollBy(0, moved);
     row.focus({ preventScroll: true });
+  } else {
+    // A newer shot took the tile's place: the shot's row if the full list
+    // is open, or the way to it, or the newest tile.
+    const id = shotOpener.id;
+    const next = [
+      `#history-list [data-shot-id="${id}"]`, '#all-shots', '#recent-tiles .recent-tile', '#settings',
+    ].map(selector => document.querySelector(selector))
+      .find(el => el && el.getClientRects().length);
+    if (next) next.focus({ preventScroll: true });
   }
   shotOpener = null;
 }

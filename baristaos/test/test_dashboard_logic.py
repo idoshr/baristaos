@@ -3485,6 +3485,53 @@ class TestShotSheet:
         assert "role: 'slider'" in plot
         assert "'aria-describedby': 'shot-chart-summary'" in plot
 
+    def test_a_suspect_shot_does_not_dim_its_reference(self):
+        assert ".flow-unreliable .flow:not(.ref) { opacity" in self.page
+        assert ".flow-unreliable .flow {" not in self.page
+        assert ".curve .ref.unreliable { opacity" in self.page
+
+    def test_the_focus_is_never_lost_or_hidden(self):
+        assert ".shot-form:focus-visible," in self.page
+        assert ".shot-form:focus { outline: none" not in self.page
+        # The page's own close, with only the elements in `shown` on screen.
+        script = (
+            _page_function(self.page, "shotOpenerElement")
+            + _page_function(self.page, "hideShotSheet")
+            + """
+let shotOpener = null;
+let focused = null;
+const window = { scrollBy() {} };
+function releaseSettingsBackground() {}
+function close(shown) {
+  shotOpener = { list: 'recent-tiles', id: '5', top: 0 };
+  focused = null;
+  const at = selector => ({
+    getClientRects: () => [1], getBoundingClientRect: () => ({ top: 0 }),
+    focus() { focused = selector; },
+  });
+  globalThis.document = {
+    getElementById: () => ({ hidden: false }),
+    documentElement: { classList: { remove() {} } },
+    querySelector: selector => (shown.includes(selector) ? at(selector) : null),
+  };
+  hideShotSheet();
+  return focused;
+}
+const tile = '#recent-tiles [data-shot-id="5"]';
+const row = '#history-list [data-shot-id="5"]';
+process.stdout.write(JSON.stringify([
+  close([tile, row, '#all-shots']), close([row, '#all-shots']),
+  close(['#all-shots', '#recent-tiles .recent-tile']), close(['#recent-tiles .recent-tile']),
+]));
+"""
+        )
+        assert run_node(script) == [
+            '#recent-tiles [data-shot-id="5"]',
+            '#history-list [data-shot-id="5"]',
+            "#all-shots",
+            "#recent-tiles .recent-tile",
+        ]
+
     def test_an_older_cached_script_asks_for_a_reload(self):
         ready = _page_function(self.page, "sheetLogicReady")
         names = re.findall(r"'(shot\w+)'", ready)

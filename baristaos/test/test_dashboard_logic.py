@@ -3806,6 +3806,34 @@ process.stdout.write(JSON.stringify([close(500), close(0)]));
         out = run_sheet(scenario.replace("/*FORM*/", "true"))
         assert out == {"selected": 6, "writes": []}
 
+    def test_a_reference_change_leaves_details_being_edited_alone(self):
+        scenario = """
+  const five = summary({});
+  poll([five]);
+  serve = () => answer(full({}));
+  openShotScreen(5);
+  await settle();
+  let reply;
+  serve = () => new Promise(resolve => { reply = resolve; });
+  const change = toggleReference(five, false, {});
+  await settle();
+  serve = () => answer(full({}));
+  writes.length = 0;
+  sheet.formOpen = /*FORM*/;
+  reply(/*REPLY*/);
+  await change;
+  await settle();
+  out.writes = writes;
+  out.editing = sheet.formOpen;
+        """
+        saved = "answer({ beans: { kenya: 5 }, default: null, live_overlay: true })"
+        for reply in (saved, "{ ok: false, status: 500 }"):
+            asked = scenario.replace("/*REPLY*/", reply)
+            out = run_sheet(asked.replace("/*FORM*/", "true"))
+            assert out == {"writes": [], "editing": True}
+            out = run_sheet(asked.replace("/*FORM*/", "false"))
+            assert out == {"writes": ["painted 5 12"], "editing": False}
+
     def test_the_reload_button_keeps_the_focus_over_a_repaint(self):
         script = (
             _page_function(self.page, "paintShot")

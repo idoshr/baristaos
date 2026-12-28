@@ -4202,7 +4202,8 @@ async function toggleReference(shot, isReference, button) {
     showToast('Could not save the reference.');
   }
   syncShotActions();
-  if (selectedShotId === shot.id) showShot(shot.id);
+  // Edit can be pressed while the save runs: details being edited stay.
+  if (selectedShotId === shot.id) showShot(shot.id, { keepEdits: true });
   // Stepped to another shot meanwhile: it can be compared with this one.
   else if (moved && selectedShotId != null) showShot(selectedShotId, { keepEdits: true });
 }

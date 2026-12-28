@@ -1105,8 +1105,11 @@ the pressure banner says **Pressure was high**.
 
 A tap on a shot, in **Recent shots** or in the full list, opens it full
 screen. The list underneath does not move, and **✕** or Escape goes back to
-the same row. **‹** is the previous (older) shot and **›** the next one,
-among the 12 newest shots, which are the ones in the list.
+the same row. If newer shots have since pushed that shot out of **Recent
+shots**, the keyboard focus goes to its row in the full list, or to **All
+shots** when that list is closed. **‹** is the previous (older) shot and
+**›** the next one, among the 12 newest shots, which are the ones in the
+list.
 
 From top to bottom:
 
@@ -1382,11 +1385,11 @@ bean. A new reference for the same bean replaces the old one. **Clear
 reference** on that shot removes it.
 
 Another shot opens with the reference's pressure and flow behind its own, as
-dashed lines on the same axes, with a legend. Under the chart are the
-differences in yield (ml), time (s) and peak head pressure (bar), this shot
-minus the reference. The yield difference is `?` when either volume is
-suspect. A shot with no reference for its bean is compared with the default
-reference.
+dashed lines on the same axes, with a legend, when both shots were saved
+with a curve. Under the chart are the differences in yield (ml), time (s)
+and peak head pressure (bar), this shot minus the reference. The yield
+difference is `?` when either volume is suspect. A shot with no reference
+for its bean is compared with the default reference.
 
 While a shot runs, the Now view shows the reference for the bean bag in
 use, or the default when that bean has none, behind the live pressure

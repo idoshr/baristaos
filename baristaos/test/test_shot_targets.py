@@ -153,6 +153,14 @@ class TestExpectedSensors(unittest.TestCase):
         self.assertEqual(room["name"], "Environment")
         self.assertEqual((room["input"], room["setting"]), ("GPIO 17", "DHT_ENABLE"))
 
+    def test_the_simulator_does_not_read_the_room_sensor_setting(self):
+        import main
+
+        for value in ("false", "maybe"):
+            with mock.patch.dict(os.environ, {"DHT_ENABLE": value}):
+                names = [s["name"] for s in main.expected_sensors(sim=True)]
+            self.assertEqual(names, ["Head", "Boiler", "Brew", "Environment"])
+
     def test_the_status_lists_them_only_when_known(self):
         expected = self._expected(DHT_ENABLE="true")
         for sensors in ((), expected):

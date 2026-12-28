@@ -537,11 +537,12 @@
 
   // The over-band part is a warning mark, so it shows only above the top of
   // the target band. Compared as the page prints it: a dial that says 10.0
-  // is not over 10.
+  // is not over 10. Nor is one that only prints higher: 9.97 under a top of
+  // 9.98.
   function showOverBand(bar, bandTop) {
     if (typeof bar !== "number" || !isFinite(bar)) return false;
     if (typeof bandTop !== "number") return false;
-    return Number(bar.toFixed(1)) > bandTop;
+    return bar > bandTop && Number(bar.toFixed(1)) > bandTop;
   }
 
   // Where the target band sits, and the part of the reading above it, as
@@ -628,8 +629,9 @@
   }
 
   // The expected sensors that give nothing: not started at all, or no
-  // reading since BaristaOS started. ``none`` is true when no sensor works.
-  // One that did work and lost its signal is marked on its own card instead.
+  // reading since BaristaOS started. One that did work and lost its signal is
+  // marked on its own card instead. ``none`` is true when no sensor works,
+  // those included once they have been lost for a while.
   function sensorGaps(status) {
     const body = status || {};
     const uptime = typeof body.uptime === "number" ? body.uptime : 0;
@@ -640,6 +642,11 @@
       const health = sensor.health;
       return uptime >= FIRST_READING_S && !!health && health.ok === false &&
         health.last_ok_age_s == null;
+    };
+    const down = function (sensor) {
+      const health = sensor.health;
+      return silent(sensor) ||
+        (!!health && health.ok === false && health.last_ok_age_s >= FIRST_READING_S);
     };
     const items = [];
     (body.expected_sensors || []).forEach(function (sensor) {
@@ -656,7 +663,7 @@
         off: sensor.setting === "DHT_ENABLE",
       });
     });
-    return { none: found.every(silent), items: items };
+    return { none: found.every(down), items: items };
   }
 
   // The end of the shot timer's track, and of the live curve under it: 40 s,

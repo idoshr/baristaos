@@ -852,6 +852,10 @@ class TestGlance:
         # Printed as 10.0, so not over it.
         assert call("logic.showOverBand(10.04, 10)") is False
         assert call("logic.showOverBand(10.1, 10)") is True
+        # Printed as 10.0, but still below a top of 9.98.
+        assert call("logic.showOverBand(9.97, 9.98)") is False
+        spec = "{max: 12, band: [8, 9.98]}"
+        assert call(f"logic.meterMarks(9.97, {spec})")["over"] is None
         assert call("logic.showOverBand(null, 10)") is False
         assert call("logic.showOverBand(NaN, 10)") is False
         assert call("logic.showOverBand(1, null)") is False
@@ -1599,6 +1603,17 @@ class TestSensorLayout:
         # An older service sends no list: the steps still show.
         old = call("logic.sensorGaps({uptime: 5, pressure: [], flow: [], other: []})")
         assert old == {"none": True, "items": []}
+
+    def test_the_steps_show_once_every_sensor_is_lost_for_a_while(self):
+        def gaps(*healths):
+            other = [{"name": f"S{i}", "health": h} for i, h in enumerate(healths)]
+            return self._gaps(other=other)[1]["none"]
+
+        blip = dict(self.LOST, last_ok_age_s=2)
+        assert gaps(self.LOST, self.LOST) is True
+        assert gaps(self.LOST, self.NEVER) is True
+        assert gaps(self.LOST, blip) is False
+        assert gaps(self.LOST, self.OK) is False
 
     def test_only_a_sensor_that_never_answered_gets_a_no_data_card(self):
         readings = {

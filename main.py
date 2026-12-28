@@ -1041,11 +1041,12 @@ def _dht_enabled() -> bool:
     return bool(strtobool(os.environ.get("DHT_ENABLE") or True))
 
 
-def expected_sensors() -> list:
+def expected_sensors(sim: bool = False) -> list:
     """The sensors these settings ask for, for the dashboard to check.
 
     A sensor that could not be built is only a warning in the log, so the
-    dashboard compares this list with the ones it gets readings from.
+    dashboard compares this list with the ones it gets readings from. The
+    simulator always has a room sensor, whatever DHT_ENABLE says.
     """
     expected = [
         {
@@ -1058,7 +1059,7 @@ def expected_sensors() -> list:
             (("Head", "pressure"), ("Boiler", "pressure"), ("Brew", "flow"))
         )
     ]
-    if _dht_enabled():
+    if sim or _dht_enabled():
         expected.append(
             {
                 "name": "Environment",
@@ -1250,7 +1251,7 @@ def build_from_env(environ=None, sim=None, recorder=None):
             raise
         if serve is not None:
             # Set on a reused dashboard too: the sensors are built again.
-            serve.expected_sensors = expected_sensors()
+            serve.expected_sensors = expected_sensors(sim)
         if sim:
             from baristaos.sim.machine import SimulatedMachine
             from baristaos.sim.sensors import SimDHT

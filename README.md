@@ -1100,7 +1100,8 @@ meter too, in °C.
   BaristaOS started, with its input and the setting to check. The head,
   boiler and flow sensors are expected, and the DHT22 unless `DHT_ENABLE` is
   `False`.
-- **No sensor readings yet**: the steps to take when no sensor answers.
+- **No sensor readings**: the steps to take when no sensor answers, or when
+  all of them have been without a signal for 30 seconds.
   BaristaOS keeps running without any sensor while the dashboard is on, so
   restart it once the wiring is fixed.
 

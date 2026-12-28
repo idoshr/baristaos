@@ -1698,7 +1698,7 @@
     max-width: 10px;
     border-radius: 0;
   }
-  #flow-card .bar.of-shot { background: var(--ink); }
+  #flow-card .bar.of-shot { min-height: 2px; background: var(--ink); }
   /* A flush or other water is hollow, so the shape tells it from a shot. */
   #flow-card .bar.of-other {
     box-sizing: border-box;
@@ -4990,7 +4990,8 @@ function renderFlow(sensor) {
 
   bars.forEach(({ height, kind }, i) => {
     const bar = chartBars[i];
-    bar.style.height = `${kind ? Math.max(12, Math.round(height * 100)) : 8}%`;
+    // To scale. CSS keeps a trickle visible at 2px; a dry one is a 2px line.
+    bar.style.height = kind ? `${(height * 100).toFixed(1)}%` : '2px';
     bar.className = kind ? `bar of-${kind}` : 'bar';
   });
 }

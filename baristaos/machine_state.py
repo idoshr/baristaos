@@ -129,6 +129,9 @@ class MachineStateClassifier:
     # Recent pulls kept for the dashboard's duration strip. The persisted
     # log (shot_history.ShotHistory) is a separate, longer record.
     SHOT_HISTORY_MAX = 12
+    # When recent shots ran, for the water chart. A shot lasts at least 2 s,
+    # so this many always reach back past the chart's 2 minutes.
+    SHOT_SPANS_MAX = 100
     # A saved shot has to have moved at least this much water. A backflush
     # and a short rinse fall under it.
     MIN_SHOT_ML = 5.0
@@ -1015,7 +1018,7 @@ class MachineStateClassifier:
         if len(self._shot_history) > self.SHOT_HISTORY_MAX:
             del self._shot_history[: len(self._shot_history) - self.SHOT_HISTORY_MAX]
         self._shot_spans.append((self._open_span_start(), now))
-        del self._shot_spans[: -self.SHOT_HISTORY_MAX]
+        del self._shot_spans[: -self.SHOT_SPANS_MAX]
         self._shots_today += 1
         suspect = (
             self.shot_history is not None

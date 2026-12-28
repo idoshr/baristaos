@@ -1759,7 +1759,8 @@ The page polls `GET /api/status` once per second:
 
 `chart` is the millilitres in each 3 seconds of the last 2 minutes, oldest
 first, and `chart_shot_ml` is how much of each a shot used. The rest is a
-flush or other water.
+flush or other water. It includes the first water, before the group is up to
+pressure, so it can add up to a little more than the saved shot's `ml`.
 
 `heat_soak` is left out when the timer is off, or while the machine is
 `off` or `unknown`. `maintenance` lists only the kinds with a limit, and is

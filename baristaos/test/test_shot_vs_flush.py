@@ -104,6 +104,14 @@ class TestShotVersusFlush(unittest.TestCase):
         self.assertGreaterEqual(end, started + 30.0)
         self.assertLess(end, self.clock.now)
 
+    def test_every_shot_inside_the_chart_window_keeps_its_span(self):
+        started = self.clock.now
+        for _ in range(13):
+            self.play([(6, 9.0, 2.0)])
+        self.assertEqual(self.classifier.snapshot()["today"]["shots"], 13)
+        self.assertEqual(len(self.classifier.shot_spans()), 13)
+        self.assertLess(self.classifier.shot_spans()[0][0], started + 5.0)
+
     def test_an_open_pull_is_a_shot_until_it_ends_as_a_flush(self):
         self.settle(0.0, 0.0)
         for total in (8.0, 16.0, 24.0):

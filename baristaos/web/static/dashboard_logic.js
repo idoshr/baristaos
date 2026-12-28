@@ -503,6 +503,13 @@
     return Math.max(0, Math.min(1, bar / max));
   }
 
+  // Unused here. Just after an update the previous index.html can still come
+  // from the cache with this script, and it fails without meterHot.
+  function meterHot(bar, band) {
+    if (!band || typeof bar !== "number" || !isFinite(bar)) return false;
+    return bar >= band[0] && bar <= band[1];
+  }
+
   // The over-band part is a warning mark, so it shows only above the top of
   // the target band. Compared as the page prints it: a dial that says 10.0
   // is not over 10.
@@ -707,6 +714,16 @@
         "files: BaristaOS returns to the old data, and shots saved since the " +
         "upgrade won't show there. Or reinstall the previous release.",
     ];
+  }
+
+  // Unused here, for a cached index.html like meterHot: the millilitres in
+  // each bar.
+  function flowBars(values, width) {
+    const n = (values || []).length;
+    return flowSeries(values, null, width, n).bars.map(function (bar, i, bars) {
+      const start = Math.floor((i * n) / bars.length);
+      return bar.rate * (Math.floor(((i + 1) * n) / bars.length) - start);
+    });
   }
 
   // About 9 px bars with 4 px gaps. Extra samples are grouped so the
@@ -2486,6 +2503,7 @@
     glanceOn: glanceOn,
     noteShotWindow: noteShotWindow,
     clearShotWindow: clearShotWindow,
+    meterHot: meterHot,
     showOverBand: showOverBand,
     meterMarks: meterMarks,
     meterSpec: meterSpec,
@@ -2504,6 +2522,7 @@
     recentRowsThatFit: recentRowsThatFit,
     allShotsLink: allShotsLink,
     historyUpgradeNote: historyUpgradeNote,
+    flowBars: flowBars,
     flowSeries: flowSeries,
     staleTagText: staleTagText,
     offlineMessage: offlineMessage,

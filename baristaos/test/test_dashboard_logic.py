@@ -1298,6 +1298,7 @@ class TestWaterCard:
             renderFlow(%s);
             process.stdout.write(JSON.stringify({
               bars: nodes['flow-chart'].children.map(b => b.className),
+              heights: nodes['flow-chart'].children.map(b => b.style.height),
               label: nodes['flow-peak-label'].textContent,
               top: nodes['flow-scale-max'].textContent,
               scaleHidden: nodes['flow-scale'].hidden,
@@ -1315,7 +1316,10 @@ class TestWaterCard:
             "bar of-shot",
             "bar of-shot",
         ]
+        assert drawn["heights"][-4:] == ["100.0%", "2px", "33.3%", "33.3%"]
         assert drawn["label"] == "Peak (3 s)"
+        trickle = self._render([0] * 38 + [50, 1], [0] * 40)
+        assert trickle["heights"][-1] == "2.0%"
         assert drawn["top"] == "6.0 ml/s"
         assert drawn["scaleHidden"] is False and drawn["keyHidden"] is False
         assert "<span>0</span>" in self.page
@@ -1323,6 +1327,15 @@ class TestWaterCard:
         dry = self._render([0] * 40, [0] * 40)
         assert set(dry["bars"]) == {"bar"}
         assert dry["scaleHidden"] is True and dry["keyHidden"] is True
+
+    def test_the_previous_cached_page_still_gets_its_helpers(self):
+        assert call("logic.meterHot(9, [8, 10])") is True
+        assert call("logic.meterHot(10.1, [8, 10])") is False
+        assert call("logic.meterHot(1.2, null)") is False
+        assert call("logic.flowBars([1, 2, 3, 4], 400)") == [1, 2, 3, 4]
+        assert call("logic.flowBars([1, 2, 3, 4], 22)") == [3, 7]
+        assert call("logic.flowBars([1, 2, 3], 22)") == [1, 5]
+        assert call("logic.flowBars(null, 300)") == []
 
     def test_an_older_cached_script_draws_no_bars_not_an_error(self):
         drawn = self._render([6] * 40, [6] * 40, "{formatReading: String}")

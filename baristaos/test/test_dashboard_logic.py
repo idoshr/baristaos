@@ -461,7 +461,8 @@ class TestAlertBanners:
     def test_an_older_status_does_not_take_a_pressure_warning_down(self):
         names = (
             "applyMachineChrome renderScale paintHeatSoak renderBeans renderMeters "
-            "renderRecent renderToday renderTank renderCare paintAlerts renderRoom"
+            "renderRecent renderToday renderTank renderCare paintAlerts renderRoom "
+            "renderSensorGaps"
         ).split()
         script = (
             "let machineState, renderedAt = 0, tankAt = 0, alertsLive, hasPayload;"
@@ -481,7 +482,7 @@ class TestAlertBanners:
         names = (
             "applyMachineChrome renderState renderScale paintHeatSoak renderBeans "
             "renderMeters renderRecent renderToday renderTank renderCare paintAlerts "
-            "renderRoom setConnected"
+            "renderRoom renderSensorGaps setConnected"
         ).split()
         page = self._page()
         poll = "async function poll(" + page.split("async function poll(", 1)[1]
@@ -1394,7 +1395,7 @@ class TestMeters:
 
     def _meters(self, head, boiler, logic="require(%s)" % json.dumps(str(LOGIC))):
         """The markup the page's own renderMeters writes for two readings."""
-        start = self.page.index("function renderMeters(pressure) {")
+        start = self.page.index("function renderMeters(pressure, other, guides) {")
         code = self.page[start : self.page.index("// ---- recent shots", start)]
         pressure = [{"name": "Head", "bar": head}, {"name": "Boiler", "bar": boiler}]
         return run_node(
@@ -1456,11 +1457,158 @@ class TestMeters:
         assert "function renderRings" not in self.page
         assert 'class="ring"' not in self.page
         assert "renderMeters" in self.page
-        assert "12 bar" in self.page
-        assert "2 bar" in self.page
+        assert "${spec.max} ${meter.unit}" in self.page
         wide = self.page[self.page.find("@media (min-width: 1000px)") :]
         assert "font-size: 38px" in wide
         assert "font-weight: 700" in _css_rule(self.page, ".meter-num b")
+
+
+class TestSensorLayout:
+    """The Now view follows the sensors fitted and the config served (#37)."""
+
+    OK = {"ok": True, "last_error": None, "last_ok_age_s": 0}
+    LOST = {"ok": False, "last_error": "x", "last_ok_age_s": 180}
+    NEVER = {"ok": False, "last_error": "x", "last_ok_age_s": None}
+    EXPECTED = [
+        {"name": "Head", "kind": "pressure", "input": "ADC channel 0"},
+        {"name": "Boiler", "kind": "pressure", "input": "ADC channel 1"},
+        {"name": "Brew", "kind": "flow", "input": "ADC channel 2"},
+        {"name": "Environment", "kind": "climate", "input": "GPIO 4"},
+    ]
+
+    def setup_method(self):
+        self.page = (LOGIC.parent / "index.html").read_text(encoding="utf-8")
+
+    def _render(self, name, args, setup=""):
+        start = self.page.index(
+            "// ---- meters ---" if name == "renderMeters" else "const SENSOR_HELP"
+        )
+        code = self.page[start : self.page.index("// ---- recent shots", start)]
+        return run_node(
+            "const DashboardLogic = require(%s); let writes = 0, html = '';"
+            "const host = { set innerHTML(v) { html = v; writes += 1; },"
+            " get innerHTML() { return html; } };"
+            "const document = { getElementById: () => host };"
+            "const escapeHtml = String; %s %s %s(...%s);"
+            "process.stdout.write(JSON.stringify([html, host.hidden, writes]));"
+            % (json.dumps(str(LOGIC)), code, setup, name, json.dumps(args))
+        )
+
+    def _gaps(self, uptime=300, **readings):
+        expected = [
+            dict(s, setting="DHT_ENABLE" if s["kind"] == "climate" else "ADC_TYPE")
+            for s in self.EXPECTED
+        ]
+        status = {"uptime": uptime, "expected_sensors": expected, **readings}
+        return status, call("logic.sensorGaps(%s)" % json.dumps(status))
+
+    def test_the_layout_follows_the_number_of_meters(self):
+        layouts = [call(f"logic.meterLayout({n})") for n in range(1, 6)]
+        assert layouts == ["one", "pair", "row", "grid", "grid"]
+        head = {"name": "Head", "bar": 9.1, "max_bar": 20, "health": self.OK}
+        boiler = {"name": "Boiler", "bar": 1.2, "max_bar": 5, "health": self.OK}
+        probe = {"name": "Probe", "temperature_c": 93.4, "health": self.OK}
+        room = {"name": "Environment", "temperature_c": 22, "humidity_pct": 45}
+        one = self._render("renderMeters", [[head], [room], None])[0]
+        assert "meters of-one" in one
+        assert "Target, from config</dt><dd>8–10 bar" in one
+        assert "Sensor range</dt><dd>0–20 bar" in one
+        two = self._render("renderMeters", [[boiler, head], [room], None])[0]
+        assert "meters of-pair" in two and "meter-facts" not in two
+        assert two.index("Head pressure") < two.index("Boiler pressure")
+        three = self._render("renderMeters", [[head, boiler], [room, probe], None])[0]
+        assert "meters of-row" in three and three.count('class="meter-cell"') == 3
+        assert 'aria-label="Probe 93.4 \u00b0C"' in three
+        assert self._render("renderMeters", [[], [room], None])[:2] == ["", True]
+        row = _css_rule(self.page, ".meters.of-row")
+        assert "repeat(3, minmax(0, 1fr))" in row
+
+    def test_a_lost_sensor_is_marked_and_keeps_its_unit(self):
+        head = {"name": "Head", "bar": None, "max_bar": 20, "health": self.LOST}
+        probe = {"name": "Probe", "temperature_c": None, "health": self.NEVER}
+        html = self._render("renderMeters", [[head], [probe], None])[0]
+        assert html.count("meter-cell no-signal") == 2
+        assert "Head pressure No signal. Last reading 3 min ago" in html
+        assert 'aria-label="Probe No signal"' in html
+        assert "<b>—</b><small>\u00b0C</small>" in html
+        assert "dashed" in _css_rule(self.page, ".no-signal")
+        room = _page_function(self.page, "renderRoom")
+        assert "classList.toggle('no-signal', lost)" in room
+
+    def test_the_bands_come_from_the_service(self):
+        guides = call(
+            "logic.meterGuides({head_target_low_bar: 5, head_target_high_bar: 12},"
+            " {ready_min_bar: 1.1, ready_max_bar: 2.1})"
+        )
+        assert guides == {"head": [5, 12], "boiler": [1.1, 2.1]}
+        head = call("logic.meterSpec('Head', %s)" % json.dumps(guides))
+        boiler = call("logic.meterSpec('Boiler', %s)" % json.dumps(guides))
+        # The scale grows so that the band and a reading above it fit.
+        assert (head["band"], head["max"]) == ([5, 12], 15)
+        assert (boiler["band"], boiler["max"]) == ([1.1, 2.1], 3)
+        default = {"head": [8, 10], "boiler": [0.8, 1.6]}
+        assert call("logic.meterSpec('Head', %s).max" % json.dumps(default)) == 12
+        assert call("logic.meterSpec('Boiler', %s).max" % json.dumps(default)) == 2
+        assert call("logic.meterGuides(null, null)") == {"head": None, "boiler": None}
+
+    def test_no_sensors_shows_the_steps_and_a_card_each(self):
+        status, gaps = self._gaps(pressure=[], flow=[], other=[])
+        assert gaps["none"] is True
+        assert [item["title"] for item in gaps["items"]] == [
+            "Head pressure sensor missing",
+            "Boiler pressure sensor missing",
+            "Water flow sensor missing",
+            "Room sensor missing",
+        ]
+        html, hidden, writes = self._render(
+            "renderSensorGaps", [status], f"renderSensorGaps({json.dumps(status)});"
+        )
+        assert hidden is False
+        # The second, equal status writes nothing: a focused link stays.
+        assert writes == 1
+        assert html.count("sensor-gap") == 5 and "<ol>" in html
+        assert html.count('baristaos#troubleshooting"') == 5
+        assert "<code>ADC_TYPE</code>" in html
+        assert html.count("DHT_ENABLE=False") == 1
+        # An older service sends no list: the steps still show.
+        old = call("logic.sensorGaps({uptime: 5, pressure: [], flow: [], other: []})")
+        assert old == {"none": True, "items": []}
+
+    def test_only_a_sensor_that_never_answered_gets_a_no_data_card(self):
+        readings = {
+            "pressure": [
+                {"name": "Head", "health": self.LOST},
+                {"name": "Boiler", "health": self.NEVER},
+            ],
+            "flow": [{"name": "Brew", "health": self.OK}],
+            "other": [{"name": "Environment", "health": self.OK}],
+        }
+        gaps = self._gaps(**readings)[1]
+        assert gaps["none"] is False
+        assert [i["title"] for i in gaps["items"]] == [
+            "Boiler pressure sensor: no data"
+        ]
+        # Its first reading can take a moment, and nothing is read at 0.
+        assert self._gaps(uptime=5, **readings)[1]["items"] == []
+        assert self._gaps(uptime=0)[1] == {"none": False, "items": []}
+
+    def test_the_timer_track_and_the_curve_grow_with_the_window(self):
+        scales = [call(f"logic.shotScale({high})") for high in (30, 35, 36, 60, "null")]
+        assert scales == [40, 40, 60, 80, 40]
+        assert call("logic.shotGlobals({shot_time_high_s: 45}).scale") == 60
+        samples = "[{t: 0, head_bar: 6}, {t: 30, head_bar: 9}]"
+        figure = call(f"logic.heroCurveFigure({samples}, 60)")
+        assert figure["axis"] == ["0 s", "15", "30", "45", "60 s"]
+        assert figure["dot"]["x"] == figure["width"] / 2
+        assert call(f"logic.heroReferenceLine({samples}, 60)") == figure["line"]
+        assert "SHOT_SCALE" not in self.page
+
+    def test_the_usual_dose_fills_the_form_until_one_is_saved(self):
+        dose = "logic.shotFormDefaults(%s, %s, null, null, 17).dose"
+        assert call(dose % ("{}", "{}")) == 17
+        assert call(dose % ("{}", "{last_dose: 18.5}")) == 18.5
+        assert call(dose % ("{dose: 16}", "{last_dose: 18.5}")) == 16
+        assert call("logic.shotGlobals({}).doseG") is None
 
 
 class TestHero:
@@ -1803,7 +1951,9 @@ class TestWording:
         assert 'id="bb-time">0 s<' in self.page
         assert "machine.shot.seconds.toFixed(0)" in self.page
         assert ">BAR<" not in self.page
-        assert "<small>bar</small>" in self.page
+        meters = call("logic.meterList([{name: 'Head', bar: 9}], [])")
+        assert meters[0]["unit"] == "bar"
+        assert "<small>${meter.unit}</small>" in self.page
 
     def test_live_pill_and_last_shot_chip_are_sentence_case(self):
         assert "last shot ${" not in self.page

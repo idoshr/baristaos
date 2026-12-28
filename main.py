@@ -541,6 +541,7 @@ def build_web_server(sim=False):
     (read with JSON only), REFERENCE_SHOTS_STATE, BEAN_BAGS_STATE,
     VISUALIZER_STATE, MQTT_STATE, SCALE_STATE, CHANNELING_* or THRESHOLD_*,
     HEAT_SOAK_MINUTES, SHOT_TIME_LOW_S, SHOT_TIME_HIGH_S, SHOT_TARGET_ML,
+    HEAD_TARGET_LOW_BAR, HEAD_TARGET_HIGH_BAR, DEFAULT_DOSE_G,
     BACKFLUSH_AFTER_* or DESCALE_AFTER_* raises ``ValueError`` rather than
     quietly returning a server without them. So does a reference, bean bags
     or Visualizer file that shares a name with a state file, this
@@ -665,7 +666,8 @@ def build_web_server(sim=False):
                 "REFERENCE_SHOTS_STATE, BEAN_BAGS_STATE, VISUALIZER_STATE, "
                 "MQTT_STATE, SCALE_STATE, CHANNELING_*, THRESHOLD_*, "
                 "HEAT_SOAK_MINUTES, "
-                "SHOT_TIME_LOW_S / SHOT_TIME_HIGH_S / SHOT_TARGET_ML, "
+                "SHOT_TIME_LOW_S / SHOT_TIME_HIGH_S / SHOT_TARGET_ML / "
+                "HEAD_TARGET_LOW_BAR / HEAD_TARGET_HIGH_BAR / DEFAULT_DOSE_G, "
                 f"BACKFLUSH_AFTER_*, DESCALE_AFTER_* = {held}, not {wanted}"
             )
         return cached
@@ -1035,12 +1037,45 @@ web_server: Optional[StatusServer] = None
 _UNSET = object()
 
 
+def _dht_enabled() -> bool:
+    return bool(strtobool(os.environ.get("DHT_ENABLE") or True))
+
+
+def expected_sensors() -> list:
+    """The sensors these settings ask for, for the dashboard to check.
+
+    A sensor that could not be built is only a warning in the log, so the
+    dashboard compares this list with the ones it gets readings from.
+    """
+    expected = [
+        {
+            "name": name,
+            "kind": kind,
+            "input": f"ADC channel {channel}",
+            "setting": "ADC_TYPE",
+        }
+        for channel, (name, kind) in enumerate(
+            (("Head", "pressure"), ("Boiler", "pressure"), ("Brew", "flow"))
+        )
+    ]
+    if _dht_enabled():
+        expected.append(
+            {
+                "name": "Environment",
+                "kind": "climate",
+                "input": f"GPIO {os.environ.get('DHT_PIN') or 4}",
+                "setting": "DHT_ENABLE",
+            }
+        )
+    return expected
+
+
 def build_digital_sensors(enabled=None, pin=None, factory=None, sim=None):
     """Build the DHT22, or a fake climate sensor in the simulator."""
     if sim is None:
         sim = _sim_requested()
     if enabled is None:
-        enabled = strtobool(os.environ.get("DHT_ENABLE") or True)
+        enabled = _dht_enabled()
     if not enabled:
         return []
     if sim and factory is None:
@@ -1213,6 +1248,9 @@ def build_from_env(environ=None, sim=None, recorder=None):
             # for them. An earlier build's claims stay.
             _calibration_names.intersection_update(claimed)
             raise
+        if serve is not None:
+            # Set on a reused dashboard too: the sensors are built again.
+            serve.expected_sensors = expected_sensors()
         if sim:
             from baristaos.sim.machine import SimulatedMachine
             from baristaos.sim.sensors import SimDHT

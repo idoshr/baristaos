@@ -9,7 +9,7 @@ import threading
 from bisect import bisect_right
 from datetime import date
 from time import localtime, monotonic
-from typing import Optional
+from typing import Optional, Sequence
 
 from flask import Flask, Response, jsonify, request, send_from_directory
 
@@ -144,6 +144,7 @@ class StatusServer:
         heat_soak_minutes: float = DEFAULT_HEAT_SOAK_MINUTES,
         shot_targets: ShotTargets = DEFAULT_TARGETS,
         maintenance: Optional[Maintenance] = None,
+        expected_sensors: Sequence[dict] = (),
     ):
         """
         Initialize the status server.
@@ -178,16 +179,20 @@ class StatusServer:
             scale: The Bluetooth scale. Omitted, its settings are kept in
                 memory only. Each saved shot takes its yield from it.
             heat_soak_minutes: Target of the heat-soak timer. 0 turns it off.
-            shot_targets: The shot time window and volume the dashboard
-                compares a saved shot with, for its dial-in hint.
+            shot_targets: The time window and volume the dashboard compares a
+                saved shot with, the head pressure band and the usual dose.
             maintenance: Shots and water since the last backflush and
                 descale. Omitted, they are kept in memory with no limits.
+            expected_sensors: The sensors this setup should have, each a
+                ``name``, ``kind``, ``input`` and ``setting``. The dashboard
+                says which are missing. Empty, the status leaves them out.
         """
         self.host = host
         self.port = port
         self.window_seconds = window_seconds
         self.heat_soak_minutes = heat_soak_minutes
         self.shot_targets = shot_targets
+        self.expected_sensors = list(expected_sensors)
         self.maintenance = maintenance if maintenance is not None else Maintenance()
         self.profiles = (
             profiles if profiles is not None else MachineProfileStore(state_path=None)
@@ -1203,6 +1208,8 @@ class StatusServer:
             snapshot["maintenance"] = maintenance
         snapshot["machine_profile"] = self.profiles.public()
         snapshot["globals"] = self._globals()
+        if self.expected_sensors:
+            snapshot["expected_sensors"] = list(self.expected_sensors)
         # In memory, same as the machine and tank blocks. The curves are
         # not included; a tap on the dashboard fetches those by id.
         snapshot["shots"] = self.shot_history.status_summary(limit=self.RECENT_SHOTS)
@@ -1328,16 +1335,18 @@ def _climate_number(value):
 def _climate_fields(sensor, ok: bool) -> dict:
     """Temperature and humidity for a DHT-style sensor, in °C and percent.
 
-    A sensor that does not measure climate omits the keys. A failed read
+    A sensor with a temperature and no humidity, such as one on the boiler,
+    has only that key. One that measures neither has no keys. A failed read
     keeps the keys and publishes null, so the page does not invent a number
     from the last good sample.
     """
     has_temp = hasattr(sensor, "temperature") or hasattr(sensor, "_temperature")
     has_humidity = hasattr(sensor, "humidity") or hasattr(sensor, "_humidity")
-    if not has_temp or not has_humidity:
+    if not has_temp:
         return {}
     if not ok:
-        return {"temperature_c": None, "humidity_pct": None}
+        keys = ("temperature_c", "humidity_pct") if has_humidity else ("temperature_c",)
+        return dict.fromkeys(keys)
 
     temperature = getattr(sensor, "temperature", None)
     humidity = getattr(sensor, "humidity", None)
@@ -1347,10 +1356,10 @@ def _climate_fields(sensor, ok: bool) -> dict:
         humidity = humidity()
     if getattr(sensor, "temperature_unit", "°C") == "°F" and temperature is not None:
         temperature = (float(temperature) - 32.0) * 5.0 / 9.0
-    return {
-        "temperature_c": _climate_number(temperature),
-        "humidity_pct": _climate_number(humidity),
-    }
+    fields = {"temperature_c": _climate_number(temperature)}
+    if has_humidity:
+        fields["humidity_pct"] = _climate_number(humidity)
+    return fields
 
 
 def sensor_text(sensor, ok: bool) -> str:

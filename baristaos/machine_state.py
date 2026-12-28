@@ -1238,6 +1238,7 @@ class MachineStateClassifier:
                 # What the page counts the warm-up between.
                 "off_bar": self.off_bar,
                 "ready_min_bar": self.ready_min_bar,
+                "ready_max_bar": self.ready_max_bar,
                 # Below this the page calls it water running, not a shot.
                 # Rounded as the head reading it is compared with is.
                 "brew_head_bar": round(self.brew_head_bar, 2),

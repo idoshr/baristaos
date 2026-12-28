@@ -486,14 +486,39 @@
     return { shotSeen: false, buzzedInWindow: false };
   }
 
-  // Fixed scales from look C. Head marks 8–10 bar; boiler has no band.
-  function meterSpec(name) {
+  // The bands the meters mark, as the service sends them: the head's target
+  // and the boiler's ready band. Null for one it does not send.
+  function meterGuides(globals, machine) {
+    const band = function (low, high) {
+      return typeof low === "number" && typeof high === "number" && low < high
+        ? [low, high]
+        : null;
+    };
+    const sent = globals || {};
+    const state = machine || {};
+    return {
+      head: band(sent.head_target_low_bar, sent.head_target_high_bar),
+      boiler: band(state.ready_min_bar, state.ready_max_bar),
+    };
+  }
+
+  // The usual end of the scale, or further when the band needs the room.
+  function meterMax(usual, band) {
+    return band ? Math.max(usual, Math.ceil(Number((band[1] * 1.2).toFixed(6)))) : usual;
+  }
+
+  // Without guides, from a service that sends none: 8–10 bar on the head and
+  // no band on the boiler, as before.
+  function meterSpec(name, guides) {
     const key = String(name || "").toLowerCase();
+    const sent = guides || {};
     if (key.indexOf("boiler") >= 0 || key.indexOf("steam") >= 0) {
-      return { label: "Boiler pressure", max: 2, band: null };
+      const ready = sent.boiler || null;
+      return { label: "Boiler pressure", max: meterMax(2, ready), band: ready };
     }
     if (key.indexOf("head") >= 0) {
-      return { label: "Head pressure", max: 12, band: [8, 10] };
+      const target = sent.head || [8, 10];
+      return { label: "Head pressure", max: meterMax(12, target), band: target };
     }
     return { label: name || "Pressure", max: 12, band: null };
   }
@@ -534,6 +559,111 @@
       over: over ? span(band[1], bar) : null,
       note: (over ? "above the target of " : "target ") + band[0] + " to " + band[1] + " bar",
     };
+  }
+
+  function meterRank(name) {
+    const key = String(name || "").toLowerCase();
+    if (key.indexOf("head") >= 0) return 0;
+    if (key.indexOf("boiler") >= 0 || key.indexOf("steam") >= 0) return 1;
+    return 2;
+  }
+
+  // One entry per meter: the pressure sensors, then any sensor with a
+  // temperature and no humidity. One with humidity is the room's, and that
+  // has its own card.
+  function meterList(pressure, other, guides) {
+    const list = (pressure || [])
+      .map(function (sensor) {
+        const spec = meterSpec(sensor.name, guides);
+        return {
+          name: sensor.name,
+          label: spec.label,
+          spec: spec,
+          unit: "bar",
+          value: sensor.bar,
+          fault: readingFaulted(sensor, "bar"),
+          range: sensor.max_bar,
+          health: sensor.health,
+        };
+      })
+      .sort(function (a, b) { return meterRank(a.name) - meterRank(b.name); });
+    (other || []).forEach(function (sensor) {
+      if (!sensor || sensor.temperature_c === undefined) return;
+      if (sensor.humidity_pct !== undefined) return;
+      const label = sensor.name || "Temperature";
+      list.push({
+        name: sensor.name,
+        label: label,
+        spec: { label: label, max: 150, band: null },
+        unit: "\u00b0C",
+        value: sensor.temperature_c,
+        fault: readingFaulted(sensor, "temperature_c"),
+        range: null,
+        health: sensor.health,
+      });
+    });
+    return list;
+  }
+
+  // One wide meter beside its numbers, a pair, a compact row of three, or
+  // two columns for more. No count leaves one alone across the full width.
+  function meterLayout(count) {
+    return ["one", "pair", "row"][count - 1] || "grid";
+  }
+
+  // "No signal", and how old the last good reading is when there was one.
+  function noSignalText(health) {
+    const age = health && health.last_ok_age_s;
+    if (typeof age !== "number" || !isFinite(age)) return "No signal";
+    return "No signal. Last reading " + agePhrase(age);
+  }
+
+  // A sensor can need a moment for its first reading.
+  const FIRST_READING_S = 30;
+
+  function gapLabel(sensor) {
+    if (sensor.kind === "flow") return "Water flow sensor";
+    if (sensor.kind === "climate") return "Room sensor";
+    return sensor.name + " pressure sensor";
+  }
+
+  // The expected sensors that give nothing: not started at all, or no
+  // reading since BaristaOS started. ``none`` is true when no sensor works.
+  // One that did work and lost its signal is marked on its own card instead.
+  function sensorGaps(status) {
+    const body = status || {};
+    const uptime = typeof body.uptime === "number" ? body.uptime : 0;
+    // Before the first tick the lists are empty whatever is fitted.
+    if (!(uptime > 0)) return { none: false, items: [] };
+    const found = [].concat(body.pressure || [], body.flow || [], body.other || []);
+    const silent = function (sensor) {
+      const health = sensor.health;
+      return uptime >= FIRST_READING_S && !!health && health.ok === false &&
+        health.last_ok_age_s == null;
+    };
+    const items = [];
+    (body.expected_sensors || []).forEach(function (sensor) {
+      const reading = found.find(function (entry) { return entry.name === sensor.name; });
+      if (reading && !silent(reading)) return;
+      const label = gapLabel(sensor);
+      items.push({
+        title: reading ? label + ": no data" : label + " missing",
+        text: reading
+          ? "No reading from " + sensor.input + " since BaristaOS started."
+          : "BaristaOS could not start it on " + sensor.input + ".",
+        setting: sensor.setting,
+        // The only one that can be turned off.
+        off: sensor.setting === "DHT_ENABLE",
+      });
+    });
+    return { none: found.every(silent), items: items };
+  }
+
+  // The end of the shot timer's track, and of the live curve under it: 40 s,
+  // or further in steps of 20 when the target window needs the room.
+  function shotScale(high) {
+    if (typeof high !== "number" || !isFinite(high)) return HERO_CURVE_T_MAX;
+    return Math.max(HERO_CURVE_T_MAX, Math.ceil((high + 5) / 20) * 20);
   }
 
   // fast / on target / long. The shape is what remains when colour is
@@ -830,7 +960,8 @@
     };
   }
 
-  // Same 0–40 s scale as the shot bar, so the curve lines up under it.
+  // Same scale as the shot bar, so the curve lines up under it. This is its
+  // usual end: see shotScale.
   const HERO_CURVE_WIDTH = 300;
   const HERO_CURVE_HEIGHT = 100;
   const HERO_CURVE_Y_MAX = 12;
@@ -929,10 +1060,11 @@
     );
   }
 
-  // Head pressure on the fixed 0–40 s, 0–12 bar scale. The live curve and
-  // the reference behind it both go through here, so they share the axes.
-  function heroPoints(samples) {
-    const tMax = HERO_CURVE_T_MAX;
+  // Head pressure on a 0–12 bar scale, over ``scale`` seconds or the usual
+  // 40. The live curve and the reference behind it both go through here, so
+  // they share the axes.
+  function heroPoints(samples, scale) {
+    const tMax = scale || HERO_CURVE_T_MAX;
     return (samples || [])
       .filter(
         (sample) =>
@@ -957,10 +1089,10 @@
       .join(" ");
   }
 
-  function heroCurveFigure(samples) {
-    const mapped = heroPoints(samples);
+  function heroCurveFigure(samples, scale) {
+    const mapped = heroPoints(samples, scale);
     if (!mapped.length) return null;
-    const tMax = HERO_CURVE_T_MAX;
+    const tMax = scale || HERO_CURVE_T_MAX;
     const line = heroPath(mapped);
     const first = mapped[0];
     const last = mapped[mapped.length - 1];
@@ -975,7 +1107,7 @@
       " " +
       HERO_CURVE_HEIGHT.toFixed(2) +
       " Z";
-    const marks = [0, 10, 20, 30, 40];
+    const marks = [0, 1, 2, 3, 4].map((quarter) => (tMax * quarter) / 4);
     const axis = marks.map((value, index) => {
       const text =
         Math.abs(value - Math.round(value)) < 0.05
@@ -1223,6 +1355,8 @@
       low: low,
       high: high,
       targetMl: globals && globals.shot_target_ml > 0 ? globals.shot_target_ml : null,
+      doseG: globals && globals.default_dose_g > 0 ? globals.default_dose_g : null,
+      scale: shotScale(high),
     };
   }
 
@@ -1447,12 +1581,13 @@
   // no bean of its own takes its bag's name, then the active bag's, then the
   // last bean saved. A shot linked to another bag whose name is not known
   // yet never takes the active bag's name: saving it would file the shot
-  // under the wrong bean. The dose prefill stays the last dose saved.
+  // under the wrong bean. The dose prefill is the last dose saved, or before
+  // there is one ``usualDose``, the DEFAULT_DOSE_G setting.
   // ``references`` is optional: the reference shots from the status poll.
   // The default reference is a shot with no bean, and it keeps its bean
   // empty here. A bean filled in would be saved with a note or a rating,
   // and the server would then clear the default.
-  function shotFormDefaults(shot, memory, bags, references) {
+  function shotFormDefaults(shot, memory, bags, references, usualDose) {
     const body = shot || {};
     const remembered = memory || {};
     const hasDose = typeof body.dose === "number" && isFinite(body.dose);
@@ -1461,6 +1596,7 @@
     let dose = "";
     if (hasDose) dose = body.dose;
     else if (rememberedDose) dose = remembered.last_dose;
+    else if (typeof usualDose === "number" && usualDose > 0) dose = usualDose;
     const beans = bags || {};
     const names = beans.names || {};
     const linkedId = body.bean_bag_id != null ? body.bean_bag_id : null;
@@ -1964,8 +2100,8 @@
   }
 
   // The reference behind the live curve, on the hero's own scale.
-  function heroReferenceLine(samples) {
-    const mapped = heroPoints(samples);
+  function heroReferenceLine(samples, scale) {
+    const mapped = heroPoints(samples, scale);
     return mapped.length ? heroPath(mapped) : "";
   }
 
@@ -2507,6 +2643,12 @@
     showOverBand: showOverBand,
     meterMarks: meterMarks,
     meterSpec: meterSpec,
+    meterGuides: meterGuides,
+    meterList: meterList,
+    meterLayout: meterLayout,
+    noSignalText: noSignalText,
+    sensorGaps: sensorGaps,
+    shotScale: shotScale,
     meterFraction: meterFraction,
     shotVerdict: shotVerdict,
     tankLead: tankLead,

@@ -177,7 +177,8 @@ class BaristaOS:
         self._watchdog_interval = 10.0
 
     def run(self, max_ticks=None, max_seconds=None):
-        if not self.all_sensors:
+        # With a dashboard it runs on: that page says what is missing.
+        if not self.all_sensors and self.web_server is None:
             raise ValueError(
                 "No sensors to read (provide analog_devices or digital_sensors)"
             )

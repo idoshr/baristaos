@@ -66,6 +66,9 @@ PRESSURE_TARGET_MAX_BAR = 15.0
 SHOT_TIME_LOW_S = 25.0
 SHOT_TIME_HIGH_S = 30.0
 ML_PER_CUP = 36.0
+# The head pressure band the dashboard marks as the target.
+HEAD_TARGET_LOW_BAR = 8.0
+HEAD_TARGET_HIGH_BAR = 10.0
 
 # Gaggia, "Capacity Water Tank 2,1 lt":
 # https://www.gaggia.com/manual-machines/new-classic-e24/
@@ -79,11 +82,13 @@ _PROFILE_FIELDS = ("tank_capacity_ml", "pressure_target_bar", "accent")
 
 
 def global_settings() -> Dict[str, float]:
-    """Shot time and millilitres per cup. The same values for every machine."""
+    """Shot time, cup size and head target. The same for every machine."""
     return {
         "shot_time_low_s": SHOT_TIME_LOW_S,
         "shot_time_high_s": SHOT_TIME_HIGH_S,
         "ml_per_cup": ML_PER_CUP,
+        "head_target_low_bar": HEAD_TARGET_LOW_BAR,
+        "head_target_high_bar": HEAD_TARGET_HIGH_BAR,
     }
 
 

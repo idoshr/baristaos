@@ -1365,6 +1365,9 @@ components:
         ready_min_bar:
           type: number
           description: Bottom of the boiler's ready band. Heating ends here.
+        ready_max_bar:
+          type: number
+          description: Top of the boiler's ready band. Above it is overpressure.
         brew_head_bar:
           type: number
           description: Head pressure a shot needs. Below it, water is just running.
@@ -1488,6 +1491,36 @@ components:
               description: Left out when no SHOT_TARGET_ML is set.
             ml_per_cup:
               type: number
+            head_target_low_bar:
+              type: number
+              description: Bottom of the target band on the head pressure meter.
+            head_target_high_bar:
+              type: number
+            default_dose_g:
+              type: number
+              description: Left out when no DEFAULT_DOSE_G is set.
+        expected_sensors:
+          type: array
+          description: >-
+            The sensors the settings ask for. One that is not among the
+            readings could not be started. Left out when not known.
+          items:
+            type: object
+            additionalProperties: false
+            required: [name, kind, input, setting]
+            properties:
+              name:
+                type: string
+                description: The name its reading has in pressure, flow or other.
+              kind:
+                type: string
+                enum: [pressure, flow, climate]
+              input:
+                type: string
+                description: Where it is wired, such as "ADC channel 0".
+              setting:
+                type: string
+                description: The environment variable to check first.
         shots:
           $ref: "#/components/schemas/StatusShots"
         beans:

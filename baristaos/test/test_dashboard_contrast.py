@@ -162,7 +162,7 @@ class TestDashboardContrast:
         assert "fonts.googleapis.com" not in self.worker
         assert "fonts.gstatic.com" not in self.worker
         assert "/fonts/manrope.woff2" in self.worker
-        assert "espresso-shell-v129" in self.worker
+        assert "espresso-shell-v130" in self.worker
         assert "const REQUIRED = ['/', '/dashboard_logic.js'];" in self.worker
         assert self.worker.index("REQUIRED.map") < self.worker.index("skipWaiting")
         font = PAGE.parent / "fonts" / "manrope.woff2"
@@ -205,3 +205,13 @@ class TestDashboardContrast:
         assert "background: var(--notice-bg)" in chip
         assert "border: 1px solid var(--notice)" in chip
         assert "stroke: var(--notice)" in _rule(self.css, ".curve .channeling-mark")
+
+    def test_the_shot_chart_lines_clear_contrast_in_both_schemes(self):
+        for tokens in (LIGHT, DARK):
+            assert contrast(tokens["ink"], tokens["card"]) >= 3.0
+            assert contrast(tokens["acc"], tokens["card"]) >= 3.0
+            assert contrast(tokens["mute"], tokens["card"]) >= 3.0
+        # Not by colour alone: the flow is filled, the boiler dotted.
+        assert "stroke: var(--acc)" in _rule(self.css, ".curve .flow.line")
+        assert "fill: var(--acc)" in _rule(self.css, ".curve .flow.fill")
+        assert "stroke-dasharray" in self.css.split(".curve .boiler.line {")[2][:80]

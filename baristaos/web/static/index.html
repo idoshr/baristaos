@@ -5531,11 +5531,15 @@ function render(data, readAt) {
     const lost = DashboardLogic.readingFaulted(data.flow[0], 'flow_rate_mls');
     flowCard.classList.toggle('no-signal', lost);
     // The water counted before the signal went is not the last 2 minutes'.
-    // The next good poll writes all three again.
+    // The next good poll draws it all again.
     if (lost) {
       document.getElementById('flow-title').textContent = 'Water used: no signal';
       document.getElementById('flow-recent').textContent = '—';
       document.getElementById('flow-peak').textContent = '— ml/s';
+      document.getElementById('flow-chart').innerHTML = '';
+      chartBars = [];
+      document.getElementById('flow-scale').hidden = true;
+      document.getElementById('flow-key').hidden = true;
     }
   }
 

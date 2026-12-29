@@ -1557,23 +1557,28 @@ class TestSensorLayout:
         ).split()
         script = (
             "let machineState, renderedAt = 0, tankAt = 0, alertsLive, hasPayload;"
-            "let renderedStatus; const els = {}, shown = [];"
+            "let renderedStatus, chartBars; const els = {}, shown = [];"
             "const document = { getElementById: id => els[id] || (els[id] ="
             " { classList: { toggle: (c, on) => { els[id].lost = on; } } }) };"
             "const DashboardLogic = require(%s);" % json.dumps(str(LOGIC))
             + "const renderFlow = () => { for (const id of"
             " ['flow-title', 'flow-recent', 'flow-peak'])"
-            " document.getElementById(id).textContent = 'live'; };"
+            " document.getElementById(id).textContent = 'live';"
+            " chartBars = ['bar']; document.getElementById('flow-chart').innerHTML = 'bar';"
+            " for (const id of ['flow-scale', 'flow-key'])"
+            " document.getElementById(id).hidden = false; };"
             + "".join(f"const {name} = () => {{}};" for name in names)
             + _page_function(self.page, "render")
             + "[1, null, 2].forEach((rate, i) => {"
             " render({ machine: {}, flow: [{ flow_rate_mls: rate }] }, i + 1);"
             " shown.push([els['flow-card'].lost, els['flow-recent'].textContent,"
-            " els['flow-peak'].textContent]); });"
+            " els['flow-peak'].textContent, els['flow-chart'].innerHTML,"
+            " chartBars.length, els['flow-scale'].hidden, els['flow-key'].hidden]); });"
             "process.stdout.write(JSON.stringify(shown));"
         )
-        live = [False, "live", "live"]
-        assert run_node(script) == [live, [True, "—", "— ml/s"], live]
+        live = [False, "live", "live", "bar", 1, False, False]
+        lost = [True, "—", "— ml/s", "", 0, True, True]
+        assert run_node(script) == [live, lost, live]
 
     def test_the_bands_come_from_the_service(self):
         guides = call(

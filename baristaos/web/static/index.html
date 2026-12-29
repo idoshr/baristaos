@@ -2030,8 +2030,6 @@
 
   button.shot-row + button.shot-row { margin-top: 2px; }
 
-  button.shot-row.sel { background: var(--crema-soft); }
-
   @media (hover: hover) {
     button.shot-row:hover { background: var(--crema-soft); }
   }
@@ -2072,41 +2070,157 @@
     }
   }
 
-  .history-detail { padding: 2px 4px 4px; }
   .head-actions { display: flex; align-items: center; gap: 8px; }
-  /* Two share buttons and the All link do not fit beside the title on a
-     phone: the buttons move to their own row, on the right. */
-  #pulls-card .card-head { flex-wrap: wrap; row-gap: 8px; }
   #pulls-card .card-head .title { white-space: nowrap; }
-  #pulls-card .head-actions {
-    flex-wrap: wrap;
-    justify-content: flex-end;
-    row-gap: 6px;
-    margin-left: auto;
+
+  /* ---- shot sheet ---- */
+  /* One shot, full screen over the page: the list underneath never moves.
+     The top and the action bar stay put; only the middle scrolls. */
+  html.shot-open { overflow: hidden; }
+  .shot-screen {
+    position: fixed;
+    inset: 0;
+    z-index: 25;
+    display: flex;
+    flex-direction: column;
+    background: var(--bg);
+    color: var(--ink);
   }
-  @media (max-width: 560px) {
-    /* The All link stays beside the title; the share buttons get a row. */
-    #pulls-card .card-head { row-gap: 0; align-items: center; justify-content: flex-start; }
-    #pulls-card .head-actions { display: contents; }
-    #pulls-card .card-head .title { order: 0; }
-    #pulls-card .card-head .all-shots { order: 1; margin-left: auto; }
-    #pulls-card .card-head::after { content: ""; order: 2; flex-basis: 100%; }
-    #pulls-card .card-head .shot-share { order: 3; margin-top: 8px; }
+  .shot-top,
+  .shot-bar,
+  #shot-sheet {
+    width: 100%;
+    max-width: 760px;
+    margin: 0 auto;
   }
-  .shot-share {
-    display: inline-flex;
+  .shot-top {
+    flex: none;
+    display: flex;
     align-items: center;
-    min-height: 32px;
+    gap: 4px;
+    padding: calc(8px + env(safe-area-inset-top)) 8px 6px;
+  }
+  .shot-top h2 {
+    flex: 1 1 auto;
+    min-width: 0;
     margin: 0;
-    padding: 0 10px;
-    border-radius: 999px;
-    border: 1.5px solid var(--ink);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: 18px;
+    font-weight: 800;
+    letter-spacing: -.02em;
+  }
+  .shot-nav {
+    flex: none;
+    width: 44px;
+    height: 44px;
+    padding: 0;
+    border: none;
+    border-radius: 12px;
     background: transparent;
     color: var(--ink);
-    font: 700 12.5px var(--body);
-    white-space: nowrap;
+    font: 700 22px var(--body);
     cursor: pointer;
   }
+  #shot-close { font-size: 17px; }
+  .shot-nav[aria-disabled="true"] { opacity: .3; cursor: default; }
+  .shot-screen button:focus-visible,
+  .shot-form:focus-visible,
+  .shot-plot:focus-visible { outline: 2px solid var(--ink-soft); outline-offset: 2px; }
+  .shot-scroll { flex: 1 1 auto; min-height: 0; overflow: auto; overscroll-behavior: contain; }
+  #shot-sheet { display: grid; gap: 8px; padding: 2px 12px 14px; }
+  #shot-sheet > * { margin: 0; min-width: 0; }
+  .shot-panel { padding: 12px 14px; border-radius: var(--radius); background: var(--card); }
+  .shot-bar {
+    flex: none;
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 8px;
+    padding: 8px 12px calc(10px + env(safe-area-inset-bottom));
+  }
+  .shot-bar .shot-edit { justify-content: center; min-height: 44px; margin: 0; padding: 0 6px; }
+  .shot-bar .shot-edit:disabled { opacity: .45; cursor: default; }
+  @media (min-width: 640px) {
+    .shot-bar { grid-template-columns: repeat(4, 1fr); }
+  }
+  /* A message must not cover the action bar. */
+  html.shot-open .toast { bottom: calc(122px + env(safe-area-inset-bottom)); }
+
+  .shot-lead { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+  .shot-time { font-size: 40px; font-weight: 800; letter-spacing: -.03em; line-height: 1.05; font-variant-numeric: tabular-nums; }
+  .shot-verdict {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 5px 12px;
+    border: 1.5px solid var(--ink);
+    border-radius: 999px;
+    font-size: 13.5px;
+    font-weight: 700;
+    white-space: nowrap;
+  }
+  .shot-verdict .mark { flex: none; }
+  .shot-headline { margin: 4px 0 0; font-size: 17px; font-weight: 700; font-variant-numeric: tabular-nums; }
+  .shot-headline span { white-space: nowrap; }
+  .shot-headline small { font-size: 13px; font-weight: 600; color: var(--mute); }
+  .shot-tiles { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  .shot-tile { min-width: 0; padding: 9px 14px; border-radius: 14px; background: var(--card); }
+  .shot-tile dt { font-size: 12px; font-weight: 600; color: var(--mute); }
+  .shot-tile dd { margin: 1px 0 0; font-size: 19px; font-weight: 750; letter-spacing: -.01em; font-variant-numeric: tabular-nums; }
+
+  /* The combined chart. The lines stretch with the plot; the labels, the
+     window and the crosshair are HTML over it, so text keeps its size. */
+  .shot-readout { display: flex; align-items: center; min-height: 24px; font-size: 14px; font-weight: 700; font-variant-numeric: tabular-nums; }
+  .shot-readout.idle { font-size: 13px; font-weight: 600; color: var(--mute); }
+  .shot-axes {
+    display: grid;
+    grid-template-columns: 22px minmax(0, 1fr) 22px;
+    column-gap: 6px;
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--mute);
+    font-variant-numeric: tabular-nums;
+  }
+  .shot-units { grid-column: 1 / -1; display: flex; justify-content: space-between; margin-bottom: 8px; }
+  .shot-scale-y { position: relative; }
+  .shot-scale-y span { position: absolute; right: 0; transform: translateY(-50%); }
+  .shot-scale-y.flow-side span { right: auto; left: 0; }
+  .shot-scale-x { grid-column: 2; position: relative; height: 20px; margin-top: 5px; }
+  .shot-scale-x span { position: absolute; transform: translateX(-50%); white-space: nowrap; }
+  .shot-plot {
+    position: relative;
+    height: 210px;
+    border-radius: 4px;
+    cursor: crosshair;
+    /* Sideways reads the chart; up and down still scrolls the sheet. */
+    touch-action: pan-y;
+    user-select: none;
+    -webkit-user-select: none;
+  }
+  @media (min-width: 640px) and (min-height: 760px) { .shot-plot { height: 280px; } }
+  .shot-plot .curve { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; overflow: visible; }
+  .shot-window { position: absolute; top: 0; bottom: 0; background: var(--mute); opacity: .18; }
+  .shot-cross { position: absolute; top: 0; bottom: 0; width: 2px; margin-left: -1px; background: var(--ink); pointer-events: none; }
+  .shot-legend { display: flex; flex-wrap: wrap; gap: 4px 10px; margin: 6px 0 0; font-size: 12px; font-weight: 600; color: var(--ink-soft); }
+  .shot-legend .window-swatch { width: 14px; height: 12px; background: var(--mute); opacity: .3; }
+  .shot-plot.loading { cursor: default; overflow: hidden; }
+  .shot-plot.loading .sk-curve { fill: none; stroke: var(--edge); stroke-width: 10; stroke-linecap: round; stroke-linejoin: round; vector-effect: non-scaling-stroke; }
+  .shot-plot .shot-message { display: grid; place-content: center; justify-items: center; height: 100%; margin: 0; padding: 0 10px; font-size: 14px; font-weight: 600; text-align: center; }
+  .spoken {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    margin: -1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+
+  /* Dial-in and channeling: both rows are there whatever they say. */
+  .shot-notes { display: grid; gap: 8px; }
+  .shot-note { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; min-height: 26px; font-size: 14px; font-weight: 600; line-height: 1.35; }
+  .shot-note .shot-detail-label { flex: 0 0 104px; }
 
   /* The cup's weight from a Bluetooth scale, under the shot timer. */
   .shot-scale { margin: 10px 0 0; font-size: 18px; font-weight: 750; font-variant-numeric: tabular-nums; }
@@ -2149,27 +2263,10 @@
     -webkit-user-select: all;
   }
 
-  .history-meta {
-    font-size: 12px;
-    line-height: 1.45;
-    color: var(--ink-soft);
-    margin: 8px 2px 2px;
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-  }
-  .history-meta .unreliable { color: var(--mute, var(--ink-faint)); }
-  .flow-unreliable .flow.line,
-  .flow-unreliable .flow.fill,
-  .flow-unreliable .flow.dot {
-    opacity: 0.35;
-  }
-  .flow-note {
-    margin: 4px 2px 0;
-    font-size: 12px;
-    font-weight: 600;
-    color: var(--mute, var(--ink-faint));
-  }
+  .shot-meta { margin: 4px 0 0; font-size: 13px; line-height: 1.45; color: var(--ink-soft); }
+  /* This shot's flow only: .ref.unreliable dims a suspect reference. */
+  .flow-unreliable .flow:not(.ref) { opacity: .35; }
+  .flow-note { margin: 4px 0 0; font-size: 12px; font-weight: 600; color: var(--mute, var(--ink-faint)); }
 
   .shot-extra {
     flex: 1 0 100%;
@@ -2206,30 +2303,15 @@
     stroke-linejoin: round;
   }
   .shot-flags { flex: 1 0 100%; display: flex; padding-left: 26px; }
-  .channeling-note {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 4px 8px;
-    margin: 8px 2px 0;
-  }
-  .channeling-tip {
-    font-size: 13px;
-    font-weight: 600;
-    line-height: 1.35;
-    color: var(--ink);
-  }
   .curve .channeling-mark {
     stroke: var(--notice);
     stroke-width: 1.5;
     stroke-dasharray: 2 3;
+    vector-effect: non-scaling-stroke;
   }
 
-  .shot-details {
-    display: grid;
-    gap: 8px;
-    margin: 8px 2px 0;
-  }
+  .shot-details { display: grid; grid-template-columns: 1fr 1fr; gap: 8px 16px; }
+  .shot-detail.note { grid-column: 1 / -1; }
   .shot-detail {
     display: flex;
     flex-direction: column;
@@ -2247,11 +2329,11 @@
     color: var(--ink-soft);
   }
   .shot-detail-value {
+    overflow-wrap: anywhere;
     font-size: 15px;
     line-height: 1.35;
     color: var(--ink);
   }
-  .shot-details .shot-edit { justify-self: start; }
   .shot-edit {
     display: inline-flex;
     align-items: center;
@@ -2268,7 +2350,6 @@
   .shot-form {
     display: grid;
     gap: 8px;
-    margin: 10px 2px 0;
   }
   .shot-field {
     display: flex;
@@ -2309,34 +2390,6 @@
     .shot-form { grid-template-columns: 1fr 1fr; }
     .shot-field.wide,
     .shot-form-actions { grid-column: 1 / -1; }
-    .shot-details {
-      grid-template-columns: repeat(3, minmax(0, 1fr));
-      gap: 2px 10px;
-      margin: 2px 2px 0;
-    }
-    .shot-detail {
-      flex-direction: row;
-      align-items: baseline;
-      gap: 6px;
-    }
-    .shot-detail.ratio { order: 0; grid-column: 1 / -1; }
-    .shot-detail.rating { order: 1; }
-    .shot-detail.note { order: 2; grid-column: 1 / -1; }
-    .shot-details .shot-edit { order: 3; grid-column: 1 / -1; margin-top: 2px; }
-    .shot-details .shot-actions { order: 3; grid-column: 1 / -1; }
-    .shot-detail-value { font-size: 14px; }
-    .shot-detail.note .shot-detail-value {
-      flex: 1 1 auto;
-      min-width: 0;
-      white-space: nowrap;
-      overflow: hidden;
-      text-overflow: ellipsis;
-    }
-    #shot-sheet { display: flex; flex-direction: column; }
-    #shot-sheet .history-meta { order: 0; }
-    #shot-sheet .shot-charts { order: 1; }
-    #shot-sheet .shot-details,
-    #shot-sheet .shot-form { order: 2; }
   }
 
   .curve-label {
@@ -2351,25 +2404,26 @@
     color: var(--ink-soft);
   }
 
-  .curve { display: block; width: 100%; height: auto; margin-top: 4px; }
-
-  .curve .head { stroke: var(--ink); fill: var(--ink); }
-  .curve .flow { stroke: var(--ink); fill: var(--ink); }
-  .curve .boiler { stroke: var(--ink); fill: var(--ink); }
-  .curve .fill { fill-opacity: .22; stroke: none; }
+  /* The shot's lines. Flow has a filled area under it, the boiler is dotted
+     and a reference is dashed, so none of them rests on colour. */
   .curve .line {
     fill: none;
     stroke-width: 2.25;
     stroke-linejoin: round;
     stroke-linecap: round;
+    vector-effect: non-scaling-stroke;
   }
-  .curve .dot { stroke: none; }
+  .curve .head.line, .curve .boiler.line { stroke: var(--ink); }
+  .curve .boiler.line { stroke-width: 2; stroke-dasharray: 1 5; }
+  .curve .flow.line { stroke: var(--acc); }
+  .curve .flow.fill { fill: var(--acc); fill-opacity: .16; }
+  .curve .grid { stroke: var(--edge); stroke-width: 1; vector-effect: non-scaling-stroke; }
   .curve .guide {
     stroke: var(--ink-faint);
     stroke-width: 1;
     stroke-dasharray: 3 4;
+    vector-effect: non-scaling-stroke;
   }
-  .curve .base { stroke: var(--edge); stroke-width: 1; }
 
   /* Reference shot: a dashed line behind this shot's solid one, on the
      same axes. Dashed, so the legend does not rest on colour. */
@@ -2380,12 +2434,17 @@
     stroke-width: 2;
     stroke-dasharray: 6 4;
     stroke-linejoin: round;
+    vector-effect: non-scaling-stroke;
   }
+  .curve .ref.flow { stroke: var(--acc); }
   .curve .ref.unreliable { opacity: .35; }
+  /* One reading alone has no length to dash: its round ends are the dot. */
+  .curve .ref.dot,
+  .curve .line.dot { stroke-width: 4; stroke-dasharray: none; stroke-linecap: round; }
   .ref-swatch { display: block; width: 22px; height: 8px; flex: 0 0 auto; }
   .ref-swatch .shot { stroke: var(--ink); stroke-width: 2.25; }
   .ref-swatch .live { stroke: var(--acc); stroke-width: 2; }
-  .ref-compare { margin: 12px 2px 0; }
+  .ref-compare { margin: 12px 0 0; }
   .ref-compare .curve-label { margin-top: 0; }
   .ref-diff {
     display: flex;
@@ -2408,7 +2467,6 @@
     color: var(--ink-soft);
   }
   .ref-key { display: inline-flex; align-items: center; gap: 6px; }
-  .shot-actions { display: flex; flex-wrap: wrap; }
 
   /* ---- sensor rows ---- */
   .rows { display: flex; flex-direction: column; }
@@ -2847,8 +2905,6 @@
     <div class="card-head">
       <span class="title">Recent shots</span>
       <span class="head-actions">
-        <button type="button" class="shot-share" id="shot-share" hidden>Download image</button>
-        <button type="button" class="shot-share" id="shot-visualizer" hidden>Share to Visualizer</button>
         <button type="button" class="all-shots" id="all-shots" aria-expanded="false" hidden>All 0 shots ›</button>
       </span>
     </div>
@@ -2858,13 +2914,30 @@
     <div id="history-card" hidden>
       <div class="history-list" id="history-list"></div>
     </div>
-    <div class="history-detail" id="shot-sheet" hidden></div>
     </div>
   </div>
   </div>
 </div>
 
 <div class="toast" id="toast" role="status" hidden></div>
+
+<div class="shot-screen" id="shot-screen" role="dialog" aria-modal="true" aria-labelledby="shot-title" hidden>
+  <div class="shot-top">
+    <button type="button" class="shot-nav" id="shot-close" aria-label="Close">✕</button>
+    <h2 id="shot-title" aria-live="polite"></h2>
+    <button type="button" class="shot-nav" id="shot-previous" aria-label="Previous shot">‹</button>
+    <button type="button" class="shot-nav" id="shot-next" aria-label="Next shot">›</button>
+  </div>
+  <div class="shot-scroll" id="shot-scroll">
+    <div id="shot-sheet"></div>
+  </div>
+  <div class="shot-bar">
+    <button type="button" class="shot-edit" id="shot-edit" disabled>Edit</button>
+    <button type="button" class="shot-edit" id="shot-reference" disabled>Set as reference</button>
+    <button type="button" class="shot-edit" id="shot-share" disabled>Download image</button>
+    <button type="button" class="shot-edit" id="shot-visualizer" disabled>Share to Visualizer</button>
+  </div>
+</div>
 
 <div class="settings-screen" id="settings-screen" role="dialog" aria-modal="true" aria-labelledby="settings-title" hidden>
   <div class="settings-top">
@@ -3495,10 +3568,8 @@ function renderRecent(block, readAt = ++memoryClock) {
     flagsSig = '';
     historyShots = [];
     historyChanges += 1;
-    selectedShotId = null;
-    document.getElementById('shot-sheet').hidden = true;
-    bindShotShare(null);
     document.getElementById('history-list').innerHTML = '';
+    leaveMissingShot();
     return;
   }
   if (historySigNext === historySig) {
@@ -3514,7 +3585,7 @@ function renderRecent(block, readAt = ++memoryClock) {
     // Cancel repaint it with the references and flags as they are then.
     const editing = document.querySelector('#shot-sheet .shot-form');
     if ((referencesMoved || flagsMoved) && selectedShotId != null && !editing) {
-      showShot(selectedShotId, false, { keepEdits: true });
+      showShot(selectedShotId, { keepEdits: true });
     }
     return;
   }
@@ -3534,12 +3605,9 @@ function renderRecent(block, readAt = ++memoryClock) {
     beanWriteEpoch += 1;
     loadBeans();
   }
-  if (!recent.some(shot => shot.id === selectedShotId)) {
-    selectedShotId = null;
-    document.getElementById('shot-sheet').hidden = true;
-    bindShotShare(null);
-  }
+  // The new rows first: closing puts the focus on one that stays.
   paintHistoryList();
+  if (!recent.some(shot => shot.id === selectedShotId)) leaveMissingShot();
   // Not over details being edited for this shot when only its bag moved:
   // Save and Cancel repaint it as it is then, and a detail the summary no
   // longer matches is read afresh. Any other draft is replaced (see
@@ -3549,7 +3617,7 @@ function renderRecent(block, readAt = ++memoryClock) {
   const open = recent.find(shot => shot.id === selectedShotId);
   const drafting = !!sheet.querySelector('.shot-form');
   if (selectedShotId != null && !draftFor(sheet, open)) {
-    showShot(selectedShotId, false, { keepEdits: !drafting });
+    showShot(selectedShotId, { keepEdits: !drafting });
   }
 }
 
@@ -3564,7 +3632,9 @@ function paintRecentTiles(tiles) {
     const button = document.createElement('button');
     button.type = 'button';
     button.className = 'recent-tile' + (suspect ? ' unreliable' : '');
-    button.addEventListener('click', () => toggleShot(shot.id));
+    button.dataset.shotId = String(shot.id);
+    button.setAttribute('aria-haspopup', 'dialog');
+    button.addEventListener('click', () => openShotScreen(shot.id, button));
 
     const ml = document.createElement('div');
     ml.className = 'ml' + (suspect ? ' unreliable' : '');
@@ -3760,12 +3830,11 @@ function paintHistoryList() {
   const list = document.getElementById('history-list');
   list.innerHTML = '';
   historyShots.forEach(shot => {
-    const selected = shot.id === selectedShotId;
     const button = document.createElement('button');
     button.type = 'button';
-    button.className = `shot-row${selected ? ' sel' : ''}`;
-    button.setAttribute('aria-pressed', String(selected));
-    button.setAttribute('aria-expanded', String(selected));
+    button.className = 'shot-row';
+    button.dataset.shotId = String(shot.id);
+    button.setAttribute('aria-haspopup', 'dialog');
 
     const rowSuspect = shot.volume_suspect === true;
     const verdict = DashboardLogic.recentTile(
@@ -3810,17 +3879,136 @@ function paintHistoryList() {
       });
       button.append(extra);
     }
-    button.addEventListener('click', () => toggleShot(shot.id));
+    button.addEventListener('click', () => openShotScreen(shot.id, button));
     list.appendChild(button);
 
   });
+  syncShotActions();
 }
 
-function toggleShot(id) {
-  selectedShotId = selectedShotId === id ? null : id;
-  paintHistoryList();
-  if (selectedShotId != null) showShot(selectedShotId, true);
+// The sheet opens over the page, so the list under it stays where it is.
+function openShotScreen(id, opener) {
+  selectedShotId = id;
+  showShotSheet(opener);
+  showShot(id);
 }
+
+function closeShotScreen() {
+  selectedShotId = null;
+  // Nothing still being read, or waiting for a retry, paints a closed sheet.
+  shotLoadToken += 1;
+  clearTimeout(shotRetryTimer);
+  shotRetryTimer = null;
+  const detail = document.getElementById('shot-sheet');
+  delete detail.dataset.shotId;
+  detail.innerHTML = '';
+  shotScrub = null;
+  bindShotShare(null);
+  hideShotSheet();
+}
+
+// The open shot left the list: newer shots pushed it past the end, or
+// BaristaOS restarted on other data.
+function leaveMissingShot() {
+  if (selectedShotId == null) return;
+  closeShotScreen();
+  showToast('This shot is no longer in the list.');
+}
+
+// The previous shot is the older one, as in the list.
+function stepShot(direction) {
+  const detail = document.getElementById('shot-sheet');
+  if (selectedShotId == null || detail.querySelector('.shot-form')) return;
+  if (typeof DashboardLogic.shotNeighbours !== 'function') return;
+  const id = DashboardLogic.shotNeighbours(historyShots, selectedShotId)[direction];
+  if (id == null) return;
+  selectedShotId = id;
+  shotScrub = null;
+  showShot(id);
+}
+
+// The row or tile the sheet was opened from: which list, which shot, and
+// how far down the window it was. The lists are rebuilt when a shot is
+// saved, so it is looked up again, not kept.
+let shotOpener = null;
+
+function shotOpenerElement() {
+  if (!shotOpener) return null;
+  const el = document.querySelector(`#${shotOpener.list} [data-shot-id="${shotOpener.id}"]`);
+  return el && el.getClientRects().length ? el : null;
+}
+
+function showShotSheet(opener) {
+  const screen = document.getElementById('shot-screen');
+  if (!screen.hidden) return;
+  shotOpener = {
+    list: opener.closest('#history-list') ? 'history-list' : 'recent-tiles',
+    id: opener.dataset.shotId,
+    top: opener.getBoundingClientRect().top,
+  };
+  screen.hidden = false;
+  document.documentElement.classList.add('shot-open');
+  holdShotBackground();
+  document.getElementById('shot-scroll').scrollTop = 0;
+  document.getElementById('shot-close').focus({ preventScroll: true });
+}
+
+function hideShotSheet() {
+  const screen = document.getElementById('shot-screen');
+  if (screen.hidden) return;
+  screen.hidden = true;
+  document.documentElement.classList.remove('shot-open');
+  // Settings, opened from the sheet, still covers the page.
+  if (document.getElementById('settings-screen').hidden) releaseSettingsBackground();
+  const row = shotOpenerElement();
+  if (row) {
+    // A shot saved meanwhile pushed the row down: put it back in place. On a
+    // wide screen the card scrolls, on a phone the page does.
+    [document.getElementById('pulls-body'), window].forEach(scroller => {
+      const moved = row.getBoundingClientRect().top - shotOpener.top;
+      if (Math.abs(moved) >= 1) scroller.scrollBy(0, moved);
+    });
+    row.focus({ preventScroll: true });
+  } else {
+    // A newer shot took the tile's place: the shot's row if the full list
+    // is open, or the way to it, or the newest tile.
+    const id = shotOpener.id;
+    const next = [
+      `#history-list [data-shot-id="${id}"]`, '#all-shots', '#recent-tiles .recent-tile', '#settings',
+    ].map(selector => document.querySelector(selector))
+      .find(el => el && el.getClientRects().length);
+    if (next) next.focus({ preventScroll: true });
+  }
+  shotOpener = null;
+}
+
+// Back out one step: out of the edit form first, then out of the sheet.
+function backOutOfShot() {
+  const cancel = document.querySelector('#shot-sheet .shot-form-cancel');
+  if (cancel) cancel.click();
+  else closeShotScreen();
+}
+
+// What the sheet's fixed buttons can do now. They keep their places. The
+// step buttons stay focusable at either end of the list.
+function syncShotActions() {
+  const detail = document.getElementById('shot-sheet');
+  const editing = !!detail.querySelector('.shot-form');
+  const ready = detail.dataset.shotId != null && !editing;
+  document.getElementById('shot-edit').disabled = !ready;
+  document.getElementById('shot-reference').disabled = !ready;
+  const beside = typeof DashboardLogic.shotNeighbours === 'function'
+    ? DashboardLogic.shotNeighbours(historyShots, selectedShotId)
+    : { previous: null, next: null };
+  ['previous', 'next'].forEach(direction => {
+    document.getElementById(`shot-${direction}`).setAttribute(
+      'aria-disabled', String(editing || beside[direction] == null));
+  });
+}
+
+document.getElementById('shot-close').addEventListener('click', backOutOfShot);
+document.getElementById('shot-previous').addEventListener('click', () => stepShot('previous'));
+document.getElementById('shot-next').addEventListener('click', () => stepShot('next'));
 
 // How long the shot detail waits for an unread reference before it paints
 // the shot without one.
@@ -3847,11 +4035,9 @@ function draftFor(detail, shot) {
 // shot or its reference loads stay open, while still for the shot as it
 // is but for its bag (see draftFor).
 // failures: how many reads of this shot in a row have failed (retries only).
-async function showShot(id, scroll, { keepEdits = false, failures = 0 } = {}) {
+async function showShot(id, { keepEdits = false, failures = 0 } = {}) {
   const detail = document.getElementById('shot-sheet');
   if (!detail) return;
-  detail.hidden = false;
-  detail.className = 'history-detail';
   const token = ++shotLoadToken;
   // This read replaces any retry still waiting.
   clearTimeout(shotRetryTimer);
@@ -3866,17 +4052,14 @@ async function showShot(id, scroll, { keepEdits = false, failures = 0 } = {}) {
     // already read, by the live reference for one.
     if (keepEdits && draftFor(detail, cached)) return;
     paintShot(detail, cached, compareId == null ? null : shotCache.get(compareId));
-    if (scroll) revealShot(detail);
     return;
   }
   // A repaint of the shot already open keeps it up while the reference loads,
   // and when the read fails.
   const shown = detail.dataset.shotId === String(id);
-  if (!shown) {
-    delete detail.dataset.shotId;
-    detail.innerHTML = '<div class="history-meta">Reading the curve…</div>';
-    if (scroll) revealShot(detail);
-  }
+  // Another shot shows what the list knows of it, with a chart-shaped
+  // placeholder until its curve is read.
+  if (!shown) paintListedShot(detail, id, 'loading');
   try {
     const shot = await loadShot(id);
     if (token !== shotLoadToken || selectedShotId !== id) return;
@@ -3888,7 +4071,6 @@ async function showShot(id, scroll, { keepEdits = false, failures = 0 } = {}) {
     if (token !== shotLoadToken || selectedShotId !== id) return;
     if (keepEdits && draftFor(detail, shot)) return;
     paintShot(detail, shot, reference || null);
-    if (scroll) revealShot(detail);
     if (reference !== undefined) return;
     const late = await pending;
     const editing = detail.querySelector('.shot-form');
@@ -3904,8 +4086,7 @@ async function showShot(id, scroll, { keepEdits = false, failures = 0 } = {}) {
       retryShot(id, failures + 1);
       return;
     }
-    delete detail.dataset.shotId;
-    detail.innerHTML = '<div class="history-meta">Couldn\'t load this shot. Tap to try again.</div>';
+    paintListedShot(detail, id, 'failed');
   }
 }
 
@@ -3919,64 +4100,134 @@ function retryShot(id, failures) {
   shotRetryTimer = setTimeout(() => {
     shotRetryTimer = null;
     if (selectedShotId !== id) return;
-    showShot(id, false, { keepEdits: true, failures: failures });
+    showShot(id, { keepEdits: true, failures: failures });
   }, Math.min(30000, 2000 * 2 ** (failures - 1)));
 }
 
-function revealShot(detail) {
-  const reduce = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-  detail.scrollIntoView({ block: 'nearest', behavior: reduce ? 'auto' : 'smooth' });
-}
+// The crosshair on the open shot's chart: which shot, and where. Kept over a
+// repaint of the same shot.
+let shotScrub = null;
 
-function formatScale(value) {
-  return Number.isInteger(value) ? String(value) : value.toFixed(1);
-}
+const CHART_SKELETON =
+  '<div class="shot-readout"></div><div class="shot-axes"><div class="shot-units">&nbsp;</div><div></div>' +
+  '<div class="shot-plot loading"><svg class="curve" viewBox="0 0 1000 1000" ' +
+  'preserveAspectRatio="none" aria-hidden="true"><path class="sk-curve" ' +
+  'd="M0 960 L80 900 L180 300 L300 250 L650 270 L820 330 L900 940 L1000 960"/></svg>' +
+  '<p class="spoken" role="status">Loading the curve</p></div><div></div>' +
+  '<div class="shot-scale-x"></div></div><p class="shot-legend">&nbsp;</p>';
 
-function secondsLabel(value) {
-  const text = Math.abs(value - Math.round(value)) < 0.05
-    ? String(Math.round(value))
-    : value.toFixed(1);
-  return `${text} s`;
-}
-
-// `figure` is DashboardLogic.shotChart: this shot's paths and, with a
-// reference, its dashed path on the same axes, painted underneath.
-function chartBlock(title, figure, klass, unit, guide, refClass) {
-  const width = figure.width, height = figure.height, pad = figure.pad;
-  const yMax = figure.yMax;
-  let guideLine = '';
-  if (guide != null && guide > 0 && guide < yMax) {
-    const y = pad + (1 - guide / yMax) * (height - pad * 2);
-    guideLine =
-      `<line class="guide" x1="${pad}" y1="${y.toFixed(1)}" ` +
-      `x2="${width - pad}" y2="${y.toFixed(1)}"/>`;
+// The chart's slot while there is no curve to draw. It is as tall as the
+// chart, so what is below it stays put.
+function emptyChart(message, retry) {
+  const plot = document.createElement('div');
+  plot.className = 'shot-plot loading';
+  const text = document.createElement('div');
+  text.className = 'shot-message';
+  text.append(message);
+  if (retry) {
+    text.setAttribute('role', 'alert');
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'shot-edit';
+    button.textContent = retry.text;
+    button.addEventListener('click', retry.run);
+    text.append(button);
   }
-  const dot = figure.dot
-    ? `<circle class="${klass} dot" cx="${figure.dot.x}" cy="${figure.dot.y}" r="3.5"/>`
-    : '';
-  const refLine = figure.refLine
-    ? `<path class="ref${refClass ? ` ${refClass}` : ''}" d="${figure.refLine}"/>`
-    : '';
-  const mark = figure.mark
-    ? `<line class="channeling-mark" x1="${figure.mark.x}" y1="${pad}" ` +
-      `x2="${figure.mark.x}" y2="${figure.base}"/>`
-    : '';
-  const note = guide != null ? '9 bar guide' : `0–${formatScale(yMax)} ${unit}`;
-  let spoken = refLine ? `${title}, ${note}, with the reference` : `${title}, ${note}`;
-  if (figure.mark) {
-    spoken += `, possible channeling marked at ${figure.mark.t.toFixed(1)} s`;
-  }
-  return `
-    <div class="curve-label"><span>${title}</span><span>${note}</span></div>
-    <svg class="curve" viewBox="0 0 ${width} ${height}" role="img"
-         aria-label="${spoken}">
-      <line class="base" x1="${pad}" y1="${figure.base}" x2="${width - pad}" y2="${figure.base}"/>
-      ${guideLine}${refLine}
-      ${figure.fill ? `<path class="${klass} fill" d="${figure.fill}"/>` : ''}
-      ${figure.line ? `<path class="${klass} line" d="${figure.line}"/>` : ''}
-      ${dot}${mark}
-    </svg>
-    <div class="axis"><span>0 s</span><span>${secondsLabel(figure.end)}</span></div>`;
+  plot.append(text);
+  return plot;
+}
+
+// `figure` is DashboardLogic.shotSheetChart. The reference is painted
+// underneath, dashed, on the same axes.
+function chartMarkup(figure, suspect, refSuspect) {
+  const path = (klass, d) => {
+    const dot = /^M(\S+ \S+) L\1$/.test(d) ? ' dot' : '';
+    return d ? `<path class="${klass}${dot}" d="${d}"/>` : '';
+  };
+  const across = (klass, at) =>
+    `<line class="${klass}" x1="0" y1="${(at * 1000).toFixed(1)}" x2="1000" y2="${(at * 1000).toFixed(1)}"/>`;
+  const percent = at => `${(at * 100).toFixed(2)}%`;
+  const side = (klass, ticks) => `<div class="shot-scale-y ${klass}" aria-hidden="true">` +
+    ticks.map(tick => `<span style="top:${percent(tick.at)}">${tick.value}</span>`).join('') + '</div>';
+  const mark = figure.mark == null ? ''
+    : `<line class="channeling-mark" x1="${(figure.mark * 1000).toFixed(1)}" y1="0" ` +
+      `x2="${(figure.mark * 1000).toFixed(1)}" y2="1000"/>`;
+  const refFlow = `ref flow${refSuspect ? ' unreliable' : ''}`;
+  return `<div class="shot-axes">
+      <div class="shot-units" aria-hidden="true"><span>bar</span><span>ml/s</span></div>
+      ${side('bar-side', figure.barTicks)}
+      <div class="shot-plot${suspect ? ' flow-unreliable' : ''}">
+        <div class="shot-window" style="left:${percent(figure.window.from)};width:${percent(figure.window.to - figure.window.from)}"></div>
+        <svg class="curve" viewBox="0 0 1000 1000" preserveAspectRatio="none">
+          ${figure.barTicks.map(tick => across('grid', tick.at)).join('')}${across('guide', figure.guide)}
+          ${path(refFlow, figure.refFlow)}${path('ref', figure.refHead)}
+          ${path('flow fill', figure.flowFill)}${path('flow line', figure.flow)}
+          ${path('boiler line', figure.boiler)}${path('head line', figure.head)}${mark}
+        </svg>
+        <div class="shot-cross" hidden></div>
+      </div>
+      ${side('flow-side', figure.flowTicks)}
+      <div class="shot-scale-x" aria-hidden="true">${figure.timeTicks.map(tick =>
+        `<span style="left:${percent(tick.at)}">${tick.value}${tick.value ? '' : ' s'}</span>`).join('')}</div>
+    </div>`;
+}
+
+function chartLegend(figure) {
+  const swatch = klass => '<svg class="ref-swatch curve" viewBox="0 0 22 8" aria-hidden="true">' +
+    `<line class="${klass} line" x1="0" y1="4" x2="22" y2="4"/></svg>`;
+  const items = [[swatch('head'), 'Pressure'], [swatch('flow'), 'Flow']];
+  if (figure.boiler) items.push([swatch('boiler'), 'Boiler']);
+  items.push(['<span class="window-swatch"></span>', `${shotGlobals.window} target`]);
+  return '<p class="shot-legend" aria-hidden="true">' + items.map(([mark, text]) =>
+    `<span class="ref-key">${mark}${escapeHtml(text)}</span>`).join('') + '</p>';
+}
+
+// Press and drag, or the arrow keys, moves a crosshair over the curve and
+// reads out the time, the pressure and the flow there. It stays when the
+// finger lifts, so the figures can be read.
+function bindScrub(panel, shot, samples, figure) {
+  const plot = panel.querySelector('.shot-plot');
+  const cross = panel.querySelector('.shot-cross');
+  const readout = panel.querySelector('.shot-readout');
+  const suspect = shot.volume_suspect === true;
+  const show = t => {
+    const reading = DashboardLogic.shotReadingAt(samples, t);
+    if (!reading) return;
+    shotScrub = { id: shot.id, t: reading.t };
+    const text = DashboardLogic.shotReadingText(reading, suspect);
+    cross.hidden = false;
+    cross.style.left = `${(reading.t / figure.tMax * 100).toFixed(2)}%`;
+    readout.classList.remove('idle');
+    readout.textContent = text;
+    plot.setAttribute('aria-valuenow', String(reading.t));
+    plot.setAttribute('aria-valuetext', text);
+  };
+  const showAt = event => {
+    const box = plot.getBoundingClientRect();
+    if (box.width) show((event.clientX - box.left) / box.width * figure.tMax);
+  };
+  let dragging = null;
+  plot.addEventListener('pointerdown', event => {
+    if (event.button !== 0 || dragging !== null) return;
+    dragging = event.pointerId;
+    plot.setPointerCapture(event.pointerId);
+    showAt(event);
+  });
+  plot.addEventListener('pointermove', event => {
+    if (event.pointerId === dragging) showAt(event);
+  });
+  ['pointerup', 'pointercancel'].forEach(name => plot.addEventListener(name, event => {
+    if (event.pointerId === dragging) dragging = null;
+  }));
+  plot.addEventListener('keydown', event => {
+    if (event.altKey || event.ctrlKey || event.metaKey) return;
+    const at = shotScrub && shotScrub.id === shot.id ? shotScrub.t : null;
+    const next = DashboardLogic.shotScrubKey(samples, at, event.key);
+    if (next == null) return;
+    event.preventDefault();
+    show(next);
+  });
+  if (shotScrub && shotScrub.id === shot.id) show(shotScrub.t);
 }
 
 // The chip's words for a shot, or null. Just after an update the page can
@@ -4011,8 +4262,8 @@ function plottedSamples(shot) {
   );
 }
 
-// The comparison above the charts: the differences, then the legend when
-// both curves are on the charts. Nothing here without a reference.
+// The comparison under the chart: the differences, then the legend when
+// both curves are on it. Nothing here without a reference.
 function referenceBlock(shot, reference, overlay) {
   const diffs = DashboardLogic.referenceDifferences(shot, reference).map(item =>
     `<span><span class="shot-detail-label">${escapeHtml(item.label)}</span> ` +
@@ -4033,6 +4284,7 @@ function referenceBlock(shot, reference, overlay) {
 
 async function toggleReference(shot, isReference, button) {
   button.disabled = true;
+  let moved = false;
   try {
     const res = await fetch(`/api/shots/${encodeURIComponent(shot.id)}/reference`, {
       method: isReference ? 'DELETE' : 'POST',
@@ -4040,7 +4292,7 @@ async function toggleReference(shot, isReference, button) {
     });
     if (!res.ok) throw new Error(res.status);
     const next = await res.json();
-    applyReferences(next);
+    moved = applyReferences(next);
     const outcome = DashboardLogic.referenceOutcome(shot, !isReference, next);
     // Filed under another bean than the one on screen: read the shot again.
     if (!outcome.done) shotCache.delete(shot.id);
@@ -4048,122 +4300,225 @@ async function toggleReference(shot, isReference, button) {
   } catch (err) {
     showToast('Could not save the reference.');
   }
-  button.disabled = false;
-  if (selectedShotId === shot.id) showShot(shot.id, false);
+  syncShotActions();
+  // Edit can be pressed while the save runs: details being edited stay.
+  if (selectedShotId === shot.id) showShot(shot.id, { keepEdits: true });
+  // Stepped to another shot meanwhile: it can be compared with this one.
+  else if (moved && selectedShotId != null) showShot(selectedShotId, { keepEdits: true });
 }
 
-function paintShot(detail, shot, reference) {
-  const samples = plottedSamples(shot);
-  const seconds = Number(shot.seconds);
-  const ml = Number(shot.ml);
+// Just after an update the page can run with the previous
+// dashboard_logic.js from the cache, which has none of these. The sheet
+// then asks for a reload, which brings the new one.
+function sheetLogicReady() {
+  return ['shotSheetFigures', 'shotSheetRows', 'shotNeighbours', 'shotSheetChart',
+    'shotReadingAt', 'shotScrubKey', 'shotReadingText', 'shotChartSummary']
+    .every(name => typeof DashboardLogic[name] === 'function');
+}
+
+// A shot as the list has it, without its curve: while that is being read,
+// or when the read failed.
+function paintListedShot(detail, id, state) {
+  const listed = historyShots.find(shot => shot.id === id);
+  if (listed) paintShot(detail, listed, null, state);
+}
+
+function shotPanel(className, html) {
+  const panel = document.createElement('div');
+  panel.className = className;
+  panel.innerHTML = html;
+  return panel;
+}
+
+// The top of the sheet: the time, the verdict, the yield and the ratio, then
+// the 2 by 2 grid.
+function shotFigurePanels(shot) {
+  const figures = DashboardLogic.shotSheetFigures(shot, shotGlobals.low, shotGlobals.high);
   const suspect = shot.volume_suspect === true;
-  const bits = [
-    escapeHtml(shotWhen(shot.started_at)),
-    escapeHtml(`${seconds.toFixed(1)} s`),
-    suspect ? '<span class="unreliable">?</span>' : escapeHtml(`${ml.toFixed(1)} ml`),
-  ];
-  if (!suspect) {
-    bits.push(escapeHtml(
-      DashboardLogic.recentTile(seconds, ml, shotGlobals.low, shotGlobals.high).label
-    ));
-  }
-  if (typeof shot.peak_head_bar === 'number') {
-    bits.push(escapeHtml(`${shot.peak_head_bar.toFixed(1)} bar`));
-  }
+  const verdict = figures.verdict
+    ? `<span class="shot-verdict"><span class="mark ${figures.verdict.key}" aria-hidden="true"></span>` +
+      `${escapeHtml(figures.verdict.label)}</span>`
+    : '';
+  const facts = [`${suspect || typeof shot.ml !== 'number' ? '?' : shot.ml.toFixed(1)} ml of water`];
   if (typeof shot.peak_flow_mls === 'number') {
-    bits.push(suspect
-      ? '<span class="unreliable">?</span>'
-      : escapeHtml(`${shot.peak_flow_mls.toFixed(1)} ml/s`));
+    facts.push(`peak flow ${suspect ? '?' : shot.peak_flow_mls.toFixed(1)} ml/s`);
   }
-  // The reference for this shot's bean, never the shot itself. With both
-  // curves present, every chart runs on the same seconds and the head and
-  // flow charts carry the reference as a dashed line on the same y-scale.
+  if (typeof shot.peak_boiler_bar === 'number') {
+    facts.push(`peak boiler ${shot.peak_boiler_bar.toFixed(1)} bar`);
+  }
+  const summary = shotPanel('shot-panel shot-summary',
+    `<div class="shot-lead"><span class="shot-time">${escapeHtml(figures.time)}</span>${verdict}</div>` +
+    `<p class="shot-headline"><span><small>Yield</small> ${escapeHtml(figures.yield)}</span> · ` +
+    `<span><small>Ratio</small> ${escapeHtml(figures.ratio)}</span></p>` +
+    `<p class="shot-meta">${escapeHtml(facts.join(' · '))}</p>`);
+  const tiles = document.createElement('dl');
+  tiles.className = 'shot-tiles';
+  tiles.innerHTML = figures.tiles.map(tile =>
+    `<div class="shot-tile"><dt>${escapeHtml(tile.label)}</dt><dd>${escapeHtml(tile.text)}</dd></div>`
+  ).join('');
+  return [summary, tiles];
+}
+
+// The combined chart, or what stands in its place. `state` is 'loading' or
+// 'failed' for a shot whose curve has not been read.
+function shotChartPanel(shot, reference, state) {
+  const panel = shotPanel('shot-panel shot-charts', '');
+  if (state === 'loading') {
+    panel.setAttribute('aria-busy', 'true');
+    panel.innerHTML = CHART_SKELETON;
+    return panel;
+  }
+  if (state === 'failed') {
+    panel.append(emptyChart("Couldn't load this shot.", {
+      text: 'Try again',
+      run: () => {
+        document.getElementById('shot-close').focus({ preventScroll: true });
+        showShot(shot.id);
+      },
+    }));
+    return panel;
+  }
+  const samples = plottedSamples(shot);
+  const suspect = shot.volume_suspect === true;
+  // The reference for this shot's bean, never the shot itself.
   const ref = reference && reference.id !== shot.id ? reference : null;
   const refSamples = ref ? plottedSamples(ref) : [];
   const overlay = samples.length > 0 && refSamples.length > 0;
-  const tMax = overlay ? DashboardLogic.shotChartsTMax(samples, refSamples) : null;
-  const channeling = shotChanneling(shot);
-  const figure = (key, peak, refPeak, markAt) => DashboardLogic.shotChart(samples, key, {
-    peak: peak,
-    tMax: tMax,
-    refSamples: overlay && refPeak !== undefined ? refSamples : null,
-    refPeak: refPeak,
-    markAt: markAt,
-  });
-  let charts = '';
-  if (samples.length) {
-    charts = chartBlock(
-      'Head pressure',
-      figure('head_bar', shot.peak_head_bar, ref && ref.peak_head_bar,
-        channeling ? channeling.at : null),
-      'head', 'bar', 9,
-    );
-    if (samples.some(sample => typeof sample.boiler_bar === 'number')) {
-      charts += chartBlock(
-        'Boiler', figure('boiler_bar', shot.peak_boiler_bar, undefined),
-        'boiler', 'bar', null,
-      );
-    }
-    const flowChart = chartBlock(
-      'Flow', figure('flow_mls', shot.peak_flow_mls, ref && ref.peak_flow_mls),
-      'flow', 'ml/s', null, ref && ref.volume_suspect === true ? 'unreliable' : '',
-    );
-    charts += suspect
-      ? `<div class="flow-unreliable">${flowChart}<p class="flow-note">This line comes from the same pulses.</p></div>`
-      : flowChart;
-  } else {
-    charts = '<div class="history-meta">This shot was saved without a curve.</div>';
+  // Under the chart, so the chart is in the same place with and without it.
+  const compare = ref ? referenceBlock(shot, ref, overlay) : '';
+  if (!samples.length) {
+    panel.append(emptyChart('This shot was saved without a curve.'));
+    panel.insertAdjacentHTML('beforeend', compare);
+    return panel;
   }
-  if (ref) charts = referenceBlock(shot, ref, overlay) + charts;
-  detail.dataset.shotId = String(shot.id);
-  detail.innerHTML = `<div class="history-meta">${bits.join(' · ')}</div><div class="shot-charts">${charts}</div>`;
+  const channeling = shotChanneling(shot);
+  const markAt = channeling ? channeling.at : null;
+  const figure = DashboardLogic.shotSheetChart(samples, {
+    refSamples: overlay ? refSamples : null,
+    windowLow: shotGlobals.low,
+    windowHigh: shotGlobals.high,
+    markAt: markAt,
+    peakHead: shot.peak_head_bar,
+    peakFlow: shot.peak_flow_mls,
+    refPeakHead: overlay ? ref.peak_head_bar : null,
+    refPeakFlow: overlay ? ref.peak_flow_mls : null,
+  });
+  panel.innerHTML =
+    '<div class="shot-readout idle" aria-hidden="true">Drag across the chart to read it</div>' +
+    chartMarkup(figure, suspect, overlay && ref.volume_suspect === true) +
+    chartLegend(figure) +
+    (suspect ? '<p class="flow-note">The flow line comes from the same pulses as the volume.</p>' : '') +
+    compare + '<p class="spoken" id="shot-chart-summary"></p>';
+  panel.querySelector('#shot-chart-summary').textContent = DashboardLogic.shotChartSummary(
+    shot, samples, {
+      windowLow: shotGlobals.low, windowHigh: shotGlobals.high, markAt: markAt, reference: overlay,
+    });
+  const plot = panel.querySelector('.shot-plot');
+  const attributes = {
+    role: 'slider',
+    tabindex: '0',
+    'aria-label': 'Pressure and flow chart',
+    'aria-describedby': 'shot-chart-summary',
+    'aria-valuemin': '0',
+    'aria-valuemax': String(samples[samples.length - 1].t),
+    'aria-valuenow': '0',
+    'aria-valuetext': 'Use the arrow keys to read the curve',
+  };
+  Object.keys(attributes).forEach(name => plot.setAttribute(name, attributes[name]));
+  bindScrub(panel, shot, samples, figure);
+  return panel;
+}
+
+// The dial-in hint and the channeling flag. Both rows are always there.
+function shotNotesPanel(shot) {
+  const row = label => {
+    const line = document.createElement('div');
+    line.className = 'shot-note';
+    const name = document.createElement('span');
+    name.className = 'shot-detail-label';
+    name.textContent = label;
+    line.append(name);
+    return line;
+  };
+  const hint = typeof DashboardLogic.dialInHint === 'function'
+    ? DashboardLogic.dialInHint(shot, shotGlobals.low, shotGlobals.high, shotGlobals.targetMl)
+    : '';
+  const dialIn = row('Dial-in');
+  dialIn.append(hint || 'No hint for this shot');
+  const channeling = shotChanneling(shot);
+  const flag = row('Channeling');
   if (channeling) {
-    const flagged = document.createElement('p');
-    flagged.className = 'channeling-note';
     const tip = document.createElement('span');
     tip.className = 'channeling-tip';
     tip.textContent = channeling.tip;
-    flagged.append(channelingChip(channeling, true), tip);
-    detail.querySelector('.history-meta').insertAdjacentElement('afterend', flagged);
+    flag.append(channelingChip(channeling, true), tip);
+  } else {
+    flag.append('Not flagged');
+  }
+  const panel = shotPanel('shot-panel shot-notes', '');
+  panel.append(dialIn, flag);
+  return panel;
+}
+
+// `state` is for a shot painted from the list, without its curve: see
+// paintListedShot. Its buttons wait for the full read.
+function paintShot(detail, shot, reference, state) {
+  const hadFocus = detail.contains(document.activeElement);
+  const onPlot = hadFocus && document.activeElement.classList.contains('shot-plot');
+  const title = document.getElementById('shot-title');
+  const when = shotWhen(shot.started_at);
+  if (title.textContent !== when) title.textContent = when;
+  const usable = sheetLogicReady();
+  if (state || !usable) delete detail.dataset.shotId;
+  else detail.dataset.shotId = String(shot.id);
+  detail.replaceChildren();
+  if (!usable) {
+    const panel = shotPanel('shot-panel', '');
+    panel.append(emptyChart('BaristaOS was updated. Reload to see this shot.', {
+      text: 'Reload', run: () => location.reload(),
+    }));
+    detail.append(panel);
+    bindShotShare(null);
+    syncShotActions();
+    // The read repaints the panel, and takes a focused Reload with it.
+    if (hadFocus) panel.querySelector('button').focus({ preventScroll: true });
+    return;
   }
   const notice = DashboardLogic.shotCalibrationHint(shot);
   if (notice) {
     const hint = document.createElement('p');
     hint.className = 'calibration-hint';
     paintCalibration(hint, notice);
-    detail.prepend(hint);
+    detail.append(hint);
   }
-  const details = document.createElement('div');
-  details.className = 'shot-details';
-  DashboardLogic.shotDetailLines(shot).forEach(line => {
-    const kind = !line.label ? ' ratio'
-      : line.label === 'Note' ? ' note'
-      : line.label === 'Rating' ? ' rating'
-      : '';
-    details.append(shotDetailRow(line, kind));
+  const details = shotPanel('shot-panel shot-details', '');
+  DashboardLogic.shotSheetRows(shot).forEach(line => {
+    details.append(shotDetailRow(line, line.label === 'Note' ? ' note' : ''));
+    if (line.label === 'Bean') details.append(shotBagRow(shot));
   });
-  const bagRow = shotBagRow(shot);
-  if (bagRow) details.append(bagRow);
-  const edit = document.createElement('button');
-  edit.type = 'button';
-  edit.className = 'shot-edit';
-  edit.textContent = 'Edit';
-  edit.addEventListener('click', () => openShotForm(detail, shot));
+  detail.append(
+    ...shotFigurePanels(shot), shotChartPanel(shot, reference, state),
+    shotNotesPanel(shot), details,
+  );
   const view = DashboardLogic.shotReference(shot, references);
-  const mark = document.createElement('button');
-  mark.type = 'button';
-  mark.className = 'shot-edit';
+  const mark = document.getElementById('shot-reference');
   mark.textContent = view.action;
-  mark.addEventListener('click', () => toggleReference(shot, view.isReference, mark));
-  const actions = document.createElement('div');
-  actions.className = 'shot-actions';
-  actions.append(edit, mark);
-  details.append(actions);
-  const above = detail.querySelector('.channeling-note') ||
-    detail.querySelector('.history-meta');
-  above.insertAdjacentElement('afterend', details);
-  paintVisualizerStatus(shot);
-  bindShotShare(shot);
+  mark.onclick = () => toggleReference(shot, view.isReference, mark);
+  document.getElementById('shot-edit').onclick = () => openShotForm(detail, shot);
+  if (!state) paintVisualizerStatus(shot);
+  bindShotShare(state ? null : shot);
+  syncShotActions();
+  // The repaint took the focused control with it.
+  if (!hadFocus) return;
+  const plot = onPlot ? detail.querySelector('.shot-plot[tabindex]') : null;
+  if (plot) plot.focus({ preventScroll: true });
+  else focusShotEdit();
+}
+
+// Where the focus goes once the edit form is gone.
+function focusShotEdit() {
+  const edit = document.getElementById('shot-edit');
+  (edit.disabled ? document.getElementById('shot-close') : edit).focus({ preventScroll: true });
 }
 
 function shotDetailRow(line, kind) {
@@ -4183,12 +4538,13 @@ function shotDetailRow(line, kind) {
   return row;
 }
 
-// The shot's Bag row, once the bags have been read: null before then.
+// The shot's Bag row. A dash until the bags have been read, and for a shot
+// on no bag.
 function shotBagRow(shot) {
   const bagText = typeof DashboardLogic.shotBagText === 'function'
     ? DashboardLogic.shotBagText(shot, beanState ? beanState.bags : null)
     : '';
-  return bagText ? shotDetailRow({ label: 'Bag', text: bagText }, ' shot-bag') : null;
+  return shotDetailRow({ label: 'Bag', text: bagText || '—' }, ' shot-bag');
 }
 
 // The bags were read, or changed: the open shot's details name its bag as
@@ -4196,21 +4552,15 @@ function shotBagRow(shot) {
 // picker. Nothing else is repainted, so a draft keeps what was typed.
 function paintShotBag() {
   const sheet = document.getElementById('shot-sheet');
-  if (!sheet || sheet.hidden) return;
   const form = sheet.querySelector('.shot-form');
   if (form) {
     const addBag = shotFormBags.get(form);
     if (addBag && !form.elements.bean_bag_id) addBag();
     return;
   }
-  const details = sheet.querySelector('.shot-details');
   const shot = shotCache.get(Number(sheet.dataset.shotId));
-  if (!details || !shot) return;
-  const row = shotBagRow(shot);
-  const old = details.querySelector('.shot-bag');
-  if (old && row) old.replaceWith(row);
-  else if (old) old.remove();
-  else if (row) details.querySelector('.shot-actions').before(row);
+  const old = sheet.querySelector('.shot-bag');
+  if (old && shot) old.replaceWith(shotBagRow(shot));
 }
 
 function shotField(labelText, name, type, value, attrs) {
@@ -4268,7 +4618,9 @@ function openShotForm(detail, shot) {
     shot, shotMemory, { active: activeBag, names: beanNames }, references, shotGlobals.doseG
   );
   const form = document.createElement('form');
-  form.className = 'shot-form';
+  form.className = 'shot-panel shot-form';
+  form.tabIndex = -1;
+  form.setAttribute('aria-label', 'Edit this shot');
   // The shot the draft is for, as it was: see draftFor.
   form.dataset.shot = shotFormSig(shot);
   form.addEventListener('submit', event => {
@@ -4358,13 +4710,17 @@ function openShotForm(detail, shot) {
   save.textContent = 'Save';
   const cancel = document.createElement('button');
   cancel.type = 'button';
-  cancel.className = 'shot-edit';
+  cancel.className = 'shot-edit shot-form-cancel';
   cancel.textContent = 'Cancel';
   const existing = detail.querySelector('.shot-details');
   cancel.addEventListener('click', () => cancelShotForm(form, existing, shot));
   actions.append(save, cancel);
   form.append(actions);
-  if (existing) existing.replaceWith(form);
+  if (!existing) return;
+  existing.replaceWith(form);
+  syncShotActions();
+  form.focus({ preventScroll: true });
+  form.scrollIntoView({ block: 'start' });
 }
 
 // Cancel puts back the details the form replaced, so the shot stays readable
@@ -4372,7 +4728,9 @@ function openShotForm(detail, shot) {
 // repaints the shot with the references and flags as they are.
 function cancelShotForm(form, details, shot) {
   if (form.isConnected) form.replaceWith(details);
-  showShot(shot.id, false);
+  syncShotActions();
+  focusShotEdit();
+  showShot(shot.id);
 }
 
 // A saved shot as the list of shots has it, for a save to tell whether a
@@ -4492,7 +4850,7 @@ async function saveShotDetails(detail, shot, form) {
     if (moving) loadBeans();
     if (statusStale) refreshStatus().catch(() => {});
     paintHistoryList();
-    if (selectedShotId === saved.id) showShot(saved.id, false);
+    if (selectedShotId === saved.id) showShot(saved.id);
   } catch (err) {
     showToast('Could not save this shot.');
   }
@@ -4501,8 +4859,7 @@ async function saveShotDetails(detail, shot, form) {
 function bindShotShare(shot) {
   bindVisualizerShare(shot);
   const share = document.getElementById('shot-share');
-  if (!share) return;
-  share.hidden = !shot;
+  share.disabled = !shot;
   if (!shot) return;
   share.textContent = DashboardLogic.shotShareLabel(canShareShotFile());
   share.onclick = () => shareShotCard(shot);
@@ -4536,8 +4893,11 @@ function bindVisualizerShare(shot) {
   const button = document.getElementById('shot-visualizer');
   if (!button) return;
   visualizerShot = shot || null;
-  button.hidden = !shot || !visualizerLogicReady();
-  if (button.hidden) return;
+  if (!shot || !visualizerLogicReady()) {
+    button.disabled = true;
+    button.textContent = 'Share to Visualizer';
+    return;
+  }
   const busy = visualizerBusy.has(shot.id);
   button.disabled = busy;
   button.textContent = busy ? 'Uploading…' : 'Share to Visualizer';
@@ -5742,8 +6102,14 @@ function holdSettingsBackground() {
   settingsBackground().forEach(holdInert);
 }
 
+// The page is usable again, unless the shot sheet is still over it.
 function releaseSettingsBackground() {
   settingsBackground().forEach(releaseInert);
+  if (!document.getElementById('shot-screen').hidden) holdShotBackground();
+}
+
+function holdShotBackground() {
+  settingsBackground().filter(el => el.id !== 'shot-screen').forEach(holdInert);
 }
 
 function openSettings() {
@@ -5813,6 +6179,8 @@ function trapRoot() {
   if (dialog && !dialog.hidden) return dialog;
   const sheet = document.getElementById('settings-screen');
   if (sheet && !sheet.hidden) return sheet;
+  const shot = document.getElementById('shot-screen');
+  if (shot && !shot.hidden) return shot;
   return null;
 }
 
@@ -5832,10 +6200,11 @@ document.addEventListener('keydown', event => {
       closeSwitchDialog();
       return;
     }
-    if (trapRoot()) {
-      event.preventDefault();
-      closeSettings();
-    }
+    const root = trapRoot();
+    if (!root) return;
+    event.preventDefault();
+    if (root.id === 'shot-screen') backOutOfShot();
+    else closeSettings();
     return;
   }
   if (event.key !== 'Tab') return;

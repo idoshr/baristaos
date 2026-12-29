@@ -537,6 +537,11 @@ export HEAT_SOAK_MINUTES="25"
 export SHOT_TIME_LOW_S="25"   # The shot time window, in seconds
 export SHOT_TIME_HIGH_S="30"
 export SHOT_TARGET_ML=""      # Target volume in ml. Unset or 0 uses time only
+# The target marked on the head pressure meter, in bar.
+export HEAD_TARGET_LOW_BAR="8"
+export HEAD_TARGET_HIGH_BAR="10"
+# Dose the shot form starts with until you save one. Unset or 0 is none.
+export DEFAULT_DOSE_G=""
 
 # How the readings become a machine state. See "Machine state thresholds".
 export THRESHOLD_READY_MIN_BAR="0.8"   # Boiler pressure that reads as ready
@@ -1023,9 +1028,10 @@ It shows:
   machine has seen today (restored from the shot log after a restart, and
   reset at local midnight)
 - **Head pressure** and **Boiler pressure** on linear meters, in bar. A
-  bracket above the head meter marks the 8 to 10 bar target, and only the
-  part of a reading above 10 bar turns red. The boiler meter has no
-  target; the state card and a banner say when its pressure is high
+  bracket above each meter marks its band, and only the part of a reading
+  above the band turns red. The head's is the 8 to 10 bar target, the
+  boiler's is its ready band, and both come from the configuration
+  (see [Sensor layout](#sensor-layout))
 - **Recent shots** as a strip. A filled dot is on target, an open left
   chevron is short, and a filled right chevron is long — the legend under
   the strip uses the same shapes. A tap selects the nearest shot, even
@@ -1051,7 +1057,8 @@ It shows:
 - **Water used in the last 2 minutes**, in millilitres, with a bar chart
   scaled from 0 to the highest 3-second flow rate in ml/s. A shot's bars
   are filled; a flush or other water is hollow
-- Any other sensor (e.g. DHT22) as a plain row
+- **Room** temperature and humidity, with a DHT22 fitted
+- **A card for each missing sensor**, with what to check
 
 The page is styled as a quiet pastel bar readout on a near-white ground:
 crema for the group, a matcha green for the boiler, pale blue for water,
@@ -1077,6 +1084,40 @@ failed reset explains why in a toast. To add your own badge,
 drop `logo.svg` into `baristaos/web/static/` and put an
 `<img src="/logo.svg">` in the header of
 [`index.html`](baristaos/web/static/index.html).
+
+### Sensor layout
+
+The meters follow the sensors that are fitted. One meter is wide with its
+numbers beside it, two sit side by side (stacked on a wide screen), and three
+share one compact row. A sensor with a temperature and no humidity gets a
+meter too, in °C.
+
+- **No signal**: a sensor with an error or no recent reading has a dashed
+  outline and a dash for its value.
+- **Sensor missing** or **no data**: a card names an expected sensor that
+  could not be started, or that has given no reading 30 seconds after
+  BaristaOS started, with its input and the setting to check. The head,
+  boiler and flow sensors are expected, and the DHT22 unless `DHT_ENABLE` is
+  `False`.
+- **No sensor readings**: the steps to take when no sensor answers, or when
+  all of them have been without a signal for 30 seconds.
+  BaristaOS keeps running without any sensor while the dashboard is on, so
+  restart it once the wiring is fixed.
+
+The guides come from the configuration, and a restart applies a change:
+
+| Guide | Setting |
+| --- | --- |
+| Head pressure target | `HEAD_TARGET_LOW_BAR`, `HEAD_TARGET_HIGH_BAR` |
+| Boiler ready band | `THRESHOLD_READY_MIN_BAR`, `THRESHOLD_READY_MAX_BAR` |
+| Shot timer, verdicts and hints | `SHOT_TIME_LOW_S`, `SHOT_TIME_HIGH_S` |
+| Dose in the shot form, until you save one | `DEFAULT_DOSE_G` |
+
+A bad value is logged once at startup and the default is used. If either end
+of the head target or the shot time window is bad, or the low end is not below
+the high end, both ends go back to their defaults. For the boiler's band, see
+[Machine state thresholds](#machine-state-thresholds). The head target only
+marks the meter: it does not change what counts as a shot.
 
 ### Alert banners
 
@@ -1188,8 +1229,8 @@ does not control the machine or the grinder.
 
 - The window is `SHOT_TIME_LOW_S` to `SHOT_TIME_HIGH_S`, 25 to 30 s by
   default. The shot timer, the Short and Long labels and the buzz use the
-  same window. The timer's track ends at 40 s, so a later window is cut off
-  there.
+  same window. The timer's track ends at 40 s, or later when the
+  window needs the room.
 - `SHOT_TARGET_ML` is the flow meter's volume. Without it, or with `0`, the
   hint uses time only. When the volume is off target, the hint names both
   volumes.
@@ -1827,6 +1868,11 @@ protect a password already sent: it has crossed the network in clear (see
 
 ## Troubleshooting
 
+- **"Sensor missing" on the dashboard**: BaristaOS could not start that
+  sensor. `journalctl -u baristaos | grep "sensor disabled"` says why. For the
+  DHT22, look for `DHT22 disabled`, or set `DHT_ENABLE=False` if none is fitted
+- **"No signal" or "no data"**: The sensor started but its reading fails.
+  Check its power, ground and signal wires
 - **No devices**: `sudo raspi-config` → Enable I2C/SPI, then `sudo i2cdetect -y 1`
 - **Wrong readings**: Verify 3.3V sensors and wiring. A pressure zero is
   learned from a median only while the boiler is off, or the head stays

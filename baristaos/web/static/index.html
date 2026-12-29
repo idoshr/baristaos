@@ -777,10 +777,9 @@
     }
     #rings { flex: 0 0 auto; }
     #flow-card {
-      flex: 1 1 auto;
+      flex: 1 0 auto;
       display: flex;
       flex-direction: column;
-      min-height: 0;
     }
     #care-card { flex: 0 0 auto; }
     #tank-room { display: flex; flex-direction: column; gap: 8px; flex: 0 0 auto; }
@@ -1326,9 +1325,9 @@
     #hero-curve .guide { stroke-width: 1.25; }
   }
 
-  /* One card, two linear meters. Head is 0–12 bar with its 8–10 target
-     marked. Boiler is 0–2 bar. The fill is ink. Only the part above the
-     target is the alert colour. */
+  /* One card of linear meters. The head's target and the boiler's ready band
+     are marked. The fill is ink. Only the part above the band is the alert
+     colour. */
   .meters {
     display: grid;
     grid-template-columns: 1fr 1fr;
@@ -1403,15 +1402,56 @@
   .meter-scale {
     display: flex;
     justify-content: space-between;
+    gap: 4px;
     margin-top: 5px;
-    font-size: 11px;
+    font-size: 12px;
+    white-space: nowrap;
     font-weight: 500;
     color: var(--mute, var(--ink-faint));
   }
 
+  /* One: the meter, wide, with its numbers beside it. Three: a compact row.
+     The cells end level, whichever label wraps. */
+  .meters.of-one { grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr); align-items: center; }
+  .meters.of-row { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; align-items: end; }
+  .meters.of-row .meter-num { font-size: 21px; }
+  .meters.of-row .meter-num small { font-size: 12px; margin-left: 2px; }
+  .meters.of-row .meter-scale .word { display: none; }
+  .meter-cell { min-width: 0; }
+
+  .meter-facts { margin: 0; display: grid; gap: 6px; }
+  .meter-facts dt { font-size: 12px; font-weight: 500; color: var(--mute, var(--ink-faint)); }
+  .meter-facts dd {
+    margin: 0;
+    font-size: 13.5px;
+    font-weight: 650;
+    font-variant-numeric: tabular-nums;
+  }
+
+  /* A sensor with an error or no recent reading. */
+  .no-signal { outline: 1.5px dashed var(--mute); outline-offset: 4px; border-radius: 4px; }
+  .card.no-signal { outline-offset: -5px; border-radius: var(--radius); }
+  .meter-scale .signal { font-weight: 700; color: var(--ink); }
+
+  /* An expected sensor that gives nothing, and what to check. */
+  #sensor-gaps { display: flex; flex-direction: column; gap: 8px; }
+  #sensor-gaps[hidden] { display: none; }
+  .sensor-gap { outline: 1.5px dashed var(--mute); outline-offset: -5px; }
+  .sensor-gap h2 { margin: 0; font-size: 15px; font-weight: 700; }
+  .sensor-gap p, .sensor-gap ol { margin: 6px 0 0; font-size: 13.5px; line-height: 1.45; }
+  .sensor-gap ol { padding-left: 20px; }
+  .sensor-gap code { font-size: 12.5px; overflow-wrap: anywhere; }
+  .sensor-gap .spec-link { display: inline-block; padding: 8px 0 2px; font-size: 13.5px; }
+
   @media (min-width: 1000px) {
-    .meters { grid-template-columns: 1fr; gap: 18px; }
+    .meters, .meters.of-one { grid-template-columns: minmax(0, 1fr); gap: 18px; }
     .meter-num { font-size: 38px; }
+    /* Stacked, three or more meters would push the water card out. */
+    .meters.of-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .meters.of-grid .meter-num { font-size: 28px; }
+    /* The column scrolls when these do not fit under the water card. */
+    #sensor-gaps { flex: 0 0 auto; }
+    #desk-meters { overflow-y: auto; }
   }
   /* Short desktop windows only. 800px and up keep the full meters. */
   @media (min-width: 1000px) and (max-height: 720px) {
@@ -1662,6 +1702,7 @@
     font-variant-numeric: tabular-nums;
     white-space: nowrap;
   }
+  .no-signal .pair-sub { white-space: normal; }
   @media (max-width: 399px) {
     .used-row { flex-wrap: wrap; }
     #tank-card .reset.refill-inline {
@@ -2625,6 +2666,7 @@
   body.glance header h1,
   body.glance header .tagline,
   body.glance #rings,
+  body.glance #sensor-gaps,
   body.glance #pulls-card,
   body.glance #history-card,
   body.glance #flow-card,
@@ -2753,7 +2795,7 @@
           </div>
         </div>
         <div class="shot-track"><i id="shot-progress"></i><u id="shot-window"></u></div>
-        <div class="tl"><span>0 s</span><span class="wl">25–30 s</span><span>40 s</span></div>
+        <div class="tl"><span>0 s</span><span class="wl">25–30 s</span><span id="shot-scale-end">40 s</span></div>
         <p class="shot-scale" id="shot-scale" hidden></p>
       </div>
       <div class="hero-curve" id="hero-curve" hidden>
@@ -2812,6 +2854,8 @@
     </div>
     <div class="flow-key" id="flow-key" aria-hidden="true" hidden><span><i class="bar of-shot"></i>Shot</span><span><i class="bar of-other"></i>Flush or other water</span></div>
   </div>
+
+  <div id="sensor-gaps" role="region" aria-label="Sensors to check" hidden></div>
   </div>
 
   <div class="desk-col" id="desk-side">
@@ -2928,8 +2972,9 @@
     </div>
     <div class="settings-label">Your shots</div>
     <div class="settings-card">
-      <div class="settings-row"><span class="grow"><b>Shot time</b></span><span class="shot-value" id="shot-time-value">25 to 30 s</span></div>
+      <div class="settings-row"><span class="grow"><b>Shot time</b><small>Target, from config</small></span><span class="shot-value" id="shot-time-value">25 to 30 s</span></div>
       <div class="settings-row"><span class="grow"><b>Cup size</b></span><span class="shot-value" id="cup-size-value">36 ml</span></div>
+      <div class="settings-row" id="dose-row" hidden><span class="grow"><b>Usual dose</b><small>From config, until you save a dose</small></span><span class="shot-value" id="dose-value"></span></div>
       <div class="settings-row"><span class="grow"><b id="live-ref-label">Reference during a shot</b><small>A dashed line behind the live curve</small></span><button type="button" class="switch" id="live-ref-switch" role="switch" aria-checked="true" aria-labelledby="live-ref-label">On</button></div>
     </div>
     <div class="settings-label" id="stats-label">Shot stats</div>
@@ -3045,7 +3090,8 @@
 <script>
 // What a barista actually watches for: 9 bar at the group, a boiler sitting
 // around 1 bar, and a double landing in the target window (shotGlobals).
-const SHOT_SCALE = 40;          // seconds shown by the shot progress track
+// Seconds shown by the shot progress track. An older cached script sends none.
+const shotScaleEnd = () => shotGlobals.scale || 40;
 
 // A small line icon per state, so heating and brewing are told apart by
 // shape as well as colour. Stroke inherits the state colour.
@@ -3093,7 +3139,7 @@ function inCueWindow(seconds) {
 // strip; one helper keeps them honest when the window or scale moves.
 function windowStyle() {
   // A window past the end of the track stops at its edge.
-  const at = seconds => Math.min(100, seconds / SHOT_SCALE * 100);
+  const at = seconds => Math.min(100, seconds / shotScaleEnd() * 100);
   const left = at(shotGlobals.low);
   return { left: `${left}%`, width: `${at(shotGlobals.high) - left}%` };
 }
@@ -3195,7 +3241,7 @@ function renderState(machine, pressure, recent) {
     document.getElementById('bb-time').className =
       `bb-time ${liveSuspect ? '' : verdictOf(machine.shot.seconds).key}`;
     document.getElementById('shot-progress').style.width =
-      `${Math.min(100, machine.shot.seconds / SHOT_SCALE * 100)}%`;
+      `${Math.min(100, machine.shot.seconds / shotScaleEnd() * 100)}%`;
     const windowEl = document.getElementById('shot-window');
     if (presentation.showTarget) Object.assign(windowEl.style, windowStyle());
     else windowEl.style.width = '0';
@@ -3355,46 +3401,99 @@ if ('IntersectionObserver' in window) {
   }, { passive: true });
 }
 
-// ---- pressure meters -----------------------------------------------------
-// One card. Head is a fixed 0–12 bar track with 8–10 marked above it.
-// Boiler is a fixed 0–2 bar track. The dials are gone.
+// ---- meters --------------------------------------------------------------
+// One card for the pressure sensors, and any sensor with only a temperature.
+// The layout follows how many there are. The bands come from the service.
 
-function renderMeters(pressure) {
+function renderMeters(pressure, other, guides) {
   const host = document.getElementById('rings');
-  const sensors = (pressure || []).slice().sort((a, b) => {
-    const rank = (name) => {
-      const key = String(name || '').toLowerCase();
-      if (key.includes('head')) return 0;
-      if (key.includes('boiler') || key.includes('steam')) return 1;
-      return 2;
-    };
-    return rank(a.name) - rank(b.name);
-  });
-  if (!sensors.length) {
+  // Just after an update the cached dashboard_logic.js can be the previous
+  // one, without meterList: plain pressure meters then, rather than no status.
+  const current = typeof DashboardLogic.meterList === 'function';
+  const meters = current
+    ? DashboardLogic.meterList(pressure, other, guides)
+    : (pressure || []).map((sensor) => {
+      const spec = DashboardLogic.meterSpec(sensor.name);
+      const fault = DashboardLogic.readingFaulted(sensor, 'bar');
+      return { label: spec.label, spec: spec, unit: 'bar', value: sensor.bar, fault: fault };
+    });
+  host.hidden = !meters.length;
+  if (!meters.length) {
     host.innerHTML = '';
     return;
   }
-  host.innerHTML = `<div class="card meters">${sensors.map((sensor) => {
-    const spec = DashboardLogic.meterSpec(sensor.name);
-    const fault = DashboardLogic.readingFaulted(sensor, 'bar');
-    const reading = fault ? '—' : DashboardLogic.formatReading(sensor.bar, 1);
-    const fraction = fault ? 0 : DashboardLogic.meterFraction(sensor.bar, spec.max);
-    // Just after an update the cached dashboard_logic.js can be the previous
-    // one, without meterMarks: no marks then, rather than no status.
+  const layout = current ? DashboardLogic.meterLayout(meters.length) : 'pair';
+  host.innerHTML = `<div class="card meters of-${layout}">${meters.map((meter) => {
+    const spec = meter.spec;
+    const reading = meter.fault ? '—' : DashboardLogic.formatReading(meter.value, 1);
+    const fraction = meter.fault ? 0 : DashboardLogic.meterFraction(meter.value, spec.max);
     const marks = typeof DashboardLogic.meterMarks === 'function'
-      ? DashboardLogic.meterMarks(fault ? null : sensor.bar, spec)
+      ? DashboardLogic.meterMarks(meter.fault ? null : meter.value, spec)
       : { band: null, over: null, note: '' };
     const place = (part) => `left:${part.left.toFixed(1)}%;width:${part.width.toFixed(1)}%`;
-    const label = escapeHtml(spec.label);
-    return `<div>
+    const label = escapeHtml(meter.label);
+    const lost = current ? DashboardLogic.noSignalText(meter.health) : 'No signal';
+    const signal = meter.fault ? lost : '';
+    const said = signal || `${reading} ${meter.unit}`;
+    const band = spec.band ? `${spec.band[0]}–${spec.band[1]}` : '';
+    const middle = band ? `<span><span class="word">target </span>${band}</span>` : '';
+    // Without a reading the ends of the scale say nothing.
+    const under = signal
+      ? '<span class="signal">No signal</span>'
+      : `<span>0</span>${middle}<span>${spec.max} ${meter.unit}</span>`;
+    // One meter has the card to itself, so its numbers sit beside it.
+    const facts = [
+      band && ['Target, from config', `${band} ${meter.unit}`],
+      ['Meter scale', `0–${spec.max} ${meter.unit}`],
+      meter.range > 0 && ['Sensor range', `0–${meter.range} ${meter.unit}`],
+    ].filter(Boolean);
+    return `<div class="meter-cell${meter.fault ? ' no-signal' : ''}">
       <div class="meter-label">${label}</div>
-      <div class="meter-num"><b>${reading}</b><small>bar</small></div>
-      <div class="meter" role="img" aria-label="${label} ${reading} bar${marks.note ? `, ${marks.note}` : ''}"><i style="width:${(fraction * 100).toFixed(1)}%"></i>${
+      <div class="meter-num"><b>${reading}</b><small>${meter.unit}</small></div>
+      <div class="meter" role="img" aria-label="${label} ${said}${marks.note ? `, ${marks.note}` : ''}"><i style="width:${(fraction * 100).toFixed(1)}%"></i>${
         marks.over ? `<i class="over" style="${place(marks.over)}"></i>` : ''}${
         marks.band ? `<span class="target" style="${place(marks.band)}"></span>` : ''}</div>
-      <div class="meter-scale"><span>0</span><span>${spec.max} bar</span></div>
-    </div>`;
+      <div class="meter-scale">${under}</div>
+    </div>${layout === 'one' ? `<dl class="meter-facts">${facts.map(([term, value]) =>
+      `<div><dt>${term}</dt><dd>${value}</dd></div>`).join('')}</dl>` : ''}`;
   }).join('')}</div>`;
+}
+
+// ---- missing sensors -----------------------------------------------------
+
+const SENSOR_HELP = 'https://github.com/idoshr/baristaos#troubleshooting';
+let sensorGapsSig = '';
+
+function renderSensorGaps(data) {
+  // An older cached script has no sensorGaps.
+  const gaps = typeof DashboardLogic.sensorGaps === 'function'
+    ? DashboardLogic.sensorGaps(data)
+    : { none: false, items: [] };
+  // Written only when it changes, so a poll does not take the focus off a link.
+  const sig = JSON.stringify(gaps);
+  if (sig === sensorGapsSig) return;
+  sensorGapsSig = sig;
+  const host = document.getElementById('sensor-gaps');
+  const help = (about) => `<a class="spec-link" href="${SENSOR_HELP}" target="_blank"
+    rel="noopener" aria-label="Troubleshooting, ${about}">Troubleshooting</a>`;
+  const intro = gaps.none ? `<div class="card sensor-gap">
+      <h2>No sensor readings</h2>
+      <p>BaristaOS is running, but no sensor is answering. To fix it:</p>
+      <ol>
+        <li>Check the power, ground and signal wires to the ADC board.</li>
+        <li>Turn on I2C (ADS1115) or SPI (MCP3008) with <code>sudo raspi-config</code>.</li>
+        <li>Check that <code>ADC_TYPE</code> names your board.</li>
+        <li>Restart BaristaOS.</li>
+      </ol>
+      ${help('no sensor readings')}
+    </div>` : '';
+  host.innerHTML = intro + gaps.items.map((item) => `<div class="card sensor-gap">
+      <h2>${escapeHtml(item.title)}</h2>
+      <p>${escapeHtml(item.text)} Check the wiring and <code>${escapeHtml(item.setting)}</code>.${
+        item.off ? ` Not fitted? Set <code>${escapeHtml(item.setting)}=False</code>.` : ''}</p>
+      ${help(escapeHtml(item.title))}
+    </div>`).join('');
+  host.hidden = !host.innerHTML;
 }
 
 // ---- recent shots --------------------------------------------------------
@@ -4516,7 +4615,7 @@ function shotBagField(shot) {
 
 function openShotForm(detail, shot) {
   const defaults = DashboardLogic.shotFormDefaults(
-    shot, shotMemory, { active: activeBag, names: beanNames }, references
+    shot, shotMemory, { active: activeBag, names: beanNames }, references, shotGlobals.doseG
   );
   const form = document.createElement('form');
   form.className = 'shot-panel shot-form';
@@ -5230,7 +5329,16 @@ function applyMachineChrome(profile, globals) {
   const aim = document.getElementById('shot-aim');
   if (aim) aim.textContent = shotGlobals.aim;
   const windowLabel = document.querySelector('.shot-track + .tl .wl');
-  if (windowLabel) windowLabel.textContent = shotGlobals.window;
+  if (windowLabel) {
+    windowLabel.textContent = shotGlobals.window;
+    // Under the middle of the window, clear of the labels at either end.
+    const band = windowStyle();
+    const middle = parseFloat(band.left) + parseFloat(band.width) / 2;
+    windowLabel.style.left = `${Math.min(75, Math.max(25, middle))}%`;
+  }
+  document.getElementById('shot-scale-end').textContent = `${shotScaleEnd()} s`;
+  document.getElementById('dose-row').hidden = !shotGlobals.doseG;
+  document.getElementById('dose-value').textContent = `${shotGlobals.doseG} g`;
   if (awaitToastFor && profile && profile.id === awaitToastFor && profile.status !== 'pending') {
     showToast(DashboardLogic.switchConfirm(null, profile, false).toast);
     awaitToastFor = null;
@@ -5240,23 +5348,22 @@ function applyMachineChrome(profile, globals) {
 function renderRoom(sensors) {
   const card = document.getElementById('other-card');
   const room = (sensors || []).find(sensor =>
-    sensor && (sensor.temperature_c !== undefined || sensor.humidity_pct !== undefined
-      || sensor.name === 'Environment' || sensor.name === 'Room')
+    sensor && (sensor.humidity_pct !== undefined || sensor.name === 'Environment' || sensor.name === 'Room')
   );
   card.hidden = !room;
   if (!room) return;
+  const lost = DashboardLogic.readingFaulted(room, 'temperature_c');
+  card.classList.toggle('no-signal', lost);
   const temp = document.getElementById('room-temp');
   const humidity = document.getElementById('room-humidity');
   temp.replaceChildren();
-  if (typeof room.temperature_c === 'number') {
-    temp.append(document.createTextNode(room.temperature_c.toFixed(1)));
-    const unit = document.createElement('small');
-    unit.textContent = ' °C';
-    temp.append(unit);
-  } else {
-    temp.textContent = '—';
-  }
-  if (typeof room.humidity_pct === 'number') {
+  temp.append(document.createTextNode(DashboardLogic.formatReading(room.temperature_c, 1)));
+  const unit = document.createElement('small');
+  unit.textContent = ' °C';
+  temp.append(unit);
+  if (lost && typeof DashboardLogic.noSignalText === 'function') {
+    humidity.textContent = DashboardLogic.noSignalText(room.health);
+  } else if (typeof room.humidity_pct === 'number') {
     humidity.textContent = DashboardLogic.humidityLabel(room.humidity_pct);
   } else {
     humidity.textContent = 'No sensor reading';
@@ -5407,14 +5514,34 @@ function render(data, readAt) {
   renderScale(data.scale);
   paintHeatSoak(data.heat_soak);
   renderBeans(data.beans, !document.getElementById('shot').hidden);
-  renderMeters(data.pressure);
+  // An older cached script has no meterGuides.
+  const guides = typeof DashboardLogic.meterGuides === 'function'
+    ? DashboardLogic.meterGuides(data.globals, data.machine)
+    : null;
+  renderMeters(data.pressure, data.other, guides);
+  renderSensorGaps(data);
   renderRecent(data.shots, readAt);
   renderToday(data.machine);
 
   const flowCard = document.getElementById('flow-card');
   const flowPresent = data.flow.length > 0;
   flowCard.hidden = !DashboardLogic.sensorCardVisible(true, flowPresent);
-  if (flowPresent) renderFlow(data.flow[0]);
+  if (flowPresent) {
+    renderFlow(data.flow[0]);
+    const lost = DashboardLogic.readingFaulted(data.flow[0], 'flow_rate_mls');
+    flowCard.classList.toggle('no-signal', lost);
+    // The water counted before the signal went is not the last 2 minutes'.
+    // The next good poll draws it all again.
+    if (lost) {
+      document.getElementById('flow-title').textContent = 'Water used: no signal';
+      document.getElementById('flow-recent').textContent = '—';
+      document.getElementById('flow-peak').textContent = '— ml/s';
+      document.getElementById('flow-chart').innerHTML = '';
+      chartBars = [];
+      document.getElementById('flow-scale').hidden = true;
+      document.getElementById('flow-key').hidden = true;
+    }
+  }
 
   const tankCard = document.getElementById('tank-card');
   tankCard.hidden = !DashboardLogic.sensorCardVisible(true, !!data.tank);
@@ -6394,7 +6521,7 @@ function paintHeroCurve(machine, shotActive) {
     lastSamples: lastCurve.samples,
   });
   const root = document.getElementById('hero-curve');
-  const figure = slot.hidden ? null : DashboardLogic.heroCurveFigure(slot.samples);
+  const figure = slot.hidden ? null : DashboardLogic.heroCurveFigure(slot.samples, shotScaleEnd());
   if (!figure) {
     root.hidden = true;
     return;
@@ -6414,7 +6541,7 @@ function paintHeroCurve(machine, shotActive) {
   // Only behind a running shot, and only the reference the setting allows.
   const wanted = wantedLiveReference();
   const refLine = slot.source === 'live' && wanted != null && wanted === liveRef.id
-    ? DashboardLogic.heroReferenceLine(liveRef.samples)
+    ? DashboardLogic.heroReferenceLine(liveRef.samples, shotScaleEnd())
     : '';
   document.getElementById('hero-ref').setAttribute('d', refLine);
   document.getElementById('hero-legend').hidden = !refLine;
